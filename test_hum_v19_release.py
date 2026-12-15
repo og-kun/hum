@@ -157,10 +157,18 @@ class SbomTest(unittest.TestCase):
         self.assertEqual(main["versionInfo"], "2.1.0")
         self.assertEqual(main["licenseDeclared"], "MIT")
         self.assertIn("Runtime dependencies: NONE", main["comment"])
-        # Build/dev/toolchain components present, honestly typed.
-        for name in ("setuptools", "build", "mkdocs", "Python",
-                     "Go", "Rust", "TypeScript", "OpenSSL"):
+        # Declared build/dev components present, honestly typed.
+        for name in ("setuptools", "build", "mkdocs"):
             self.assertIn(name, packages)
+        # No interpreter/toolchain/installed-package entries: the
+        # inventory is repo files + pyproject-declared deps only,
+        # so regeneration cannot drift with the environment.
+        for name in ("Python", "Go", "Rust", "TypeScript",
+                     "OpenSSL"):
+            self.assertNotIn(name, packages)
+        self.assertEqual(
+            set(packages), {"og-hum", "setuptools", "build",
+                            "mkdocs"})
         rels = {(r["spdxElementId"], r["relationshipType"])
                 for r in sbom["relationships"]}
         self.assertIn(("SPDXRef-Package-build-setuptools",
@@ -169,6 +177,8 @@ class SbomTest(unittest.TestCase):
                        "DEV_DEPENDENCY_OF"), rels)
         # No runtime DEPENDENCY_OF relationships at all.
         self.assertFalse(any(t == "DEPENDENCY_OF" for _, t in rels))
+        self.assertFalse(
+            any(t == "RUNTIME_DEPENDENCY_OF" for _, t in rels))
 
     def test_files_match_tree_and_drift_detected(self):
         self.assertEqual(make_sbom.check_sbom(ROOT, self.sbom), [])
@@ -197,6 +207,41 @@ class SbomTest(unittest.TestCase):
     def test_regeneration_byte_identical(self):
         regenerated = make_sbom.render_sbom(
             make_sbom.build_sbom(ROOT))
+        with open(os.path.join(ROOT, "sbom.spdx.json"), "rb") as f:
+            self.assertEqual(f.read(), regenerated)
+
+    def test_regeneration_without_tomllib_byte_identical(self):
+        # Python 3.9/3.10 have no tomllib; metadata parsing falls
+        # back to regex. That fallback once silently dropped the
+        # build/dev dependency lists (missing re.M), so the SBOM
+        # regenerated on 3.9 differed from the checked-in file.
+        # Simulate a tomllib-less interpreter on any version and
+        # require byte-identical regeneration.
+        import importlib.abc
+
+        class _NoTomllib(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path=None, target=None):
+                if name == "tomllib":
+                    raise ModuleNotFoundError(
+                        "No module named 'tomllib'")
+                return None
+
+        saved = sys.modules.pop("tomllib", None)
+        blocker = _NoTomllib()
+        sys.meta_path.insert(0, blocker)
+        try:
+            meta = build_release.read_project_metadata(ROOT)
+            regenerated = make_sbom.render_sbom(
+                make_sbom.build_sbom(ROOT))
+        finally:
+            sys.meta_path.remove(blocker)
+            if saved is not None:
+                sys.modules["tomllib"] = saved
+        self.assertEqual(meta["build_requires"],
+                         ["setuptools>=77"])
+        self.assertEqual(meta["optional_dependencies"],
+                         {"dev": ["build", "mkdocs"],
+                          "docs": ["mkdocs"]})
         with open(os.path.join(ROOT, "sbom.spdx.json"), "rb") as f:
             self.assertEqual(f.read(), regenerated)
 

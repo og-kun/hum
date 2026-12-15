@@ -9,16 +9,22 @@ for its file-checksum model and because the license expression
 (MIT) is native SPDX. One format, generated deterministically,
 beats two formats drifting apart.
 
-The SBOM is generated from actual project metadata
-(pyproject.toml, sdk/go/go.mod, the CI TypeScript pin) and the
-actual tree (SHA-256 + SHA-1 per file). Runtime dependencies are
-none -- stated explicitly in the main package comment and by the
-absence of runtime dependency relationships; build/dev/toolchain
-components are listed as what they are, not dressed up as runtime
-deps. Generation is deterministic: same tree + same epoch =>
-byte-identical SBOM (the SBOM file itself is excluded from its own
-inventory, since a file cannot contain its own hash; the release
-manifest records the SBOM hash instead).
+The SBOM inventories only two things: the repo files (SHA-256 +
+SHA-1 per file) and the dependencies declared in pyproject.toml
+(build, dev/docs optional, and runtime -- runtime is none, stated
+explicitly in the main package comment and by the absence of
+runtime dependency relationships). It deliberately contains no
+interpreter, toolchain, or installed-package entries: nothing in
+the output may depend on the environment that generated it, so
+regeneration is byte-identical on every supported Python
+(3.9-3.13) regardless of what is installed. That includes the
+metadata parse: pyproject is read through
+``build_release.read_project_metadata``, whose tomllib (3.11+)
+and regex-fallback (3.9/3.10) paths are pinned to identical
+output by test. Generation is deterministic: same tree + same
+epoch => byte-identical SBOM (the SBOM file itself is excluded
+from its own inventory, since a file cannot contain its own
+hash; the release manifest records the SBOM hash instead).
 
 Standard library only. No network. The checked-in SBOM is
 ``sbom.spdx.json`` at the tree root; regenerate it whenever the
@@ -149,9 +155,11 @@ def build_sbom(tree: str,
             "Runtime dependencies: NONE. The core is Python "
             "standard-library only (pyproject dependencies = []); "
             "there are deliberately no runtime dependency "
-            "relationships in this document. Build, dev, and "
-            "SDK/toolchain components below are not runtime "
-            "dependencies. The SBOM file itself is excluded from "
+            "relationships in this document. Build and dev "
+            "components below are dependencies as declared in "
+            "pyproject.toml, not runtime dependencies, and no "
+            "interpreter/toolchain/installed-package entries are "
+            "inventoried. The SBOM file itself is excluded from "
             "the file inventory (a file cannot contain its own "
             "hash); the release manifest records its hash."),
         "externalRefs": [{
@@ -208,53 +216,10 @@ def build_sbom(tree: str,
             f"SPDXRef-Package-runtime-{name}", name, spec,
             "Runtime dependency as declared in pyproject.",
             "DEPENDENCY_OF")
-    # SDK / toolchain components (optional, per-language).
-    add_component(
-        "SPDXRef-Package-python", "Python", meta["requires_python"],
-        "Runtime interpreter requirement (requires-python). The "
-        "core uses only the standard library.",
-        "RUNTIME_DEPENDENCY_OF")
-    go_version = None
-    go_mod = os.path.join(tree, "sdk", "go", "go.mod")
-    if os.path.isfile(go_mod):
-        with open(go_mod, encoding="utf-8") as f:
-            m = re.search(r"^go\s+(\S+)", f.read(), re.M)
-            if m:
-                go_version = ">=" + m.group(1)
-    add_component(
-        "SPDXRef-Package-go", "Go", go_version,
-        "Optional SDK/toolchain component: sdk/go reference "
-        "implementation and compiled clients; also the optional "
-        "post-quantum backend helper. Not a Python runtime "
-        "dependency.",
-        "DEV_DEPENDENCY_OF")
-    add_component(
-        "SPDXRef-Package-rust", "Rust", None,
-        "Optional SDK/toolchain component: sdk/rust reference "
-        "implementation and compiled clients. No version is "
-        "declared in the tree (stable toolchain in CI), so none "
-        "is asserted here. Not a Python runtime dependency.",
-        "DEV_DEPENDENCY_OF")
-    ts_version = None
-    ci = os.path.join(tree, ".github", "workflows", "ci.yml")
-    if os.path.isfile(ci):
-        with open(ci, encoding="utf-8") as f:
-            m = re.search(r"typescript@(\d+)", f.read())
-            if m:
-                ts_version = m.group(1) + ".x (CI pin)"
-    add_component(
-        "SPDXRef-Package-typescript", "TypeScript", ts_version,
-        "Optional SDK/toolchain component: sdk/typescript "
-        "reference implementation, type-checked with tsc --strict "
-        "in CI. Not a Python runtime dependency.",
-        "DEV_DEPENDENCY_OF")
-    add_component(
-        "SPDXRef-Package-openssl", "OpenSSL", None,
-        "Optional system component: Ed25519/X25519 identity and "
-        "sealing run through the OpenSSL CLI when available "
-        "(>=1.1.1 for Ed25519); HMAC fallback otherwise. Detected "
-        "at runtime, never bundled.",
-        "RUNTIME_DEPENDENCY_OF")
+    # No interpreter/toolchain/installed-package entries: the
+    # inventory is repo files + pyproject-declared dependencies
+    # only, so regeneration cannot drift with the generating
+    # environment (Python version, installed setuptools, CI pins).
 
     files = []
     for i, rel in enumerate(inventory_files(tree), start=1):

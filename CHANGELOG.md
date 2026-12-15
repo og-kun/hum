@@ -10,6 +10,21 @@ SPEC-v0.2.md section 15.
 
 ### Fixed
 
+- **SBOM regeneration is environment-independent (Python 3.9).**
+  On 3.9/3.10 there is no `tomllib`, and the regex fallback in
+  `read_project_metadata` was missing `re.M`, so the build/dev
+  dependency lists parsed as empty and the SBOM regenerated there
+  dropped the `setuptools`/`build`/`mkdocs` entries (2 test
+  failures on the 3.9 CI job only). The fallback now parses
+  identically to the `tomllib` path (optional-dependencies section
+  parsed generically), pinned by a test that simulates a
+  tomllib-less interpreter and requires byte-identical
+  regeneration. The SBOM also no longer carries
+  interpreter/toolchain entries (Python/Go/Rust/TypeScript/
+  OpenSSL): it inventories only repo files plus dependencies as
+  declared in `pyproject.toml`, so nothing in it can drift with
+  the generating environment.
+
 - **Manifest line regex works on Python 3.9/3.10.** The
   possessive whitespace runs in the manifest parser used atomic
   groups (`(?>...)`, Python 3.11+), so importing `hum` failed on

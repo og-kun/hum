@@ -161,8 +161,17 @@ def read_project_metadata(tree: str) -> dict:
                 code="bad_metadata")
         return m.group(1) if m else None
 
-    def grab_list(pattern):
-        m = re.search(pattern, text, re.S)
+    def grab_list(pattern, haystack=None):
+        # re.M is load-bearing: without it '^' anchors only at
+        # offset 0, so on Python 3.9/3.10 (no tomllib) every
+        # list field silently parsed as empty -- build/dev
+        # dependencies vanished from the SBOM regenerated there,
+        # while 3.11+ (tomllib) kept them. Both paths must yield
+        # identical metadata; test_hum_v19_release pins that by
+        # simulating a tomllib-less interpreter.
+        m = re.search(pattern,
+                      text if haystack is None else haystack,
+                      re.M | re.S)
         if not m:
             return []
         return re.findall(r'"([^"]+)"', m.group(1))
@@ -170,11 +179,21 @@ def read_project_metadata(tree: str) -> dict:
     lic = (grab(r'^license\s*=\s*\{\s*text\s*=\s*"([^"]+)"',
                 required=False)
            or grab(r'^license\s*=\s*"([^"]+)"', required=False))
+    # Optional dependencies: parse the section generically (any
+    # extra names, as tomllib would), not a hardcoded dev/docs
+    # list that would diverge when an extra is added.
     optional = {}
-    for extra in ("dev", "docs"):
-        vals = grab_list(rf'^{extra}\s*=\s*\[([^\]]*)\]')
-        if vals:
-            optional[extra] = vals
+    section = re.search(
+        r'^\[project\.optional-dependencies\]\s*$(.*?)(?=^\[|\Z)',
+        text, re.M | re.S)
+    if section:
+        for extra in re.findall(r'^([A-Za-z0-9_.-]+)\s*=\s*\[',
+                                section.group(1), re.M):
+            vals = grab_list(
+                rf'^{re.escape(extra)}\s*=\s*\[([^\]]*)\]',
+                haystack=section.group(1))
+            if vals:
+                optional[extra] = vals
     return {
         "name": grab(r'^name\s*=\s*"([^"]+)"'),
         "version": grab(r'^version\s*=\s*"([^"]+)"'),

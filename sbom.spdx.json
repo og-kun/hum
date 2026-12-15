@@ -63,11 +63,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "798633533ba39bd4ee6d8c51b7689d1612fa005c5a6ed681025e3bb12f2fbc96"
+          "checksumValue": "5ab2530a9139d06979d9fb53b1d733f1ea95d544110c25a7f5b852bcad79c37f"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "bd0342eeaf9e8bba14d86ad3059444262e8cb3e2"
+          "checksumValue": "ac0741aa4992527e4146d4aee6d051bb9f8c4ae4"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -223,11 +223,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "21a49b6a6ee96c2d939951e33ae2dfccc29068192139b22443bc52f99ef4d9dd"
+          "checksumValue": "7f44433f6cc7bb72267ba4c0a21af87cba07e0033ac8970eedad01b5778cb99a"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "cd35014e843df8edccbf33bb3c1f1a8c9db743b4"
+          "checksumValue": "8c4de1c65a5f00c939bb60e6ff80f32f3a9d6cf9"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -767,11 +767,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "0c0a97afb566935b2d01d545b5878ab580f3657982e0e8ce4f8fed19d7cebc94"
+          "checksumValue": "5bc9c7ccf989c49fc359f0c6dd0ee7e541336330d86c0f6ccefaf53d050684fb"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "7c64ee56e358d79bab2a5c17286ea8306a429940"
+          "checksumValue": "8be7d495c6d1a3643d9cf0792262593a0248fc98"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -2335,11 +2335,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "5f71d4183422803aae1d0901810d698c8362cf627c374935af1bb35a343b7bbd"
+          "checksumValue": "042217ce08ad5fd2e7bf6a12b8db92376ed9cbda12d66f359b52ff817d124a41"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "061816f4434542f53d6df3978b9bf43b3cdb6c8a"
+          "checksumValue": "3d2fe9eec61dcbae48053f3abde7c0286bc7fc06"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -2367,11 +2367,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "25c4b5ac61b805a8b605be8fb3365502398d595243ddccf847d5ace0801f2bd7"
+          "checksumValue": "b3633c64f9262af87d66e4530268ddfa8c73093b8cfdf2f362e97a6c9550a4a7"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "557465ebeae05c9122531da0bb9948077f38a762"
+          "checksumValue": "6e3c185e2c9392cf19892b7b72c9292408462044"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -2399,11 +2399,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "7e1c7a7f924672851e56e7631b54ad8a08332d40050f4e1c21fc0afffe93c4c8"
+          "checksumValue": "70d5541e4a065d098588a42f84b93f4a4bb27eaf2d36265a9f4d29d031d472f3"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "5ae2c8a3e8185508e2cc86add5e204d75c8797b3"
+          "checksumValue": "df7a196b24a8b668066d623926dccd7f9fb89a2e"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -2431,7 +2431,7 @@
   "packages": [
     {
       "SPDXID": "SPDXRef-Package-og-hum",
-      "comment": "Runtime dependencies: NONE. The core is Python standard-library only (pyproject dependencies = []); there are deliberately no runtime dependency relationships in this document. Build, dev, and SDK/toolchain components below are not runtime dependencies. The SBOM file itself is excluded from the file inventory (a file cannot contain its own hash); the release manifest records its hash.",
+      "comment": "Runtime dependencies: NONE. The core is Python standard-library only (pyproject dependencies = []); there are deliberately no runtime dependency relationships in this document. Build and dev components below are dependencies as declared in pyproject.toml, not runtime dependencies, and no interpreter/toolchain/installed-package entries are inventoried. The SBOM file itself is excluded from the file inventory (a file cannot contain its own hash); the release manifest records its hash.",
       "copyrightText": "Copyright (c) 2026 Zachary Scott Nelson (O.G. Interwebs)",
       "description": "Hum: synthetic-first harness language for machine-to-machine conversation",
       "downloadLocation": "https://github.com/interwebs-san/hum",
@@ -2480,59 +2480,6 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "NOASSERTION",
       "name": "mkdocs"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-python",
-      "comment": "Runtime interpreter requirement (requires-python). The core uses only the standard library.",
-      "copyrightText": "NOASSERTION",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "name": "Python",
-      "versionInfo": ">=3.9"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-go",
-      "comment": "Optional SDK/toolchain component: sdk/go reference implementation and compiled clients; also the optional post-quantum backend helper. Not a Python runtime dependency.",
-      "copyrightText": "NOASSERTION",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "name": "Go",
-      "versionInfo": ">=1.21"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-rust",
-      "comment": "Optional SDK/toolchain component: sdk/rust reference implementation and compiled clients. No version is declared in the tree (stable toolchain in CI), so none is asserted here. Not a Python runtime dependency.",
-      "copyrightText": "NOASSERTION",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "name": "Rust"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-typescript",
-      "comment": "Optional SDK/toolchain component: sdk/typescript reference implementation, type-checked with tsc --strict in CI. Not a Python runtime dependency.",
-      "copyrightText": "NOASSERTION",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "name": "TypeScript",
-      "versionInfo": "5.x (CI pin)"
-    },
-    {
-      "SPDXID": "SPDXRef-Package-openssl",
-      "comment": "Optional system component: Ed25519/X25519 identity and sealing run through the OpenSSL CLI when available (>=1.1.1 for Ed25519); HMAC fallback otherwise. Detected at runtime, never bundled.",
-      "copyrightText": "NOASSERTION",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "name": "OpenSSL"
     }
   ],
   "relationships": [
@@ -2555,31 +2502,6 @@
       "relatedSpdxElement": "SPDXRef-Package-og-hum",
       "relationshipType": "DEV_DEPENDENCY_OF",
       "spdxElementId": "SPDXRef-Package-dev-mkdocs"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-og-hum",
-      "relationshipType": "RUNTIME_DEPENDENCY_OF",
-      "spdxElementId": "SPDXRef-Package-python"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-og-hum",
-      "relationshipType": "DEV_DEPENDENCY_OF",
-      "spdxElementId": "SPDXRef-Package-go"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-og-hum",
-      "relationshipType": "DEV_DEPENDENCY_OF",
-      "spdxElementId": "SPDXRef-Package-rust"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-og-hum",
-      "relationshipType": "DEV_DEPENDENCY_OF",
-      "spdxElementId": "SPDXRef-Package-typescript"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-og-hum",
-      "relationshipType": "RUNTIME_DEPENDENCY_OF",
-      "spdxElementId": "SPDXRef-Package-openssl"
     },
     {
       "relatedSpdxElement": "SPDXRef-File-1",

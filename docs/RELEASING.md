@@ -76,11 +76,14 @@ only) from actual project metadata and the actual tree:
 - build dependencies (`setuptools>=77` as declared) and dev/docs
   optional dependencies (`build`, `mkdocs`) as declared, typed
   `BUILD_DEPENDENCY_OF` / `DEV_DEPENDENCY_OF`;
-- SDK/toolchain components (Python `>=3.9`, Go from
-  `sdk/go/go.mod`, Rust with no version asserted because none is
-  declared in the tree, TypeScript from the CI pin, OpenSSL as
-  the optional runtime-detected crypto component);
 - every inventoried file with SHA-256 and SHA-1 checksums.
+
+That is the whole inventory: repo files plus dependencies as
+declared in `pyproject.toml`. There are deliberately no
+interpreter, toolchain, or installed-package entries, so nothing
+in the output depends on the generating environment and
+regeneration is byte-identical on every supported Python
+(3.9–3.13) regardless of what is installed.
   Symlinks (the `docs/` MkDocs links), caches, build output,
   stray archives, and the SBOM itself are excluded — a file
   cannot contain its own hash; the release manifest records the
