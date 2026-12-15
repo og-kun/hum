@@ -10,6 +10,18 @@ SPEC-v0.2.md section 15.
 
 ### Fixed
 
+- **Manifest line regex works on Python 3.9/3.10.** The
+  possessive whitespace runs in the manifest parser used atomic
+  groups (`(?>...)`, Python 3.11+), so importing `hum` failed on
+  3.9 despite `requires-python = ">=3.9"`. Each run now uses the
+  equivalent lookahead-capture idiom
+  (`(?=(?P<wsN>\s*))(?P=wsN)`): identical matches, and the
+  whitespace-DoS protection (no cubic backtracking across the
+  optional params/returns/body groups) is preserved, with
+  evil-input timing tests covering every whitespace placement.
+  A tree-wide scan found no other 3.10+/3.11+-only syntax or
+  APIs (all files parse with `feature_version=(3, 9)`; the one
+  `tomllib` use was already guarded with a 3.9 fallback).
 - **CI Python job installs build tooling.** `actions/setup-python`
   ships pip only, so the release-preflight test
   (`test_fast_preflight_all_pass`) failed in CI asserting offline

@@ -452,12 +452,22 @@ def from_shell(name: str, command_template: str, doc: str = "") -> ToolDef:
 # .hum manifest: declarative data, never code
 # --------------------------------------------------------------------------
 
-# Atomic groups: without them, an invalid line with long whitespace
-# backtracks cubically across the optional groups (DoS).
+# Whitespace runs are possessive: without that, an invalid line with
+# long whitespace backtracks cubically across the optional groups
+# (DoS). Atomic groups need Python 3.11+, but .hum supports
+# 3.9+, so each run uses the equivalent lookahead-capture idiom
+# (?=(?P<wsN>\s*))(?P=wsN): the lookahead captures the maximal run
+# and the backreference consumes exactly it, leaving nothing for
+# the engine to backtrack into. Same matches, same linear time.
 _LINE = re.compile(
-    r"^(?P<reg>\.san|\.kun|\.chan|\.hum)(?>\s+)(?P<name>[\w.-]+)"
-    r"(?:\((?P<params>[^)]*)\))?(?>\s*)(?:->(?>\s*)(?P<returns>[\w.\[\]]+))?"
-    r"(?>\s*)(?:\{(?>\s*)(?P<body>[^}]*)\})?(?>\s*)$")
+    r"^(?P<reg>\.san|\.kun|\.chan|\.hum)"
+    r"(?=(?P<ws1>\s+))(?P=ws1)(?P<name>[\w.-]+)"
+    r"(?:\((?P<params>[^)]*)\))?"
+    r"(?=(?P<ws2>\s*))(?P=ws2)"
+    r"(?:->(?=(?P<ws3>\s*))(?P=ws3)(?P<returns>[\w.\[\]]+))?"
+    r"(?=(?P<ws4>\s*))(?P=ws4)"
+    r"(?:\{(?=(?P<ws5>\s*))(?P=ws5)(?P<body>[^}]*)\})?"
+    r"(?=(?P<ws6>\s*))(?P=ws6)$")
 
 
 def parse_manifest(text: str) -> list:

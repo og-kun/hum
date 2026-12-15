@@ -395,11 +395,37 @@ if __name__ == "__main__":
 
 class TestFuzzRegressions(unittest.TestCase):
     def test_manifest_whitespace_dos(self):
+        # Possessive whitespace (lookahead-capture idiom, since atomic
+        # groups need 3.11+ and .hum supports 3.9+): every placement
+        # of a long whitespace run before junk must fail fast, not
+        # backtrack across the optional params/returns/body groups.
         import time
-        start = time.time()
-        with self.assertRaises(HumError):
-            parse_manifest(".kun f()" + " " * 3000 + "!")
-        self.assertLess(time.time() - start, 1.0)
+        evil = [
+            ".kun f()" + " " * 3000 + "!",
+            ".kun f" + " " * 3000 + "!",
+            ".kun f() -> y" + " " * 3000 + "!",
+            ".kun" + " " * 3000 + "!",
+            ".kun f() {" + " " * 3000 + "!",
+            ".kun f() ->" + " " * 3000 + "!",
+        ]
+        for line in evil:
+            start = time.time()
+            with self.assertRaises(HumError):
+                parse_manifest(line)
+            self.assertLess(time.time() - start, 1.0, line[:20])
+
+    def test_manifest_whitespace_forms_still_parse(self):
+        # The possessive-whitespace pattern must keep accepting the
+        # same spaced forms (and only those) as before.
+        tools = parse_manifest(
+            ".kun  build(ante)  ->  evolve  { recursive }\n"
+            ".chan nurture(seed)->grow\n"
+            ".san relay(signal) { hold }\n"
+            ".hum emerge(field)")
+        self.assertEqual([t.name for t in tools],
+                         ["build", "nurture", "relay", "emerge"])
+        self.assertEqual(tools[0].returns, "evolve")
+        self.assertEqual(tools[1].returns, "grow")
 
     def test_grammar_name_injection_rejected(self):
         from hum import ToolDef
