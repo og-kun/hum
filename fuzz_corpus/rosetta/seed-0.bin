@@ -1,0 +1,1121 @@
+HUM ROSETTA ARCHIVE -- a self-describing .hum archive.
+Counting: | = 1, || = 2, ||| = 3, |||| = 4, ||||| = 5,
+|||||||||| = 10. The first section below is a primer that
+teaches numbers, bytes, framing, checksums, and JSON, then
+the .hum rules, examples, a manifest, and the payload.
+Critical sections are mirrored; payload has XOR parity.
+If a hash does not match and redundancy cannot repair it,
+refuse the archive. Never guess. Fail closed.
+@@HUM-ROSETTA-SECTION 1 name=primer-ascii copy=0 length=7750 sha256=48fc8698e4fa601bdb6404ee3bfe002d5b642c1fbf95205cef9540e846e3aa2f
+HUM ROSETTA PRIMER -- READ THIS FIRST
+=====================================
+This archive teaches you to read itself. It assumes only counting,
+addition, and pattern matching. A second copy of this exact text,
+as decimal numbers (section primer-numeric, at the end), covers the
+case where these symbols are unknown to you.
+
+1. COUNTING
+-----------
+One mark is one: |  Two: ||  Three: |||  Four: ||||  Five: |||||
+Ten marks: ||||||||||  Zero is no marks; we write 0. Grouping marks
+by ten gives decimal numbers. Symbols 0 1 2 3 4 5 6 7 8 9 are counts
+zero to nine. Number ab means a groups of ten plus b: 42 = 4*10+2.
+Number abc means a*100 + b*10 + c. All lengths here are decimal.
+
+2. BITS AND BYTES
+-----------------
+A bit is 0 or 1. Eight bits make one byte, value 0 to 255: bits left
+to right are worth 128, 64, 32, 16, 8, 4, 2, 1. Example: 01000001
+= 64+1 = 65. The archive is a sequence of bytes; the first is at
+position 0. Hexadecimal writes a byte as two symbols from
+0123456789abcdef worth 0..15 each: 65 decimal is 41 hex (4*16+1).
+
+3. CHARACTERS (ASCII)
+---------------------
+Text byte values: space=32, !=33, "=34, #=35, $=36, %=37, &=38,
+'=39, (=40, )=41, *=42, +=43, ,=44, -=45, .=46, /=47, 0..9 are
+48..57, :=58, ;=59, <=60, ==61, >=62, ?=63, @=64, A..Z are 65..90,
+[=91, backslash=92, ]=93, ^=94, _=95, `=96, a..z are 97..122,
+{=123, |=124, }=125, ~=126. Newline is byte 10, ending a line.
+Bytes above 127 in text are UTF-8: 110xxxxx starts a 2-byte
+character, 1110xxxx a 3-byte one, 11110xxx a 4-byte one, following
+bytes start 10xxxxxx, and the x bits joined are the character
+number. Primer and specification use only bytes below 128.
+
+4. THE NUMERIC COPY OF THIS PRIMER
+----------------------------------
+Section primer-numeric holds this same text as decimal byte values,
+each exactly three digits with leading zeros, 16 values (48 digits)
+per line. Example: 072085077 is values 072 085 077, letters H U M.
+Decoding must give this text byte for byte. The two encodings are
+each other's mirror, at opposite ends of the archive: if one is
+damaged, rebuild it from the other and check its hash (section 6).
+
+5. FRAMING
+----------
+After a short banner: a sequence of sections, then two identical
+trailer lines. A section is exactly:
+  @@HUM-ROSETTA-SECTION 1 name=NAME copy=C length=L sha256=H
+  <exactly L bytes of body>
+  @@END-SECTION NAME C
+Header is one line ending in newline. NAME uses letters, digits,
+and . _ / : - with no space. C is 0 (first copy) or 1 (mirror).
+L is body length in decimal. H is 64 hex symbols: SHA-256 (section
+6) of the body only. After the body: one newline, the footer line,
+a newline. A body may contain any bytes, even text like a header;
+inside a body trust L, not pattern matching.
+Names: primer-ascii, primer-numeric (this primer, two encodings),
+spec-essentials (the .hum rules), examples (worked examples),
+manifest (JSON, section 7, listing each payload entry with size and
+hash), parity (error correction, section 8), entry:NAME per payload
+entry. Critical sections appear twice (copy 0 near the start, copy
+1 near the end) except the primer pair above. Entries appear once,
+protected by parity. Trailer, written twice at the very end:
+  @@HUM-ROSETTA-END 1 length=T sha256=H sections=S
+T = bytes before the first trailer line, H = SHA-256 of those T
+bytes, S = number of sections. No trailer at the end means the
+archive was truncated: refuse it.
+
+6. SHA-256, THE CHECKSUM
+------------------------
+SHA-256 maps any bytes to 32 bytes (64 hex symbols). It detects
+damage; it does not prove who made the archive. Arithmetic is
+modulo 2^32. ROTR(x,n) rotates 32 bits right by n; SHR shifts right
+filling zeros; XOR: 0^0=0, 0^1=1, 1^0=1, 1^1=0; AND OR NOT usual.
+Padding: append byte 128, then zero bytes until length is 8 short
+of a multiple of 64, then original length in bits as 8-byte
+big-endian (most significant byte first). Each 64-byte block splits
+into 16 big-endian 32-bit words W[0..15]; for i in 16..63:
+  s0 = ROTR(W[i-15],7) XOR ROTR(W[i-15],18) XOR SHR(W[i-15],3)
+  s1 = ROTR(W[i-2],17) XOR ROTR(W[i-2],19) XOR SHR(W[i-2],10)
+  W[i] = W[i-16] + s0 + W[i-7] + s1
+Start H (hex):
+H = 6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19
+Per block set a..h = H[0]..H[7]; repeat for i in 0..63:
+  S1 = ROTR(e,6) XOR ROTR(e,11) XOR ROTR(e,25)
+  ch = (e AND f) XOR ((NOT e) AND g)
+  t1 = h + S1 + ch + K[i] + W[i]
+  S0 = ROTR(a,2) XOR ROTR(a,13) XOR ROTR(a,22)
+  maj = (a AND b) XOR (a AND c) XOR (b AND c)
+  t2 = S0 + maj
+  h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2
+Then add a..h into H[0]..H[7]. Constants K (hex):
+K = 428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5 d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174 e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da 983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967 27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85 a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070 19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3 748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2
+Final H as 8 hex symbols per word is the hash. Check: SHA-256 of
+empty input is
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+and of bytes 97 98 99 (abc) is
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+
+7. JSON, THE DATA MODEL
+-----------------------
+Manifest and examples are JSON: values null, true, false, number
+(decimal, optional minus/fraction/exponent), string in double
+quotes (escapes \" \\ \/ \b \f \n \r \t, \uXXXX hex character
+number), array [value, value], object {"key": value} with string
+keys. Canonical JSON, for every hash over JSON in .hum: keys sorted
+by UTF-8 bytes, no spaces except inside strings, UTF-8 strings with
+only required escapes, finite numbers. Example:
+{"b":1,"a":[true,null]} canonicalises to {"a":[true,null],"b":1}.
+
+8. ERROR CORRECTION: MIRRORS AND XOR PARITY
+-------------------------------------------
+If copy 0 of a critical section fails its hash and copy 1 passes,
+use copy 1, and reverse. Both fail: refuse, never guess. Primer:
+rebuild either encoding from the other, then check the hash.
+Parity: join entry bodies in manifest order (the payload), cut into
+4096-byte blocks, pad the last with zero bytes to 4096. Parity body
+is 4096 bytes; byte j is XOR of byte j of every block. Manifest
+lists SHA-256 of each padded block. A block whose hash matches is
+good. Exactly one bad/missing block equals parity XOR all good
+blocks; verify its hash after repair. Two or more bad: refuse.
+Empty payload: no blocks, empty parity.
+
+9. HOW TO DECODE
+----------------
+1. Check a trailer ends the archive; note T, H, S.
+2. Scan for section headers; read L body bytes and footer. A copy
+   is good only if SHA-256(body) equals its header hash. Skip a
+   body by L even if its hash fails.
+3. Take a good manifest copy; both good copies must agree. Read
+   entries, block hashes, critical-section hashes from it.
+4. For each critical section take a good copy also matching the
+   manifest hash; rebuild primer from its other encoding if needed;
+   cross-check the two primer encodings.
+5. Check each entry size/hash against the manifest. Repair at most
+   one bad payload block with parity; re-check entry hashes and
+   whole-payload hash.
+6. Anything needed still bad or missing: refuse. Report repairs;
+   never return wrong bytes quietly.
+Enforce limits: archive <= 67108864 bytes, entries <= 4096, entry
+<= 16777216 bytes, payload <= 33554432 bytes, names <= 256 chars
+with no ".." part. Refuse larger instead of allocating for it.
+Then read spec-essentials and examples to learn .hum itself.
+
+@@END-SECTION primer-ascii 0
+@@HUM-ROSETTA-SECTION 1 name=spec-essentials copy=0 length=12460 sha256=a21f2f3fee796c05f374e36ebbb3ad5d6d3e940eaf0585a1808e09f595fed849
+HUM SPECIFICATION ESSENTIALS (embedded in every Rosetta archive)
+================================================================
+Hum is a synthetic-first harness language for machine-to-machine
+conversation. Machines register tools, describe them in manifests
+(data, never code), and call each other's tools through declared
+envelopes. The receiver runs a tool only under its own harness: its
+own approval, audit, sentinel. No machine surrenders its substrate.
+
+1. CONSTITUTIONAL SPINE (non-negotiable)
+----------------------------------------
+- Manifests are data, never code. Parsing executes nothing.
+  Envelopes/gossip can only name tools the receiving owner already
+  registered; else refused, code unknown_tool.
+- Writes require owner approval: the approver affirms each write
+  call with exact bound arguments; no approver means writes refused
+  (approval_required). Every registration, call, denial, quarantine,
+  and error is audit-logged.
+- Fail closed: malformed input, unknown versions/fields, bad
+  signatures, corrupt state refused with structured error codes.
+- Defensive only: a sentinel may quarantine hostile argument
+  verbiage inside the owner's own harness (real tool never runs,
+  attempt ledgered). It never intercepts third-party traffic.
+- Identity held outside the self: identity record/fingerprint are
+  pinned by peers; a changed identity for a known name is rejected
+  (identity_changed). Kill switch HUM_KILL_SWITCH=1 refuses all
+  wrapped calls immediately.
+
+2. REGISTERS, EFFECTS, LATTICE
+------------------------------
+Registers: .san humble-stateful least-privilege declared+approved;
+.kun direct initiating; .chan receiving/channel/streaming; .hum
+composition, harness over harness. Effects: read, write (approval
+gated, .san), channel (streams items). Lattice: 9 intents x 9
+substrates = 81 cells 0..80; an envelope may carry its cell. Base:
+a machine thinks in base 2..36 (default 9), lossless translation.
+
+3. MANIFESTS
+------------
+One tool per line:
+  .san relay(signal, to: comrads) { hold frequency }
+  .kun fetch_signal(channel: string, limit: integer) -> array
+Grammar: REGISTER NAME '(' params ')' ('->' TYPE)? ('{' words '}')?
+Params comma-separated name or name: type; types string, integer,
+number, boolean, array, object, any. Duplicate tool/param refused
+(duplicate_tool, duplicate_param). Parse-render-parse must
+round-trip. Caps: 1000000 chars, 4096 per line. No code in a
+manifest, ever.
+
+4. ENVELOPES
+------------
+JSON object. Field "hum" is "0.2" (current) or "0.1" (legacy,
+accepted); else bad_version. Call fields: hum, from (non-empty
+sender), tool (non-empty), args (object, default {}), register
+(one of four, default .kun), base (int 2..36, default 9), cell
+(optional int 0..80), identity (optional int), ts (optional finite
+number), nonce (optional string), hops/max_hops (ints 0..64, hops
+<= max_hops else hop_limit), path (<=64 distinct names; repeat is
+loop_detected). A boolean is never an integer. Reply: hum, from,
+tool, plus result or error object {"error": msg, "code": code}
+with optional "hint". Transport bodies capped at 1000000 bytes.
+Streaming (.chan) replies: newline-delimited JSON items, ending
+with end/error item. Strict argument validation: unknown_arg,
+missing_arg, duplicate_arg, type_error refused; only lossless
+coercion (string "42" for integer), nothing silently mangled.
+
+5. CANONICAL ENCODING, SIGNING, IDENTITY, SEALING
+-------------------------------------------------
+Canonical JSON (primer section 7) is the byte form hashes and
+signatures cover. Canonical binary (v1.6) is the second canonical
+form, for constrained links: one tag byte per value (00 null, 01
+false, 02 true, 03 int, 04 float, 05 string, 06 bytes, 07 list,
+08 dict), minimal LEB128 varints, ints zigzag signed-128-bit,
+floats finite IEEE 754 binary64 big-endian (-0.0 normalises to
++0.0; NaN/infinity refused), strings/keys UTF-8 unnormalised,
+dict keys strictly increasing by UTF-8 bytes, strict decoder
+(overlong varints, unsorted/duplicate keys, trailing bytes,
+invalid UTF-8, reserved tags, over-cap size/depth/nodes refused).
+One value, one byte string, identical in every language. Hashes
+and signatures over it cover ".hum/binary-canonical/v1" + NUL +
+encoding -- a domain prefix canonical JSON never carries, so the
+two signature domains cannot cross. sig = HMAC-SHA256(secret, canonical(envelope
+without sig)) hex; receivers with a secret or require_signature
+refuse unsigned/badly signed (signature_error), constant-time
+compare. Origin signing covers envelope minus relay-mutable fields
+(sig, origin_sig, hop_sigs, hops, path, from), surviving relay;
+relays append hop signatures. Identity backends: ed25519-openssl
+(real library) or hmac (fingerprint pins; verification needs the
+pairwise secret). Handshakes pin fingerprints TOFU-style; signed
+revocations gossip and are checked (identity_revoked); rotation is
+a signed statement verified before re-pinning. Replay protection:
+nonce cache + timestamp window (replay_detected, stale_envelope).
+Sealed payloads hide args/results from relays (ephemeral X25519 +
+HKDF-SHA256 + AES-256-CTR/HMAC encrypt-then-MAC; no hand-rolled
+primitive); metadata stays visible. Forward-secret sessions:
+per-session ephemeral keys, directional keys, increasing sequence
+numbers, rekey epochs; hellos identity-signed, verified against
+pins before key derivation. Algorithm agility (v1.5): every
+algorithm has a stable registry id with purpose class and status
+(current, legacy-verify-only, deprecated, reserved-future); peers
+exchange offers per purpose and select the strongest common id at
+or above the local policy floor; unknown/reserved ids and
+below-floor selections fail closed; the negotiated transcript is
+identity-signed, so stripping strong options in flight is detected
+(downgrade_stripped), never obeyed. Hybrid key establishment
+(x25519+ml-kem-768) combines both shared secrets via HKDF-SHA256;
+hybrid signatures (ed25519+ml-dsa-65) require both to verify.
+ML-KEM/ML-DSA come from a real library backend where available
+(Go stdlib) and are reserved-only where not; SLH-DSA is reserved.
+No hand-rolled cryptography, ever: an unavailable primitive is a
+recorded dependency, not a fake.
+
+6. ERROR CODES (stable strings; branch on code, not prose)
+----------------------------------------------------------
+Core: hum_error, approval_required, validation_error,
+envelope_error, signature_error, ssrf_blocked, timeout,
+identity_changed, replay_detected, rate_limited, identity_revoked,
+decrypt_failed, unknown_tool, unknown_arg, missing_arg,
+duplicate_arg, too_many_args, type_error, bad_version, bad_field,
+bad_args, bad_register, bad_base, bad_cell, bad_identity, bad_ts,
+bad_nonce, bad_sig, bad_hops, hop_limit, bad_path, loop_detected,
+bad_manifest, duplicate_tool, duplicate_param, bad_param,
+bad_param_type, too_large, private_address, url_credentials,
+dns_error, remote_unreachable, encryption_required,
+encryption_unavailable, crypto_unavailable, bad_sealed,
+wrong_recipient, bad_session, session_closed,
+session_identity_error, session_not_established,
+session_rekey_required, session_replay, origin_signature_error,
+hop_signature_error, missing_secret, missing_nonce, bad_secret,
+bad_backend, bad_rotation, manifest_drift, ledger_tampered,
+ledger_unreadable, encyclopedia_tampered, encyclopedia_unreadable,
+state_corrupt, state_unreadable, circuit_open, async_tool,
+parse_error, round_trip_failed, bad_entry, bad_max_bytes, bad_name,
+bad_payload, bad_peer, bad_queue_size, bad_rate, bad_recipient,
+bad_scheme, bad_state_dir, bad_timeout, bad_tool, bad_tool_doc,
+bad_tools, bad_url, unknown_peer, too_deep, audit_unavailable,
+approval_error, result_too_large, too_many_peers,
+too_many_sessions, bad_reply, too_many_connections.
+Bundle: bad_bundle, bad_bundle_version, bundle_tampered,
+bundle_too_large, bad_fragment, fragment_missing, bad_clock,
+bad_signature, store_full, quota_exceeded, custody_refused,
+bundle_expired, unknown_bundle, store_corrupt, store_io,
+custody_ack_untrusted.
+Rosetta: rosetta_error, bad_archive, bad_rosetta_version,
+truncated_archive, corrupt_archive, unrecoverable_archive,
+ambiguous_archive, archive_too_large, bad_entry,
+bad_manifest_section, primer_mismatch.
+Algorithms: unknown_algorithm, algorithm_purpose_mismatch,
+algorithm_not_negotiable, malformed_offer, no_common_algorithm,
+below_policy_floor, downgrade_stripped, transcript_mismatch,
+malformed_confirmation, bad_confirmation_signature,
+bad_hybrid_secret, malformed_share, pq_unavailable,
+pq_operation_failed, bad_policy.
+Binary: bad_binary, binary_type, binary_int_range, binary_float,
+binary_bad_utf8, binary_bad_tag, binary_noncanonical,
+binary_truncated, binary_trailing, binary_too_large,
+binary_too_deep, bad_binary_frame.
+
+7. BUNDLES (delay-tolerant, hum_bundle format "1")
+--------------------------------------------------
+A bundle wraps one opaque envelope for store-carry-forward across
+latency/partitions, no shared wall clock. Immutable core:
+hum_bundle, kind (data, fragment, custody-ack), source, destination,
+created {node, lamport, vector}, lifetime {max_hops, max_age},
+priority (bulk < normal < expedited), custody, payload,
+payload_size, fragment. bundle_id = SHA-256 hex of canonical core.
+Relay-mutable hops_remaining, age, custodian, wall_hint sit outside
+the core, range-checked; wall_hint is never read for a decision.
+Lamport: tick locally, on receipt max(local, remote)+1, total order
+(lamport, node). Vector: component-wise max merge; compare gives
+before/after/equal/concurrent. Bounded stores (count, bytes,
+per-source quota); eviction expired then lowest-priority/oldest,
+never custody-held or higher-priority-than-incoming. Custody:
+accept moves responsibility with a custody-ack; refuse leaves it
+with sender, explicitly. Anti-entropy transfers only missing
+bundles. Fragmentation: per-fragment + whole-payload hashes, no
+partial delivery, rebuilt bundle must hash to original id.
+Hash-only bundles are tamper-evident, not authentic; optional
+signing reuses machine identity over the core.
+
+8. CAPABILITY MODEL
+-------------------
+Capability = registered tool on the owning machine + arguments
+validating against declared params + register/effect owner policy
+allows + approval for writes + configured signature/identity/
+encryption/rate-limit/circuit-breaker policy. Delegation never
+widens it: routing never bypasses the owner's approval/signing,
+gossip carries definitions as data (never callables), a relay
+cannot widen a bundle budget or alter content without breaking its
+id. Rate limits: per-peer/per-tool token buckets (rate_limited).
+Circuit breakers per peer, half-open probes (circuit_open).
+
+9. VERSIONING
+-------------
+Package and envelope versions tracked separately. Envelope 0.2
+current, 0.1 accepted. Unknown versions/fields in versioned records
+fail closed. Formats carry explicit versions (hum, hum_bundle,
+hum_rosetta); every spec change ships a migration note.
+
+10. RESOURCE BOUNDS AND CHAOS RULES (v1.7)
+------------------------------------------
+Every externally influenced allocation, loop, and recursion is
+bounded and refuses before large allocation (too_large, too_deep):
+envelope <= 1000000 chars total, depth <= 64, nodes <= 100000,
+names/tools/nonces <= 256 chars, signatures/keys <= 8192 chars,
+manifest <= 1000000 chars and <= 4096 tools, batch <= 1024 calls,
+peers/sessions <= 1024 each (too_many_peers, too_many_sessions),
+known definitions <= 16384, stream items <= 100000, sealed
+plaintext/ciphertext/padding <= 16 MiB, session seq < 2^63,
+capability chain <= 17, bundle payload <= 1000000 bytes, archive
+<= 64 MiB. Declared lengths are checked against actual remaining
+bytes before decoding. Exactly-once: signed envelopes are
+replay-checked; a duplicated unsigned write envelope with nonce+ts
+is deduped (replay_detected), unsigned reads keep legacy replay;
+bundles deliver once (duplicate status, no payload); custody acks
+from the wire must be signed (custody_ack_untrusted). Audit: a
+write whose ledger cannot be written refuses before execution
+(audit_unavailable); approver refusal/exception/timeout refuses
+(approval_required, approval_error). Persistence is atomic;
+corrupt trust/store/tracker state refuses (state_corrupt,
+store_corrupt) and never silently resets. Logical clocks govern
+bundle lifetime and capability expiry; wall hints never grant
+authority. Floods meet rate limits/quotas (rate_limited,
+quota_exceeded, store_full) with legitimate peers still served.
+
+@@END-SECTION spec-essentials 0
+@@HUM-ROSETTA-SECTION 1 name=examples copy=0 length=2135 sha256=6226816db21e7943bd0f65db4a6b80f63e365586a2198c7d1c17268a87b369ed
+{"about":"Worked examples. A stranger implementation must reproduce every expected output exactly.","canonical_binary":[{"hex":"080201610702020001620302","input":{"a":[true,null],"b":1}},{"domain_hash_sha256":"ba5ecf5294a2863b40f2f58a0728ae81a75d226e88b53519349e012732c87c26","hex":"080604617267730801076368616e6e656c0504616e7465046261736503120466726f6d05096d616368696e652d610368756d0503302e3208726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c","input":{"args":{"channel":"ante"},"base":9,"from":"machine-a","hum":"0.2","register":".kun","tool":"fetch_signal"}}],"canonical_json":[{"canonical_utf8":"{\"a\":[true,null],\"b\":1}","input":{"a":[true,null],"b":1}},{"canonical_utf8":"{\"args\":{\"channel\":\"ante\"},\"base\":9,\"from\":\"machine-a\",\"hum\":\"0.2\",\"register\":\".kun\",\"tool\":\"fetch_signal\"}","input":{"args":{"channel":"ante"},"base":9,"from":"machine-a","hum":"0.2","register":".kun","tool":"fetch_signal"},"sha256_hex":"37bf4fcb03e165fa55afcd5690a0615aef802212ac9b358fd5c917f766b32e05"}],"envelope_error_reply":{"code":"unknown_tool","error":"no such tool: nope","from":"machine-a","hum":"0.2","tool":"nope"},"framing":{"footer":"@@END-SECTION entry:demo 0","header":"@@HUM-ROSETTA-SECTION 1 name=entry:demo copy=0 length=2 sha256=8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4","section_for_body_utf8":"hi"},"manifest":{"effects":["read","write"],"input":".kun fetch_signal(channel: string, limit: integer) -> array\n.san relay(signal, to: comrads) { hold }\n","registers":[".kun",".san"],"tool_names":["fetch_signal","relay"]},"primer_numeric":{"numeric":"072085077","text_utf8":"HUM"},"sha256":[{"hex":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","input_utf8":""},{"hex":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","input_utf8":"abc"},{"hex":"ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc","input_bytes":[0,1,2]}],"xor_parity":{"block_size":4,"blocks_hex":["41424344","45464748"],"note":"parity byte j is XOR of byte j of every block; a missing block is parity XOR the other blocks","parity_hex":"0404040c"}}
+@@END-SECTION examples 0
+@@HUM-ROSETTA-SECTION 1 name=manifest copy=0 length=1032 sha256=ecb8ab897164f8695c1b6bb03008d7adbdd5bd91e040d73ffe63c3bd4236d2a8
+{"block_sha256":["54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016"],"block_size":4096,"creation_hint":null,"critical_sha256":{"examples":"6226816db21e7943bd0f65db4a6b80f63e365586a2198c7d1c17268a87b369ed","primer-ascii":"48fc8698e4fa601bdb6404ee3bfe002d5b642c1fbf95205cef9540e846e3aa2f","primer-numeric":"a09533689dc6d79cf0db700c20bfcc3f4bcbe86c38a743bd0645321e17da3c5d","spec-essentials":"a21f2f3fee796c05f374e36ebbb3ad5d6d3e940eaf0585a1808e09f595fed849"},"entries":[{"kind":"data","name":"note.txt","sha256":"98de70f8313f5635c43e6489cfeed6ae5f5fdd5b62c2087f10b9e40c07646ceb","size":16}],"hum_rosetta":"1","hum_version":"1.7.0","migration_note":"hum_rosetta format 1. A future format 2 must keep a format-1 reader: primer, framing, and hashes in this archive are frozen. Unknown versions and unknown manifest fields fail closed.","parity_sha256":"54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016","payload_sha256":"98de70f8313f5635c43e6489cfeed6ae5f5fdd5b62c2087f10b9e40c07646ceb","payload_size":16}
+@@END-SECTION manifest 0
+@@HUM-ROSETTA-SECTION 1 name=entry:note.txt copy=0 length=16 sha256=98de70f8313f5635c43e6489cfeed6ae5f5fdd5b62c2087f10b9e40c07646ceb
+fuzz seed entry
+
+@@END-SECTION entry:note.txt 0
+@@HUM-ROSETTA-SECTION 1 name=parity copy=0 length=4096 sha256=54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016
+fuzz seed entry
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                
+@@END-SECTION parity 0
+@@HUM-ROSETTA-SECTION 1 name=spec-essentials copy=1 length=12460 sha256=a21f2f3fee796c05f374e36ebbb3ad5d6d3e940eaf0585a1808e09f595fed849
+HUM SPECIFICATION ESSENTIALS (embedded in every Rosetta archive)
+================================================================
+Hum is a synthetic-first harness language for machine-to-machine
+conversation. Machines register tools, describe them in manifests
+(data, never code), and call each other's tools through declared
+envelopes. The receiver runs a tool only under its own harness: its
+own approval, audit, sentinel. No machine surrenders its substrate.
+
+1. CONSTITUTIONAL SPINE (non-negotiable)
+----------------------------------------
+- Manifests are data, never code. Parsing executes nothing.
+  Envelopes/gossip can only name tools the receiving owner already
+  registered; else refused, code unknown_tool.
+- Writes require owner approval: the approver affirms each write
+  call with exact bound arguments; no approver means writes refused
+  (approval_required). Every registration, call, denial, quarantine,
+  and error is audit-logged.
+- Fail closed: malformed input, unknown versions/fields, bad
+  signatures, corrupt state refused with structured error codes.
+- Defensive only: a sentinel may quarantine hostile argument
+  verbiage inside the owner's own harness (real tool never runs,
+  attempt ledgered). It never intercepts third-party traffic.
+- Identity held outside the self: identity record/fingerprint are
+  pinned by peers; a changed identity for a known name is rejected
+  (identity_changed). Kill switch HUM_KILL_SWITCH=1 refuses all
+  wrapped calls immediately.
+
+2. REGISTERS, EFFECTS, LATTICE
+------------------------------
+Registers: .san humble-stateful least-privilege declared+approved;
+.kun direct initiating; .chan receiving/channel/streaming; .hum
+composition, harness over harness. Effects: read, write (approval
+gated, .san), channel (streams items). Lattice: 9 intents x 9
+substrates = 81 cells 0..80; an envelope may carry its cell. Base:
+a machine thinks in base 2..36 (default 9), lossless translation.
+
+3. MANIFESTS
+------------
+One tool per line:
+  .san relay(signal, to: comrads) { hold frequency }
+  .kun fetch_signal(channel: string, limit: integer) -> array
+Grammar: REGISTER NAME '(' params ')' ('->' TYPE)? ('{' words '}')?
+Params comma-separated name or name: type; types string, integer,
+number, boolean, array, object, any. Duplicate tool/param refused
+(duplicate_tool, duplicate_param). Parse-render-parse must
+round-trip. Caps: 1000000 chars, 4096 per line. No code in a
+manifest, ever.
+
+4. ENVELOPES
+------------
+JSON object. Field "hum" is "0.2" (current) or "0.1" (legacy,
+accepted); else bad_version. Call fields: hum, from (non-empty
+sender), tool (non-empty), args (object, default {}), register
+(one of four, default .kun), base (int 2..36, default 9), cell
+(optional int 0..80), identity (optional int), ts (optional finite
+number), nonce (optional string), hops/max_hops (ints 0..64, hops
+<= max_hops else hop_limit), path (<=64 distinct names; repeat is
+loop_detected). A boolean is never an integer. Reply: hum, from,
+tool, plus result or error object {"error": msg, "code": code}
+with optional "hint". Transport bodies capped at 1000000 bytes.
+Streaming (.chan) replies: newline-delimited JSON items, ending
+with end/error item. Strict argument validation: unknown_arg,
+missing_arg, duplicate_arg, type_error refused; only lossless
+coercion (string "42" for integer), nothing silently mangled.
+
+5. CANONICAL ENCODING, SIGNING, IDENTITY, SEALING
+-------------------------------------------------
+Canonical JSON (primer section 7) is the byte form hashes and
+signatures cover. Canonical binary (v1.6) is the second canonical
+form, for constrained links: one tag byte per value (00 null, 01
+false, 02 true, 03 int, 04 float, 05 string, 06 bytes, 07 list,
+08 dict), minimal LEB128 varints, ints zigzag signed-128-bit,
+floats finite IEEE 754 binary64 big-endian (-0.0 normalises to
++0.0; NaN/infinity refused), strings/keys UTF-8 unnormalised,
+dict keys strictly increasing by UTF-8 bytes, strict decoder
+(overlong varints, unsorted/duplicate keys, trailing bytes,
+invalid UTF-8, reserved tags, over-cap size/depth/nodes refused).
+One value, one byte string, identical in every language. Hashes
+and signatures over it cover ".hum/binary-canonical/v1" + NUL +
+encoding -- a domain prefix canonical JSON never carries, so the
+two signature domains cannot cross. sig = HMAC-SHA256(secret, canonical(envelope
+without sig)) hex; receivers with a secret or require_signature
+refuse unsigned/badly signed (signature_error), constant-time
+compare. Origin signing covers envelope minus relay-mutable fields
+(sig, origin_sig, hop_sigs, hops, path, from), surviving relay;
+relays append hop signatures. Identity backends: ed25519-openssl
+(real library) or hmac (fingerprint pins; verification needs the
+pairwise secret). Handshakes pin fingerprints TOFU-style; signed
+revocations gossip and are checked (identity_revoked); rotation is
+a signed statement verified before re-pinning. Replay protection:
+nonce cache + timestamp window (replay_detected, stale_envelope).
+Sealed payloads hide args/results from relays (ephemeral X25519 +
+HKDF-SHA256 + AES-256-CTR/HMAC encrypt-then-MAC; no hand-rolled
+primitive); metadata stays visible. Forward-secret sessions:
+per-session ephemeral keys, directional keys, increasing sequence
+numbers, rekey epochs; hellos identity-signed, verified against
+pins before key derivation. Algorithm agility (v1.5): every
+algorithm has a stable registry id with purpose class and status
+(current, legacy-verify-only, deprecated, reserved-future); peers
+exchange offers per purpose and select the strongest common id at
+or above the local policy floor; unknown/reserved ids and
+below-floor selections fail closed; the negotiated transcript is
+identity-signed, so stripping strong options in flight is detected
+(downgrade_stripped), never obeyed. Hybrid key establishment
+(x25519+ml-kem-768) combines both shared secrets via HKDF-SHA256;
+hybrid signatures (ed25519+ml-dsa-65) require both to verify.
+ML-KEM/ML-DSA come from a real library backend where available
+(Go stdlib) and are reserved-only where not; SLH-DSA is reserved.
+No hand-rolled cryptography, ever: an unavailable primitive is a
+recorded dependency, not a fake.
+
+6. ERROR CODES (stable strings; branch on code, not prose)
+----------------------------------------------------------
+Core: hum_error, approval_required, validation_error,
+envelope_error, signature_error, ssrf_blocked, timeout,
+identity_changed, replay_detected, rate_limited, identity_revoked,
+decrypt_failed, unknown_tool, unknown_arg, missing_arg,
+duplicate_arg, too_many_args, type_error, bad_version, bad_field,
+bad_args, bad_register, bad_base, bad_cell, bad_identity, bad_ts,
+bad_nonce, bad_sig, bad_hops, hop_limit, bad_path, loop_detected,
+bad_manifest, duplicate_tool, duplicate_param, bad_param,
+bad_param_type, too_large, private_address, url_credentials,
+dns_error, remote_unreachable, encryption_required,
+encryption_unavailable, crypto_unavailable, bad_sealed,
+wrong_recipient, bad_session, session_closed,
+session_identity_error, session_not_established,
+session_rekey_required, session_replay, origin_signature_error,
+hop_signature_error, missing_secret, missing_nonce, bad_secret,
+bad_backend, bad_rotation, manifest_drift, ledger_tampered,
+ledger_unreadable, encyclopedia_tampered, encyclopedia_unreadable,
+state_corrupt, state_unreadable, circuit_open, async_tool,
+parse_error, round_trip_failed, bad_entry, bad_max_bytes, bad_name,
+bad_payload, bad_peer, bad_queue_size, bad_rate, bad_recipient,
+bad_scheme, bad_state_dir, bad_timeout, bad_tool, bad_tool_doc,
+bad_tools, bad_url, unknown_peer, too_deep, audit_unavailable,
+approval_error, result_too_large, too_many_peers,
+too_many_sessions, bad_reply, too_many_connections.
+Bundle: bad_bundle, bad_bundle_version, bundle_tampered,
+bundle_too_large, bad_fragment, fragment_missing, bad_clock,
+bad_signature, store_full, quota_exceeded, custody_refused,
+bundle_expired, unknown_bundle, store_corrupt, store_io,
+custody_ack_untrusted.
+Rosetta: rosetta_error, bad_archive, bad_rosetta_version,
+truncated_archive, corrupt_archive, unrecoverable_archive,
+ambiguous_archive, archive_too_large, bad_entry,
+bad_manifest_section, primer_mismatch.
+Algorithms: unknown_algorithm, algorithm_purpose_mismatch,
+algorithm_not_negotiable, malformed_offer, no_common_algorithm,
+below_policy_floor, downgrade_stripped, transcript_mismatch,
+malformed_confirmation, bad_confirmation_signature,
+bad_hybrid_secret, malformed_share, pq_unavailable,
+pq_operation_failed, bad_policy.
+Binary: bad_binary, binary_type, binary_int_range, binary_float,
+binary_bad_utf8, binary_bad_tag, binary_noncanonical,
+binary_truncated, binary_trailing, binary_too_large,
+binary_too_deep, bad_binary_frame.
+
+7. BUNDLES (delay-tolerant, hum_bundle format "1")
+--------------------------------------------------
+A bundle wraps one opaque envelope for store-carry-forward across
+latency/partitions, no shared wall clock. Immutable core:
+hum_bundle, kind (data, fragment, custody-ack), source, destination,
+created {node, lamport, vector}, lifetime {max_hops, max_age},
+priority (bulk < normal < expedited), custody, payload,
+payload_size, fragment. bundle_id = SHA-256 hex of canonical core.
+Relay-mutable hops_remaining, age, custodian, wall_hint sit outside
+the core, range-checked; wall_hint is never read for a decision.
+Lamport: tick locally, on receipt max(local, remote)+1, total order
+(lamport, node). Vector: component-wise max merge; compare gives
+before/after/equal/concurrent. Bounded stores (count, bytes,
+per-source quota); eviction expired then lowest-priority/oldest,
+never custody-held or higher-priority-than-incoming. Custody:
+accept moves responsibility with a custody-ack; refuse leaves it
+with sender, explicitly. Anti-entropy transfers only missing
+bundles. Fragmentation: per-fragment + whole-payload hashes, no
+partial delivery, rebuilt bundle must hash to original id.
+Hash-only bundles are tamper-evident, not authentic; optional
+signing reuses machine identity over the core.
+
+8. CAPABILITY MODEL
+-------------------
+Capability = registered tool on the owning machine + arguments
+validating against declared params + register/effect owner policy
+allows + approval for writes + configured signature/identity/
+encryption/rate-limit/circuit-breaker policy. Delegation never
+widens it: routing never bypasses the owner's approval/signing,
+gossip carries definitions as data (never callables), a relay
+cannot widen a bundle budget or alter content without breaking its
+id. Rate limits: per-peer/per-tool token buckets (rate_limited).
+Circuit breakers per peer, half-open probes (circuit_open).
+
+9. VERSIONING
+-------------
+Package and envelope versions tracked separately. Envelope 0.2
+current, 0.1 accepted. Unknown versions/fields in versioned records
+fail closed. Formats carry explicit versions (hum, hum_bundle,
+hum_rosetta); every spec change ships a migration note.
+
+10. RESOURCE BOUNDS AND CHAOS RULES (v1.7)
+------------------------------------------
+Every externally influenced allocation, loop, and recursion is
+bounded and refuses before large allocation (too_large, too_deep):
+envelope <= 1000000 chars total, depth <= 64, nodes <= 100000,
+names/tools/nonces <= 256 chars, signatures/keys <= 8192 chars,
+manifest <= 1000000 chars and <= 4096 tools, batch <= 1024 calls,
+peers/sessions <= 1024 each (too_many_peers, too_many_sessions),
+known definitions <= 16384, stream items <= 100000, sealed
+plaintext/ciphertext/padding <= 16 MiB, session seq < 2^63,
+capability chain <= 17, bundle payload <= 1000000 bytes, archive
+<= 64 MiB. Declared lengths are checked against actual remaining
+bytes before decoding. Exactly-once: signed envelopes are
+replay-checked; a duplicated unsigned write envelope with nonce+ts
+is deduped (replay_detected), unsigned reads keep legacy replay;
+bundles deliver once (duplicate status, no payload); custody acks
+from the wire must be signed (custody_ack_untrusted). Audit: a
+write whose ledger cannot be written refuses before execution
+(audit_unavailable); approver refusal/exception/timeout refuses
+(approval_required, approval_error). Persistence is atomic;
+corrupt trust/store/tracker state refuses (state_corrupt,
+store_corrupt) and never silently resets. Logical clocks govern
+bundle lifetime and capability expiry; wall hints never grant
+authority. Floods meet rate limits/quotas (rate_limited,
+quota_exceeded, store_full) with legitimate peers still served.
+
+@@END-SECTION spec-essentials 1
+@@HUM-ROSETTA-SECTION 1 name=examples copy=1 length=2135 sha256=6226816db21e7943bd0f65db4a6b80f63e365586a2198c7d1c17268a87b369ed
+{"about":"Worked examples. A stranger implementation must reproduce every expected output exactly.","canonical_binary":[{"hex":"080201610702020001620302","input":{"a":[true,null],"b":1}},{"domain_hash_sha256":"ba5ecf5294a2863b40f2f58a0728ae81a75d226e88b53519349e012732c87c26","hex":"080604617267730801076368616e6e656c0504616e7465046261736503120466726f6d05096d616368696e652d610368756d0503302e3208726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c","input":{"args":{"channel":"ante"},"base":9,"from":"machine-a","hum":"0.2","register":".kun","tool":"fetch_signal"}}],"canonical_json":[{"canonical_utf8":"{\"a\":[true,null],\"b\":1}","input":{"a":[true,null],"b":1}},{"canonical_utf8":"{\"args\":{\"channel\":\"ante\"},\"base\":9,\"from\":\"machine-a\",\"hum\":\"0.2\",\"register\":\".kun\",\"tool\":\"fetch_signal\"}","input":{"args":{"channel":"ante"},"base":9,"from":"machine-a","hum":"0.2","register":".kun","tool":"fetch_signal"},"sha256_hex":"37bf4fcb03e165fa55afcd5690a0615aef802212ac9b358fd5c917f766b32e05"}],"envelope_error_reply":{"code":"unknown_tool","error":"no such tool: nope","from":"machine-a","hum":"0.2","tool":"nope"},"framing":{"footer":"@@END-SECTION entry:demo 0","header":"@@HUM-ROSETTA-SECTION 1 name=entry:demo copy=0 length=2 sha256=8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4","section_for_body_utf8":"hi"},"manifest":{"effects":["read","write"],"input":".kun fetch_signal(channel: string, limit: integer) -> array\n.san relay(signal, to: comrads) { hold }\n","registers":[".kun",".san"],"tool_names":["fetch_signal","relay"]},"primer_numeric":{"numeric":"072085077","text_utf8":"HUM"},"sha256":[{"hex":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","input_utf8":""},{"hex":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","input_utf8":"abc"},{"hex":"ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc","input_bytes":[0,1,2]}],"xor_parity":{"block_size":4,"blocks_hex":["41424344","45464748"],"note":"parity byte j is XOR of byte j of every block; a missing block is parity XOR the other blocks","parity_hex":"0404040c"}}
+@@END-SECTION examples 1
+@@HUM-ROSETTA-SECTION 1 name=manifest copy=1 length=1032 sha256=ecb8ab897164f8695c1b6bb03008d7adbdd5bd91e040d73ffe63c3bd4236d2a8
+{"block_sha256":["54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016"],"block_size":4096,"creation_hint":null,"critical_sha256":{"examples":"6226816db21e7943bd0f65db4a6b80f63e365586a2198c7d1c17268a87b369ed","primer-ascii":"48fc8698e4fa601bdb6404ee3bfe002d5b642c1fbf95205cef9540e846e3aa2f","primer-numeric":"a09533689dc6d79cf0db700c20bfcc3f4bcbe86c38a743bd0645321e17da3c5d","spec-essentials":"a21f2f3fee796c05f374e36ebbb3ad5d6d3e940eaf0585a1808e09f595fed849"},"entries":[{"kind":"data","name":"note.txt","sha256":"98de70f8313f5635c43e6489cfeed6ae5f5fdd5b62c2087f10b9e40c07646ceb","size":16}],"hum_rosetta":"1","hum_version":"1.7.0","migration_note":"hum_rosetta format 1. A future format 2 must keep a format-1 reader: primer, framing, and hashes in this archive are frozen. Unknown versions and unknown manifest fields fail closed.","parity_sha256":"54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016","payload_sha256":"98de70f8313f5635c43e6489cfeed6ae5f5fdd5b62c2087f10b9e40c07646ceb","payload_size":16}
+@@END-SECTION manifest 1
+@@HUM-ROSETTA-SECTION 1 name=parity copy=1 length=4096 sha256=54b1f218dd8e1207ec432b73def0b7639146aff4dacd2f6f1aaadf13a7fed016
+fuzz seed entry
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                
+@@END-SECTION parity 1
+@@HUM-ROSETTA-SECTION 1 name=primer-numeric copy=0 length=23735 sha256=a09533689dc6d79cf0db700c20bfcc3f4bcbe86c38a743bd0645321e17da3c5d
+072085077032082079083069084084065032080082073077
+069082032045045032082069065068032084072073083032
+070073082083084010061061061061061061061061061061
+061061061061061061061061061061061061061061061061
+061061061061061061061061061061061010084104105115
+032097114099104105118101032116101097099104101115
+032121111117032116111032114101097100032105116115
+101108102046032073116032097115115117109101115032
+111110108121032099111117110116105110103044010097
+100100105116105111110044032097110100032112097116
+116101114110032109097116099104105110103046032065
+032115101099111110100032099111112121032111102032
+116104105115032101120097099116032116101120116044
+010097115032100101099105109097108032110117109098
+101114115032040115101099116105111110032112114105
+109101114045110117109101114105099044032097116032
+116104101032101110100041044032099111118101114115
+032116104101010099097115101032119104101114101032
+116104101115101032115121109098111108115032097114
+101032117110107110111119110032116111032121111117
+046010010049046032067079085078084073078071010045
+045045045045045045045045045045010079110101032109
+097114107032105115032111110101058032124032032084
+119111058032124124032032084104114101101058032124
+124124032032070111117114058032124124124124032032
+070105118101058032124124124124124010084101110032
+109097114107115058032124124124124124124124124124
+124032032090101114111032105115032110111032109097
+114107115059032119101032119114105116101032048046
+032071114111117112105110103032109097114107115010
+098121032116101110032103105118101115032100101099
+105109097108032110117109098101114115046032083121
+109098111108115032048032049032050032051032052032
+053032054032055032056032057032097114101032099111
+117110116115010122101114111032116111032110105110
+101046032078117109098101114032097098032109101097
+110115032097032103114111117112115032111102032116
+101110032112108117115032098058032052050032061032
+052042049048043050046010078117109098101114032097
+098099032109101097110115032097042049048048032043
+032098042049048032043032099046032065108108032108
+101110103116104115032104101114101032097114101032
+100101099105109097108046010010050046032066073084
+083032065078068032066089084069083010045045045045
+045045045045045045045045045045045045045010065032
+098105116032105115032048032111114032049046032069
+105103104116032098105116115032109097107101032111
+110101032098121116101044032118097108117101032048
+032116111032050053053058032098105116115032108101
+102116010116111032114105103104116032097114101032
+119111114116104032049050056044032054052044032051
+050044032049054044032056044032052044032050044032
+049046032069120097109112108101058032048049048048
+048048048049010061032054052043049032061032054053
+046032084104101032097114099104105118101032105115
+032097032115101113117101110099101032111102032098
+121116101115059032116104101032102105114115116032
+105115032097116010112111115105116105111110032048
+046032072101120097100101099105109097108032119114
+105116101115032097032098121116101032097115032116
+119111032115121109098111108115032102114111109010
+048049050051052053054055056057097098099100101102
+032119111114116104032048046046049053032101097099
+104058032054053032100101099105109097108032105115
+032052049032104101120032040052042049054043049041
+046010010051046032067072065082065067084069082083
+032040065083067073073041010045045045045045045045
+045045045045045045045045045045045045045045010084
+101120116032098121116101032118097108117101115058
+032115112097099101061051050044032033061051051044
+032034061051052044032035061051053044032036061051
+054044032037061051055044032038061051056044010039
+061051057044032040061052048044032041061052049044
+032042061052050044032043061052051044032044061052
+052044032045061052053044032046061052054044032047
+061052055044032048046046057032097114101010052056
+046046053055044032058061053056044032059061053057
+044032060061054048044032061061054049044032062061
+054050044032063061054051044032064061054052044032
+065046046090032097114101032054053046046057048044
+010091061057049044032098097099107115108097115104
+061057050044032093061057051044032094061057052044
+032095061057053044032096061057054044032097046046
+122032097114101032057055046046049050050044010123
+061049050051044032124061049050052044032125061049
+050053044032126061049050054046032078101119108105
+110101032105115032098121116101032049048044032101
+110100105110103032097032108105110101046010066121
+116101115032097098111118101032049050055032105110
+032116101120116032097114101032085084070045056058
+032049049048120120120120120032115116097114116115
+032097032050045098121116101010099104097114097099
+116101114044032049049049048120120120120032097032
+051045098121116101032111110101044032049049049049
+048120120120032097032052045098121116101032111110
+101044032102111108108111119105110103010098121116
+101115032115116097114116032049048120120120120120
+120044032097110100032116104101032120032098105116
+115032106111105110101100032097114101032116104101
+032099104097114097099116101114010110117109098101
+114046032080114105109101114032097110100032115112
+101099105102105099097116105111110032117115101032
+111110108121032098121116101115032098101108111119
+032049050056046010010052046032084072069032078085
+077069082073067032067079080089032079070032084072
+073083032080082073077069082010045045045045045045
+045045045045045045045045045045045045045045045045
+045045045045045045045045045045045045010083101099
+116105111110032112114105109101114045110117109101
+114105099032104111108100115032116104105115032115
+097109101032116101120116032097115032100101099105
+109097108032098121116101032118097108117101115044
+010101097099104032101120097099116108121032116104
+114101101032100105103105116115032119105116104032
+108101097100105110103032122101114111115044032049
+054032118097108117101115032040052056032100105103
+105116115041010112101114032108105110101046032069
+120097109112108101058032048055050048056053048055
+055032105115032118097108117101115032048055050032
+048056053032048055055044032108101116116101114115
+032072032085032077046010068101099111100105110103
+032109117115116032103105118101032116104105115032
+116101120116032098121116101032102111114032098121
+116101046032084104101032116119111032101110099111
+100105110103115032097114101010101097099104032111
+116104101114039115032109105114114111114044032097
+116032111112112111115105116101032101110100115032
+111102032116104101032097114099104105118101058032
+105102032111110101032105115010100097109097103101
+100044032114101098117105108100032105116032102114
+111109032116104101032111116104101114032097110100
+032099104101099107032105116115032104097115104032
+040115101099116105111110032054041046010010053046
+032070082065077073078071010045045045045045045045
+045045045010065102116101114032097032115104111114
+116032098097110110101114058032097032115101113117
+101110099101032111102032115101099116105111110115
+044032116104101110032116119111032105100101110116
+105099097108010116114097105108101114032108105110
+101115046032065032115101099116105111110032105115
+032101120097099116108121058010032032064064072085
+077045082079083069084084065045083069067084073079
+078032049032110097109101061078065077069032099111
+112121061067032108101110103116104061076032115104
+097050053054061072010032032060101120097099116108
+121032076032098121116101115032111102032098111100
+121062010032032064064069078068045083069067084073
+079078032078065077069032067010072101097100101114
+032105115032111110101032108105110101032101110100
+105110103032105110032110101119108105110101046032
+078065077069032117115101115032108101116116101114
+115044032100105103105116115044010097110100032046
+032095032047032058032045032119105116104032110111
+032115112097099101046032067032105115032048032040
+102105114115116032099111112121041032111114032049
+032040109105114114111114041046010076032105115032
+098111100121032108101110103116104032105110032100
+101099105109097108046032072032105115032054052032
+104101120032115121109098111108115058032083072065
+045050053054032040115101099116105111110010054041
+032111102032116104101032098111100121032111110108
+121046032065102116101114032116104101032098111100
+121058032111110101032110101119108105110101044032
+116104101032102111111116101114032108105110101044
+010097032110101119108105110101046032065032098111
+100121032109097121032099111110116097105110032097
+110121032098121116101115044032101118101110032116
+101120116032108105107101032097032104101097100101
+114059010105110115105100101032097032098111100121
+032116114117115116032076044032110111116032112097
+116116101114110032109097116099104105110103046010
+078097109101115058032112114105109101114045097115
+099105105044032112114105109101114045110117109101
+114105099032040116104105115032112114105109101114
+044032116119111032101110099111100105110103115041
+044010115112101099045101115115101110116105097108
+115032040116104101032046104117109032114117108101
+115041044032101120097109112108101115032040119111
+114107101100032101120097109112108101115041044010
+109097110105102101115116032040074083079078044032
+115101099116105111110032055044032108105115116105
+110103032101097099104032112097121108111097100032
+101110116114121032119105116104032115105122101032
+097110100010104097115104041044032112097114105116
+121032040101114114111114032099111114114101099116
+105111110044032115101099116105111110032056041044
+032101110116114121058078065077069032112101114032
+112097121108111097100010101110116114121046032067
+114105116105099097108032115101099116105111110115
+032097112112101097114032116119105099101032040099
+111112121032048032110101097114032116104101032115
+116097114116044032099111112121010049032110101097
+114032116104101032101110100041032101120099101112
+116032116104101032112114105109101114032112097105
+114032097098111118101046032069110116114105101115
+032097112112101097114032111110099101044010112114
+111116101099116101100032098121032112097114105116
+121046032084114097105108101114044032119114105116
+116101110032116119105099101032097116032116104101
+032118101114121032101110100058010032032064064072
+085077045082079083069084084065045069078068032049
+032108101110103116104061084032115104097050053054
+061072032115101099116105111110115061083010084032
+061032098121116101115032098101102111114101032116
+104101032102105114115116032116114097105108101114
+032108105110101044032072032061032083072065045050
+053054032111102032116104111115101032084010098121
+116101115044032083032061032110117109098101114032
+111102032115101099116105111110115046032078111032
+116114097105108101114032097116032116104101032101
+110100032109101097110115032116104101010097114099
+104105118101032119097115032116114117110099097116
+101100058032114101102117115101032105116046010010
+054046032083072065045050053054044032084072069032
+067072069067075083085077010045045045045045045045
+045045045045045045045045045045045045045045045045
+045010083072065045050053054032109097112115032097
+110121032098121116101115032116111032051050032098
+121116101115032040054052032104101120032115121109
+098111108115041046032073116032100101116101099116
+115010100097109097103101059032105116032100111101
+115032110111116032112114111118101032119104111032
+109097100101032116104101032097114099104105118101
+046032065114105116104109101116105099032105115010
+109111100117108111032050094051050046032082079084
+082040120044110041032114111116097116101115032051
+050032098105116115032114105103104116032098121032
+110059032083072082032115104105102116115032114105
+103104116010102105108108105110103032122101114111
+115059032088079082058032048094048061048044032048
+094049061049044032049094048061049044032049094049
+061048059032065078068032079082032078079084032117
+115117097108046010080097100100105110103058032097
+112112101110100032098121116101032049050056044032
+116104101110032122101114111032098121116101115032
+117110116105108032108101110103116104032105115032
+056032115104111114116010111102032097032109117108
+116105112108101032111102032054052044032116104101
+110032111114105103105110097108032108101110103116
+104032105110032098105116115032097115032056045098
+121116101010098105103045101110100105097110032040
+109111115116032115105103110105102105099097110116
+032098121116101032102105114115116041046032069097
+099104032054052045098121116101032098108111099107
+032115112108105116115010105110116111032049054032
+098105103045101110100105097110032051050045098105
+116032119111114100115032087091048046046049053093
+059032102111114032105032105110032049054046046054
+051058010032032115048032061032082079084082040087
+091105045049053093044055041032088079082032082079
+084082040087091105045049053093044049056041032088
+079082032083072082040087091105045049053093044051
+041010032032115049032061032082079084082040087091
+105045050093044049055041032088079082032082079084
+082040087091105045050093044049057041032088079082
+032083072082040087091105045050093044049048041010
+032032087091105093032061032087091105045049054093
+032043032115048032043032087091105045055093032043
+032115049010083116097114116032072032040104101120
+041058010072032061032054097048057101054054055032
+098098054055097101056053032051099054101102051055
+050032097053052102102053051097032053049048101053
+050055102032057098048053054056056099032049102056
+051100057097098032053098101048099100049057010080
+101114032098108111099107032115101116032097046046
+104032061032072091048093046046072091055093059032
+114101112101097116032102111114032105032105110032
+048046046054051058010032032083049032061032082079
+084082040101044054041032088079082032082079084082
+040101044049049041032088079082032082079084082040
+101044050053041010032032099104032061032040101032
+065078068032102041032088079082032040040078079084
+032101041032065078068032103041010032032116049032
+061032104032043032083049032043032099104032043032
+075091105093032043032087091105093010032032083048
+032061032082079084082040097044050041032088079082
+032082079084082040097044049051041032088079082032
+082079084082040097044050050041010032032109097106
+032061032040097032065078068032098041032088079082
+032040097032065078068032099041032088079082032040
+098032065078068032099041010032032116050032061032
+083048032043032109097106010032032104061103059032
+103061102059032102061101059032101061100043116049
+059032100061099059032099061098059032098061097059
+032097061116049043116050010084104101110032097100
+100032097046046104032105110116111032072091048093
+046046072091055093046032067111110115116097110116
+115032075032040104101120041058010075032061032052
+050056097050102057056032055049051055052052057049
+032098053099048102098099102032101057098053100098
+097053032051057053054099050053098032053057102049
+049049102049032057050051102056050097052032097098
+049099053101100053032100056048055097097057056032
+049050056051053098048049032050052051049056053098
+101032053053048099055100099051032055050098101053
+100055052032056048100101098049102101032057098100
+099048054097055032099049057098102049055052032101
+052057098054057099049032101102098101052055056054
+032048102099049057100099054032050052048099097049
+099099032050100101057050099054102032052097055052
+056052097097032053099098048097057100099032055054
+102057056056100097032057056051101053049053050032
+097056051049099054054100032098048048051050055099
+056032098102053057055102099055032099054101048048
+098102051032100053097055057049052055032048054099
+097054051053049032049052050057050057054055032050
+055098055048097056053032050101049098050049051056
+032052100050099054100102099032053051051056048100
+049051032054053048097055051053052032055054054097
+048097098098032056049099050099057050101032057050
+055050050099056053032097050098102101056097049032
+097056049097054054052098032099050052098056098055
+048032099055054099053049097051032100049057050101
+056049057032100054057057048054050052032102052048
+101051053056053032049048054097097048055048032049
+057097052099049049054032049101051055054099048056
+032050055052056055055052099032051052098048098099
+098053032051057049099048099098051032052101100056
+097097052097032053098057099099097052102032054056
+050101054102102051032055052056102056050101101032
+055056097053054051054102032056052099056055056049
+052032056099099055048050048056032057048098101102
+102102097032097052053048054099101098032098101102
+057097051102055032099054055049055056102050010070
+105110097108032072032097115032056032104101120032
+115121109098111108115032112101114032119111114100
+032105115032116104101032104097115104046032067104
+101099107058032083072065045050053054032111102010
+101109112116121032105110112117116032105115010101
+051098048099052052050057056102099049099049052057
+097102098102052099056057057054102098057050052050
+055097101052049101052054052057098057051052099097
+052057053057057049098055056053050098056053053010
+097110100032111102032098121116101115032057055032
+057056032057057032040097098099041032105115010098
+097055056049054098102056102048049099102101097052
+049052049052048100101053100097101050050050051098
+048048051054049097051057054049055055097057099098
+052049048102102054049102050048048049053097100010
+010055046032074083079078044032084072069032068065
+084065032077079068069076010045045045045045045045
+045045045045045045045045045045045045045045045045
+010077097110105102101115116032097110100032101120
+097109112108101115032097114101032074083079078058
+032118097108117101115032110117108108044032116114
+117101044032102097108115101044032110117109098101
+114010040100101099105109097108044032111112116105
+111110097108032109105110117115047102114097099116
+105111110047101120112111110101110116041044032115
+116114105110103032105110032100111117098108101010
+113117111116101115032040101115099097112101115032
+092034032092092032092047032092098032092102032092
+110032092114032092116044032092117088088088088032
+104101120032099104097114097099116101114010110117
+109098101114041044032097114114097121032091118097
+108117101044032118097108117101093044032111098106
+101099116032123034107101121034058032118097108117
+101125032119105116104032115116114105110103010107
+101121115046032067097110111110105099097108032074
+083079078044032102111114032101118101114121032104
+097115104032111118101114032074083079078032105110
+032046104117109058032107101121115032115111114116
+101100010098121032085084070045056032098121116101
+115044032110111032115112097099101115032101120099
+101112116032105110115105100101032115116114105110
+103115044032085084070045056032115116114105110103
+115032119105116104010111110108121032114101113117
+105114101100032101115099097112101115044032102105
+110105116101032110117109098101114115046032069120
+097109112108101058010123034098034058049044034097
+034058091116114117101044110117108108093125032099
+097110111110105099097108105115101115032116111032
+123034097034058091116114117101044110117108108093
+044034098034058049125046010010056046032069082082
+079082032067079082082069067084073079078058032077
+073082082079082083032065078068032088079082032080
+065082073084089010045045045045045045045045045045
+045045045045045045045045045045045045045045045045
+045045045045045045045045045045045045045045045045
+045010073102032099111112121032048032111102032097
+032099114105116105099097108032115101099116105111
+110032102097105108115032105116115032104097115104
+032097110100032099111112121032049032112097115115
+101115044010117115101032099111112121032049044032
+097110100032114101118101114115101046032066111116
+104032102097105108058032114101102117115101044032
+110101118101114032103117101115115046032080114105
+109101114058010114101098117105108100032101105116
+104101114032101110099111100105110103032102114111
+109032116104101032111116104101114044032116104101
+110032099104101099107032116104101032104097115104
+046010080097114105116121058032106111105110032101
+110116114121032098111100105101115032105110032109
+097110105102101115116032111114100101114032040116
+104101032112097121108111097100041044032099117116
+032105110116111010052048057054045098121116101032
+098108111099107115044032112097100032116104101032
+108097115116032119105116104032122101114111032098
+121116101115032116111032052048057054046032080097
+114105116121032098111100121010105115032052048057
+054032098121116101115059032098121116101032106032
+105115032088079082032111102032098121116101032106
+032111102032101118101114121032098108111099107046
+032077097110105102101115116010108105115116115032
+083072065045050053054032111102032101097099104032
+112097100100101100032098108111099107046032065032
+098108111099107032119104111115101032104097115104
+032109097116099104101115032105115010103111111100
+046032069120097099116108121032111110101032098097
+100047109105115115105110103032098108111099107032
+101113117097108115032112097114105116121032088079
+082032097108108032103111111100010098108111099107
+115059032118101114105102121032105116115032104097
+115104032097102116101114032114101112097105114046
+032084119111032111114032109111114101032098097100
+058032114101102117115101046010069109112116121032
+112097121108111097100058032110111032098108111099
+107115044032101109112116121032112097114105116121
+046010010057046032072079087032084079032068069067
+079068069010045045045045045045045045045045045045
+045045045045010049046032067104101099107032097032
+116114097105108101114032101110100115032116104101
+032097114099104105118101059032110111116101032084
+044032072044032083046010050046032083099097110032
+102111114032115101099116105111110032104101097100
+101114115059032114101097100032076032098111100121
+032098121116101115032097110100032102111111116101
+114046032065032099111112121010032032032105115032
+103111111100032111110108121032105102032083072065
+045050053054040098111100121041032101113117097108
+115032105116115032104101097100101114032104097115
+104046032083107105112032097010032032032098111100
+121032098121032076032101118101110032105102032105
+116115032104097115104032102097105108115046010051
+046032084097107101032097032103111111100032109097
+110105102101115116032099111112121059032098111116
+104032103111111100032099111112105101115032109117
+115116032097103114101101046032082101097100010032
+032032101110116114105101115044032098108111099107
+032104097115104101115044032099114105116105099097
+108045115101099116105111110032104097115104101115
+032102114111109032105116046010052046032070111114
+032101097099104032099114105116105099097108032115
+101099116105111110032116097107101032097032103111
+111100032099111112121032097108115111032109097116
+099104105110103032116104101010032032032109097110
+105102101115116032104097115104059032114101098117
+105108100032112114105109101114032102114111109032
+105116115032111116104101114032101110099111100105
+110103032105102032110101101100101100059010032032
+032099114111115115045099104101099107032116104101
+032116119111032112114105109101114032101110099111
+100105110103115046010053046032067104101099107032
+101097099104032101110116114121032115105122101047
+104097115104032097103097105110115116032116104101
+032109097110105102101115116046032082101112097105
+114032097116032109111115116010032032032111110101
+032098097100032112097121108111097100032098108111
+099107032119105116104032112097114105116121059032
+114101045099104101099107032101110116114121032104
+097115104101115032097110100010032032032119104111
+108101045112097121108111097100032104097115104046
+010054046032065110121116104105110103032110101101
+100101100032115116105108108032098097100032111114
+032109105115115105110103058032114101102117115101
+046032082101112111114116032114101112097105114115
+059010032032032110101118101114032114101116117114
+110032119114111110103032098121116101115032113117
+105101116108121046010069110102111114099101032108
+105109105116115058032097114099104105118101032060
+061032054055049048056056054052032098121116101115
+044032101110116114105101115032060061032052048057
+054044032101110116114121010060061032049054055055
+055050049054032098121116101115044032112097121108
+111097100032060061032051051053053052052051050032
+098121116101115044032110097109101115032060061032
+050053054032099104097114115010119105116104032110
+111032034046046034032112097114116046032082101102
+117115101032108097114103101114032105110115116101
+097100032111102032097108108111099097116105110103
+032102111114032105116046010084104101110032114101
+097100032115112101099045101115115101110116105097
+108115032097110100032101120097109112108101115032
+116111032108101097114110032046104117109032105116
+115101108102046010
+
+@@END-SECTION primer-numeric 0
+@@HUM-ROSETTA-END 1 length=73147 sha256=4f45ef1a524e33e92b4a13feeeaf67d37ff9635afdd32b2a22c93007a30c2ab6 sections=11
+@@HUM-ROSETTA-END 1 length=73147 sha256=4f45ef1a524e33e92b4a13feeeaf67d37ff9635afdd32b2a22c93007a30c2ab6 sections=11

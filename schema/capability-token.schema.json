@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/capability-token.schema.json",
+  "title": ".hum capability token",
+  "description": "Structural schema for hum_capability.validate_token. Exact field set: unknown fields are must-reject. Canonical ordering, attenuation, and signature validity are validator checks.",
+  "type": "object",
+  "required": [
+    "hum_capability",
+    "token_id",
+    "issuer",
+    "subject",
+    "audience",
+    "scope",
+    "effects",
+    "registers",
+    "caveats",
+    "parent",
+    "wall_hint",
+    "sig"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "hum_capability": {
+      "const": "1"
+    },
+    "token_id": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{32,64}$"
+    },
+    "issuer": {
+      "type": "object",
+      "required": [
+        "name",
+        "backend",
+        "fingerprint",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": [
+        "name",
+        "backend",
+        "fingerprint",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "audience": {
+      "type": "object",
+      "required": [
+        "name",
+        "fingerprint"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "scope": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "effects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "read",
+          "write",
+          "channel"
+        ]
+      }
+    },
+    "registers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          ".san",
+          ".kun",
+          ".chan",
+          ".hum"
+        ]
+      }
+    },
+    "caveats": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "enum": [
+              "expires_logical",
+              "not_before_logical",
+              "max_uses",
+              "max_depth",
+              "request_hash",
+              "arg_min",
+              "arg_max",
+              "arg_prefix",
+              "arg_enum",
+              "arg_max_len"
+            ]
+          },
+          "value": true,
+          "arg": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "token_id",
+            "hash"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "token_id": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{32,64}$"
+            },
+            "hash": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "wall_hint": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "sig": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    }
+  }
+}

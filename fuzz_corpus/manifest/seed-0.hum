@@ -1,0 +1,2 @@
+.kun fetch_signal(channel: string) -> array { fetch signal }
+.san write_note(text: string) -> object { write note }

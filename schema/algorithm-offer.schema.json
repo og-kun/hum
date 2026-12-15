@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/algorithm-offer.schema.json",
+  "title": ".hum algorithm negotiation offer",
+  "description": "Structural schema for hum_algorithms.validate_offer. Exact field set; per-purpose enums are the negotiable (current, implemented) registry ids.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "from",
+    "nonce",
+    "algorithms"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "hum-alg-offer"
+    },
+    "v": {
+      "const": 1
+    },
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "algorithms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hash": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "sha-256"
+            ]
+          }
+        },
+        "mac": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "hmac-sha-256"
+            ]
+          }
+        },
+        "signature": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ed25519",
+              "ed25519+ml-dsa-65",
+              "hmac-sha-256-identity",
+              "ml-dsa-65"
+            ]
+          }
+        },
+        "kem": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ml-kem-1024",
+              "ml-kem-768",
+              "x25519",
+              "x25519+ml-kem-1024",
+              "x25519+ml-kem-768"
+            ]
+          }
+        },
+        "kdf": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "hkdf-sha-256"
+            ]
+          }
+        },
+        "aead-or-composite": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "aes-256-ctr+hmac-sha-256",
+              "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+              "x25519-session-hkdf-sha256-aes256ctr-hmacsha256"
+            ]
+          }
+        },
+        "transport": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "tls-1.2+"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

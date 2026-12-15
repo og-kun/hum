@@ -1,0 +1,8 @@
+# Sample .hum manifest for the TypeScript SDK example.
+# Registers declare intent: .kun fast read, .san approved write,
+# .chan channel/stream, .hum composed.
+.kun fetch_url(url: string, timeout: number) -> string { fetch a page }
+.kun search_notes(query: string, limit: integer) -> array { search notes }
+.san write_note(title: string, body: string) -> boolean { write a note }
+.chan subscribe_feed(topic: string) -> object { subscribe to a feed }
+.hum summarize(text: string) -> string { summarize text }

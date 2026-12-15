@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/session-hello.schema.json",
+  "title": ".hum forward-secret session hello/reply",
+  "description": "Structural schema for hum_session hellos. Unknown fields are must-ignore at the shape layer; identity_sig, when present, covers every other field, so an unknown field still breaks the signature (SPEC-v1.8 section 13).",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "session_id",
+    "from",
+    "ephemeral_public_key"
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "identity_record": {
+      "type": "object",
+      "required": [
+        "name",
+        "backend",
+        "fingerprint",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac",
+            "x25519-openssl"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    }
+  },
+  "properties": {
+    "type": {
+      "enum": [
+        "hum-session-hello",
+        "hum-session-reply"
+      ]
+    },
+    "v": {
+      "const": 1
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "to": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "ephemeral_public_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "identity_record": {
+      "$ref": "#/$defs/identity_record"
+    },
+    "identity_sig": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    }
+  }
+}

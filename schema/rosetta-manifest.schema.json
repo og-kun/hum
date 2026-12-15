@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/rosetta-manifest.schema.json",
+  "title": ".hum Rosetta archive manifest",
+  "description": "Structural schema for the manifest section of a Rosetta archive. Unknown fields are must-reject. Hash agreement with archive sections is a reader check, not a schema check.",
+  "type": "object",
+  "required": [
+    "hum_rosetta",
+    "hum_version",
+    "migration_note",
+    "creation_hint",
+    "block_size",
+    "payload_size",
+    "payload_sha256",
+    "parity_sha256",
+    "block_sha256",
+    "critical_sha256",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "hum_rosetta": {
+      "const": "1"
+    },
+    "hum_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "migration_note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "creation_hint": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "block_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "payload_size": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "payload_sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "parity_sha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "block_sha256": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "critical_sha256": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "size",
+          "sha256"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "kind": {
+            "enum": [
+              "manifest",
+              "envelope",
+              "bundle",
+              "identity",
+              "audit",
+              "data"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

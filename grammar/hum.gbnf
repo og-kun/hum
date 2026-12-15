@@ -1,0 +1,80 @@
+# .hum static GBNF grammar (llama.cpp dialect)
+#
+# Constrains a model to emit either:
+#   1. a .hum manifest -- one or more manifest lines, e.g.
+#        .kun fetch_url(url: string, timeout: number) -> string { fetch a page }
+#   2. one envelope JSON call, e.g.
+#        {"hum":"0.2","from":"machine-a","tool":"fetch_url",
+#         "args":{"url":"https://example.com"},"register":".kun","base":9}
+#
+# This is the generic grammar: any tool name, any args object. For a
+# grammar that only allows the tools in a specific manifest, with each
+# tool's typed arguments, generate one instead:
+#   python3 -m hum_grammar MANIFEST.hum --mode call -o tools.gbnf
+#
+# Grammar-constrained decoding guarantees shape, not meaning: the
+# receiving machine still validates the envelope, coerces argument
+# types, and requires approval for write (.san) tools. See docs/GBNF.md.
+#
+# Notes on dialect: rule names use letters, digits, and hyphens only
+# (llama.cpp does not accept underscores in rule names). Comments start
+# with #. Repetition is * + ? and {m,n}; alternation is |.
+
+root ::= ws (manifest | envelope) ws
+
+# ---------------------------------------------------------------- manifest
+
+manifest ::= manifest-line (nl manifest-line)* nl?
+manifest-line ::= register sp name (sp? params)? (sp returns)? (sp doc-body)?
+register ::= ".san" | ".kun" | ".chan" | ".hum"
+name ::= name-char+
+name-char ::= [a-zA-Z0-9_.-]
+params ::= "(" sp? (param (sp? "," sp? param)*)? sp? ")"
+param ::= name (sp? ":" sp? type)?
+returns ::= "->" sp type
+# Known types, plus domain verbiage (e.g. comrads, string[]) which the
+# harness treats as any. The known names are listed first for readers;
+# alternation in GBNF is not ordered choice.
+type ::= "string" | "integer" | "number" | "boolean" | "array" | "object" | "any" | domain-type
+domain-type ::= [a-zA-Z_] type-char*
+type-char ::= [a-zA-Z0-9_.\[\]]
+# Doc body: free text on one line, no closing brace inside.
+doc-body ::= "{" [^}\n]* "}"
+
+# ---------------------------------------------------------------- envelope
+
+# Canonical field order: hum, from, tool, args, register, base.
+# Extra fields (cell, identity, ts, nonce, sig) may follow base; the
+# grammar cannot stop a model repeating a key, so the receiver's
+# envelope validation remains authoritative.
+envelope ::= "{" ws hum-field ws "," ws from-field ws "," ws tool-field ws "," ws args-field ws "," ws register-field ws "," ws base-field (ws "," ws extra-field)* ws "}"
+hum-field ::= "\"hum\"" ws ":" ws ("\"0.1\"" | "\"0.2\"")
+from-field ::= "\"from\"" ws ":" ws json-string
+tool-field ::= "\"tool\"" ws ":" ws json-string
+args-field ::= "\"args\"" ws ":" ws json-object
+register-field ::= "\"register\"" ws ":" ws register-json
+register-json ::= "\".san\"" | "\".kun\"" | "\".chan\"" | "\".hum\""
+base-field ::= "\"base\"" ws ":" ws base
+# Envelope base is an integer in 2..36.
+base ::= [2-9] | [12] [0-9] | "3" [0-6]
+extra-field ::= json-string ws ":" ws json-value
+
+# -------------------------------------------------------------------- JSON
+
+json-value ::= json-object | json-array | json-string | json-number | json-boolean | json-null
+json-object ::= "{" ws (json-member (ws "," ws json-member)*)? ws "}"
+json-member ::= json-string ws ":" ws json-value
+json-array ::= "[" ws (json-value (ws "," ws json-value)*)? ws "]"
+json-string ::= "\"" json-char* "\""
+json-char ::= [^"\\\x00-\x1f] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
+hex ::= [0-9a-fA-F]
+json-number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+json-integer ::= "-"? ("0" | [1-9] [0-9]*)
+json-boolean ::= "true" | "false"
+json-null ::= "null"
+
+# -------------------------------------------------------------- whitespace
+
+ws ::= [ \t\n\r]*
+sp ::= [ \t]+
+nl ::= "\r"? "\n"

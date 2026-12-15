@@ -1,0 +1,1 @@
+{"algorithms": {"kem": ["x25519"], "signature": ["ed25519"]}, "from": "machine-a", "nonce": "00000000000000000000000000000000", "type": "hum-alg-offer", "v": 1}

@@ -1,0 +1,124 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "og-hum"
+version = "2.1.0"
+description = "Hum: synthetic-first harness language for machine-to-machine conversation"
+readme = { file = "README.md", content-type = "text/markdown" }
+requires-python = ">=3.9"
+# Table form (not the PEP 639 string form) so the project also
+# builds with older setuptools (<77) that reject the string form
+# offline; LICENSE ships via MANIFEST.in and setuptools'
+# default license-file discovery. See docs/RELEASING.md.
+license = { text = "MIT" }
+authors = [{ name = "Zachary Scott Nelson (O.G. Interwebs)" }]
+maintainers = [{ name = "Zachary Scott Nelson (O.G. Interwebs)" }]
+keywords = [
+    "hum",
+    "ante",
+    "machine-to-machine",
+    "harness",
+    "swarm",
+    "stigmergy",
+    "agent-protocol",
+    "tool-calling",
+    "multi-agent",
+    "fail-closed",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Communications",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Networking",
+]
+
+# No runtime dependencies: the core is standard-library only.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["build", "mkdocs"]
+docs = ["mkdocs"]
+
+[project.scripts]
+hum = "hum:main"
+
+[project.urls]
+Homepage = "https://oginterwebs.com"
+Repository = "https://github.com/interwebs-san/hum"
+Documentation = "https://github.com/interwebs-san/hum/blob/main/docs/index.md"
+Changelog = "https://github.com/interwebs-san/hum/blob/main/CHANGELOG.md"
+Issues = "https://github.com/interwebs-san/hum/issues"
+
+[tool.setuptools]
+# Flat single-file modules (no package directory). Keep this list in
+# sync with the hum*.py files at the repository root.
+py-modules = [
+    "hum",
+    "hum_adapters",
+    "hum_algorithms",
+    "hum_binary",
+    "hum_bundle",
+    "hum_capability",
+    "hum_codegen",
+    "hum_compile",
+    "hum_conformance",
+    "hum_crypto",
+    "hum_errors",
+    "hum_fuzz",
+    "hum_grammar",
+    "hum_harness2",
+    "hum_identity",
+    "hum_limits",
+    "hum_migrate",
+    "hum_observability",
+    "hum_rosetta",
+    "hum_schema",
+    "hum_session",
+]
+
+# Non-Python payloads shipped with the wheel. They are data files, not
+# importable package data (there is no package directory), so they
+# install under <prefix>/share/og-hum/. The sdist carries the same
+# trees at their repository paths via MANIFEST.in.
+[tool.setuptools.data-files]
+"share/og-hum/grammar" = ["grammar/hum.gbnf"]
+"share/og-hum" = ["sbom.spdx.json"]
+"share/og-hum/conformance" = ["conformance/vectors.json", "conformance/profile-core.json"]
+"share/og-hum/schema" = ["schema/*.json"]
+"share/og-hum/fuzz_corpus/envelope" = ["fuzz_corpus/envelope/*.json"]
+"share/og-hum/fuzz_corpus/manifest" = ["fuzz_corpus/manifest/*.hum"]
+"share/og-hum/fuzz_corpus/session_hello" = ["fuzz_corpus/session_hello/*.json"]
+"share/og-hum/fuzz_corpus/sealed" = ["fuzz_corpus/sealed/*.json"]
+"share/og-hum/fuzz_corpus/bundle" = ["fuzz_corpus/bundle/*.json"]
+"share/og-hum/fuzz_corpus/rosetta" = ["fuzz_corpus/rosetta/*.bin"]
+"share/og-hum/fuzz_corpus/capability" = ["fuzz_corpus/capability/*.json"]
+"share/og-hum/fuzz_corpus/binary" = ["fuzz_corpus/binary/*.bin"]
+"share/og-hum/fuzz_corpus/algorithm_offer" = ["fuzz_corpus/algorithm_offer/*.json"]
+"share/og-hum/sdk/typescript" = ["sdk/typescript/hum.ts", "sdk/typescript/hum-binary.ts"]
+"share/og-hum/sdk/go" = ["sdk/go/humbinary.go", "sdk/go/go.mod"]
+"share/og-hum/sdk/rust" = ["sdk/rust/hum_binary.rs"]
+"share/og-hum/docs" = [
+    "docs/index.md",
+    "docs/E2E.md",
+    "docs/FEDERATION.md",
+    "docs/GBNF.md",
+    "docs/RELEASING.md",
+    "docs/SECURITY-IDENTITY.md",
+    "IMPLEMENTERS.md",
+    "THREAT-MODEL.md",
+    "RUNBOOK.md",
+    "PROFILE-CORE.md",
+    "CHECKLIST-AUDIT-v2.0.md",
+]

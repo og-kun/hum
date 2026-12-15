@@ -1,0 +1,123 @@
+{
+  "format": "hum-benchmark-baselines/1",
+  "hum_version": "2.1.0",
+  "metrics": {
+    "algorithm_negotiate_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 9007.5
+    },
+    "binary_decode_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 28927.9
+    },
+    "binary_encode_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 30122.2
+    },
+    "binary_vs_json_size_ratio": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "ratio",
+      "value": 0.8
+    },
+    "bundle_validate_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 10049.3
+    },
+    "canonical_json_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 50022.7
+    },
+    "envelope_canonical_binary_bytes": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "bytes",
+      "value": 132
+    },
+    "envelope_canonical_json_bytes": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "bytes",
+      "value": 165
+    },
+    "envelope_validate_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 91356.6
+    },
+    "manifest_parse_20_tools_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 2946.3
+    },
+    "rosetta_archive_bytes_64k_payload": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "bytes",
+      "value": 151466
+    },
+    "rosetta_overhead_ratio_64k": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "ratio",
+      "value": 2.311188
+    },
+    "token_hum_manifest_est_tokens": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "est_tokens",
+      "value": 450
+    },
+    "token_hum_vs_openai_ratio": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "ratio",
+      "value": 0.229358
+    },
+    "token_openai_schema_est_tokens": {
+      "direction": "lower",
+      "kind": "exact",
+      "tolerance": 0.001,
+      "unit": "est_tokens",
+      "value": 1962
+    }
+  },
+  "recorded": {
+    "date": "2026-12-15",
+    "machine": {
+      "cpu_count": 4,
+      "machine": "x86_64",
+      "python": "3.12.3",
+      "release": "7.0.0-56-generic",
+      "system": "Linux"
+    },
+    "note": "This-machine, this-date measurements. Exact metrics must not move without a format change; timed metrics are advisory with a wide tolerance."
+  },
+  "spec_version": "1.8"
+}

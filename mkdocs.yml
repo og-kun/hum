@@ -1,0 +1,79 @@
+# MkDocs configuration for the Hum documentation site.
+#
+# The specification, security policy, changelog, and examples keep
+# their existing paths at the repository root / examples/ (linked
+# from the README, PyPI metadata, and elsewhere); nothing is moved.
+# MkDocs requires docs_dir to be a child of the config file, so
+# docs/ holds symlinks to those files (docs/SPEC-v0.8.md ->
+# ../SPEC-v0.8.md, docs/examples -> ../examples) and the nav below
+# renders them in place. On a checkout without symlink support
+# (some Windows setups) those pages will not build; enable
+# core.symlinks or build on Linux/macOS.
+#
+# Build:  pip install mkdocs && mkdocs build     (writes site/)
+# Serve:  mkdocs serve
+
+site_name: Hum
+site_description: >-
+  Hum: a synthetic-first harness language for machine-to-machine
+  conversation. Manifests are data, only registered tools run,
+  writes require owner approval, everything fails closed.
+site_author: Zachary Scott Nelson (O.G. Interwebs)
+repo_name: interwebs-san/hum
+repo_url: https://github.com/interwebs-san/hum
+edit_uri: blob/main/docs/
+
+docs_dir: docs
+site_dir: site
+use_directory_urls: true
+
+theme:
+  name: readthedocs
+
+markdown_extensions:
+  - tables
+  - fenced_code
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Specification:
+      - Specification v1.8 (frozen): SPEC-v1.8.md
+      - Hardening v1.7: SPEC-v1.7-hardening.md
+      - Canonical binary v1.6: SPEC-v1.6-binary.md
+      - Algorithm agility v1.5: SPEC-v1.5-algorithms.md
+      - Capability tokens v1.4: SPEC-v1.4-capability.md
+      - Rosetta archive v1.3: SPEC-v1.3-rosetta.md
+      - Bundle layer v1.2: SPEC-v1.2-bundle.md
+      - Specification v0.8: SPEC-v0.8.md
+      - Specification v0.2: SPEC-v0.2.md
+      - Specification v0: SPEC-v0.md
+  - Guides:
+      - Implementer's guide: IMPLEMENTERS.md
+      - Minimal-core profile: PROFILE-CORE.md
+      - Threat model: THREAT-MODEL.md
+      - Operations runbook: RUNBOOK.md
+      - Checklist audit v2.0: CHECKLIST-AUDIT-v2.0.md
+      - Federation: FEDERATION.md
+      - End-to-end encryption: E2E.md
+      - Identity and transport security: SECURITY-IDENTITY.md
+      - GBNF grammars: GBNF.md
+      - Why neural nets benefit from .hum: NEURAL-NETS.md
+      - ".hum and Harness²": HARNESS2.md
+      - Releasing: RELEASING.md
+  - Examples:
+      - Examples index: examples/index.md
+      - TypeScript client: examples/typescript/README.md
+      - Go client: examples/go/README.md
+      - Rust client: examples/rust/README.md
+  - Project:
+      - Security policy: SECURITY.md
+      - Contributing: CONTRIBUTING.md
+      - Changelog: CHANGELOG.md
+      - Roadmap: ROADMAP-to-every-machine.md
+  - Background:
+      - Dialects (.san and .kun): DIALECTS-san-kun.md
+      - Vision: VISION-2026-12-12.md
+      - The Hum Bible: THE-HUM-BIBLE.md
+      - Manifest v0.1: MANIFEST-v0.1.md

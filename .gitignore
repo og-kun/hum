@@ -1,0 +1,7 @@
+__pycache__/
+dist/
+build/
+site/
+*.egg-info/
+*.tgz
+.compile-test-*/

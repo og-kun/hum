@@ -1,0 +1,1 @@
+{"capabilities": ["session-v1", "padding"], "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-FUZZ-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n", "epoch": 1, "from": "machine-a", "session_id": "fuzz-session-0001", "to": "machine-b", "type": "hum-session-hello", "v": 1}

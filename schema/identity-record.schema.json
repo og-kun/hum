@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "required": [
+    "name",
+    "backend",
+    "fingerprint",
+    "public_key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "backend": {
+      "enum": [
+        "ed25519-openssl",
+        "hmac",
+        "x25519-openssl"
+      ]
+    },
+    "fingerprint": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "public_key": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        {
+          "const": null
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/identity-record.schema.json",
+  "title": ".hum identity / encryption public record",
+  "description": "Public record {name, backend, fingerprint, public_key}. Fingerprint-to-key binding is a validator check, not a schema check."
+}

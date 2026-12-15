@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/bundle.schema.json",
+  "title": ".hum delay-tolerant bundle",
+  "description": "Structural schema for hum_bundle.validate_bundle. Unknown fields are must-reject. bundle_id and payload_size integrity are validator checks, not schema checks.",
+  "type": "object",
+  "required": [
+    "hum_bundle",
+    "kind",
+    "source",
+    "destination",
+    "created",
+    "lifetime",
+    "priority",
+    "custody",
+    "payload",
+    "payload_size",
+    "fragment",
+    "hops_remaining",
+    "age",
+    "custodian",
+    "wall_hint",
+    "bundle_id"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "hum_bundle": {
+      "const": "1"
+    },
+    "kind": {
+      "enum": [
+        "data",
+        "fragment",
+        "custody-ack"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "destination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "created": {
+      "type": "object",
+      "required": [
+        "node",
+        "lamport",
+        "vector"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lamport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000000
+        },
+        "vector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000000000
+          }
+        }
+      }
+    },
+    "lifetime": {
+      "type": "object",
+      "required": [
+        "max_hops",
+        "max_age"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "max_hops": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "max_age": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000000000
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "priority": {
+      "enum": [
+        "bulk",
+        "normal",
+        "expedited"
+      ]
+    },
+    "custody": {
+      "type": "boolean"
+    },
+    "payload": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "payload_size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "fragment": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "hops_remaining": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "age": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000000
+    },
+    "custodian": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "wall_hint": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "bundle_id": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sig": {
+      "type": "object",
+      "required": [
+        "signer",
+        "backend",
+        "fingerprint",
+        "public_key",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      }
+    }
+  }
+}

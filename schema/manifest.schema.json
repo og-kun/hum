@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/manifest.schema.json",
+  "title": ".hum manifest (JSON projection of ToolDefs)",
+  "description": "The manifest wire form is text (SPEC-v1.8 section 5); this schema covers its canonical JSON projection {tools: [ToolDef.to_dict(), ...]}. Text grammar conformance is checked by parsing, not by this schema.",
+  "type": "object",
+  "required": [
+    "tools"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "tools": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "language",
+          "register",
+          "effect",
+          "params",
+          "returns",
+          "doc",
+          "rhythm",
+          "layers"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "language": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "register": {
+            "enum": [
+              ".san",
+              ".kun",
+              ".chan",
+              ".hum"
+            ]
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "channel"
+            ]
+          },
+          "params": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "type",
+                "required",
+                "default"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[A-Za-z_]\\w*$"
+                },
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "default": true
+              }
+            }
+          },
+          "returns": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "doc": {
+            "type": "string"
+          },
+          "rhythm": {
+            "type": "object"
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

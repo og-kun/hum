@@ -1,0 +1,23 @@
+include README.md CHANGELOG.md LICENSE NEURAL-NETS.md SECURITY.md CONTRIBUTING.md IMPLEMENTERS.md THREAT-MODEL.md RUNBOOK.md PROFILE-CORE.md CHECKLIST-AUDIT-v2.0.md SPEC-v0.2.md SPEC-v0.8.md SPEC-v1.2-bundle.md SPEC-v1.3-rosetta.md SPEC-v1.4-capability.md SPEC-v1.5-algorithms.md SPEC-v1.6-binary.md SPEC-v1.7-hardening.md SPEC-v1.8.md
+include pyproject.toml mkdocs.yml sbom.spdx.json
+recursive-include docs *.md
+recursive-include examples *.py *.md *.hum *.ts *.rs *.go
+recursive-include grammar *.gbnf
+recursive-include sdk *.ts *.go *.rs *.mod
+recursive-include conformance *.json
+recursive-include schema *.json
+recursive-include fuzz_corpus *.json *.hum *.bin
+recursive-include benchmarks *.py *.json
+recursive-include tools *.py
+recursive-include .github *.yml
+global-exclude *.pyc
+global-exclude *.tgz
+prune __pycache__
+prune dist
+prune dist-release
+prune build
+prune site
+# docs/ symlinks to root files + examples/ exist for the MkDocs site;
+# the sdist already carries the real files at their real paths.
+exclude docs/IMPLEMENTERS.md docs/THREAT-MODEL.md docs/RUNBOOK.md docs/PROFILE-CORE.md docs/CHECKLIST-AUDIT-v2.0.md docs/SPEC-v1.8.md docs/SPEC-v1.7-hardening.md docs/SPEC-v1.6-binary.md SPEC-v1.7-hardening.md docs/SPEC-v1.5-algorithms.md docs/SPEC-v1.4-capability.md docs/SPEC-v1.3-rosetta.md docs/SPEC-v1.2-bundle.md docs/CHANGELOG.md docs/CONTRIBUTING.md docs/DIALECTS-san-kun.md docs/MANIFEST-v0.1.md docs/NEURAL-NETS.md docs/ROADMAP-to-every-machine.md docs/SECURITY.md docs/SPEC-v0.2.md docs/SPEC-v0.8.md docs/SPEC-v0.md docs/THE-HUM-BIBLE.md docs/VISION-2026-12-12.md
+prune docs/examples
