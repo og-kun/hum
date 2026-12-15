@@ -8,6 +8,16 @@ SPEC-v0.2.md section 15.
 
 ## [Unreleased]
 
+### Fixed
+
+- **CI Python job installs build tooling.** `actions/setup-python`
+  ships pip only, so the release-preflight test
+  (`test_fast_preflight_all_pass`) failed in CI asserting offline
+  build tooling (setuptools/wheel/build) is present. The Python
+  job now runs `pip install build setuptools wheel` before the
+  unit tests; the preflight assertion stays as-is. CI config
+  only; no code or wire change.
+
 ### Changed
 
 - **.chan given equal billing in the docs.** `DIALECTS-san-kun.md`
