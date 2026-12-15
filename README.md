@@ -21,8 +21,20 @@ machine surrendering its substrate, its approval, or itself.
 - **Harness-on-harness** over existing code: Python, JavaScript, and shell
   tools are translated after the fact, dynamically, from the verbiage and
   rhythm of the original code. No core rewrite.
-- **Registers:** `.san` agendered humble-stateful, `.kun` masculine direct,
-  `.chan` feminine receiving/channel, `.hum` combined composition.
+- **Registers:** four postures, equal billing, no apex (full treatment:
+  [DIALECTS-san-kun.md](DIALECTS-san-kun.md), short version
+  [docs/REGISTERS.md](docs/REGISTERS.md)):
+  - `.san` — agendered, humble-stateful. "San speaks carefully."
+    State-bearing writes; declared, owner-approved, fail-closed.
+  - `.kun` — masculine, direct/fast. "Kun moves quick." Initiating
+    reads and queries; no mutation, no approval gate, still audited.
+  - `.chan` — feminine, receiving/channel. "Chan receives."
+    Relational flows over time: subscriptions, feeds, event streams
+    over chunked NDJSON with backpressure, sealed per item when the
+    request is sealed. A channel that writes stays `.san` — the open
+    channel is never a side door around approval.
+  - `.hum` — combined composition. Harness over harness, recursively;
+    the combined voice the other three compose into.
 - **Base-9-squared outcome lattice:** 9 intents x 9 substrates = 81 cells.
   Every definition updates the map of possible pipelines; elimination
   prunes unsafe paths, statistics rank the rest, the retained pipeline runs.

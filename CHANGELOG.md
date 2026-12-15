@@ -8,6 +8,20 @@ SPEC-v0.2.md section 15.
 
 ## [Unreleased]
 
+### Changed
+
+- **.chan given equal billing in the docs.** `DIALECTS-san-kun.md`
+  (filename kept so links don't break) now covers all four
+  registers — .san, .kun, .chan, .hum — with a full .chan section
+  (receiving/channel posture, channel-verb inference, NDJSON
+  streaming with backpressure, sealed `sealed_item` flow, write
+  channels staying .san, RPS layering with no apex), verified
+  against `hum.py`. README registers bullet expanded equally for
+  all four; new short page `docs/REGISTERS.md`, wired into the
+  mkdocs nav. Also fixed a stale line in `docs/E2E.md` claiming
+  streamed .chan items are not sealed (they seal since v0.8 when
+  the stream request is sealed). Docs only; no code or wire change.
+
 ## [2.1.0] - 2026-12-14
 
 Harness² adapter release. Wire formats unchanged from 2.0.0;
