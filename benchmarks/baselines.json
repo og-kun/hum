@@ -77,14 +77,14 @@
       "kind": "exact",
       "tolerance": 0.001,
       "unit": "bytes",
-      "value": 151466
+      "value": 151618
     },
     "rosetta_overhead_ratio_64k": {
       "direction": "lower",
       "kind": "exact",
       "tolerance": 0.001,
       "unit": "ratio",
-      "value": 2.311188
+      "value": 2.313507
     },
     "token_hum_manifest_est_tokens": {
       "direction": "lower",

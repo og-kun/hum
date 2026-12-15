@@ -24,7 +24,7 @@ from __future__ import annotations
 # code -> {"meaning": str, "retryable": bool, "layer": str}
 # Layer names: core (hum.py), identity, crypto, session, bundle,
 # capability, algorithms, binary, rosetta, compile, conformance,
-# limits, fuzz, migration. A comma list means several layers emit
+# limits, fuzz, migration, harness2. A comma list means several layers emit
 # the same code with the same meaning.
 ERROR_REGISTRY = {
     'algorithm_not_negotiable': {"meaning": 'Algorithm id is reserved, deprecated, legacy-verify-only, or unimplemented and must not be negotiated',
@@ -185,6 +185,8 @@ ERROR_REGISTRY = {
         "retryable": False, "layer": 'bundle,capability'},
     'bad_state_dir': {"meaning": 'The state dir is malformed, unknown, or out of bounds',
         "retryable": False, "layer": 'core'},
+    'bad_strategy': {"meaning": 'Unknown harness improvement strategy',
+        "retryable": False, "layer": 'harness2'},
     'bad_target': {"meaning": 'The target is malformed, unknown, or out of bounds',
         "retryable": False, "layer": 'compile'},
     'bad_timeout': {"meaning": 'The timeout is malformed, unknown, or out of bounds',
@@ -301,6 +303,10 @@ ERROR_REGISTRY = {
         "retryable": False, "layer": 'capability'},
     'fragment_missing': {"meaning": 'Bundle fragments needed for reassembly are missing',
         "retryable": True, "layer": 'bundle'},
+    'harness_empty': {"meaning": 'Harness directory contains no recognized harness components',
+        "retryable": False, "layer": 'harness2'},
+    'harness_not_found': {"meaning": 'Harness directory does not exist or is not a directory',
+        "retryable": False, "layer": 'harness2'},
     'hop_limit': {"meaning": 'Envelope or bundle hop budget exceeded',
         "retryable": False, "layer": 'bundle,core'},
     'hop_signature_error': {"meaning": 'Relay hop signature does not verify',
@@ -355,6 +361,8 @@ ERROR_REGISTRY = {
         "retryable": False, "layer": 'identity'},
     'missing_secret': {"meaning": 'Signing secret is missing, empty, or out of bounds',
         "retryable": False, "layer": 'core'},
+    'no_candidates': {"meaning": 'Harness improvement produced no candidate edits',
+        "retryable": False, "layer": 'harness2'},
     'no_common_algorithm': {"meaning": 'Peers share no algorithm id for a required purpose class',
         "retryable": False, "layer": 'algorithms'},
     'not_yet_valid': {"meaning": 'Capability token not-before (logical time) has not been reached',
@@ -375,6 +383,8 @@ ERROR_REGISTRY = {
         "retryable": False, "layer": 'capability'},
     'proof_required': {"meaning": 'Capability token requires a proof of possession and none was supplied',
         "retryable": False, "layer": 'capability'},
+    'quarantined': {"meaning": 'Edit quarantined by the defensive sentinel; not applied',
+        "retryable": False, "layer": 'harness2'},
     'quota_exceeded': {"meaning": 'Per-source bundle quota exceeded',
         "retryable": True, "layer": 'bundle'},
     'rate_limited': {"meaning": 'Per-peer or per-tool rate limit exceeded; token bucket refills over time',

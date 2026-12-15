@@ -652,6 +652,7 @@ from the registry.
 | `bad_vm` | core | no | The vm is malformed, unknown, or out of bounds |
 | `bad_waggle` | core | no | The waggle is malformed, unknown, or out of bounds |
 | `bad_window` | identity | no | The window is malformed, unknown, or out of bounds |
+| `bad_strategy` | harness2 | no | Unknown harness improvement strategy |
 | `below_policy_floor` | algorithms | no | Strongest common algorithm is below the local policy floor; downgrade refused |
 | `binary_bad_tag` | binary | no | Binary encoding carries a reserved or unknown tag byte |
 | `binary_bad_utf8` | binary | no | Binary string/key bytes are not valid UTF-8 |
@@ -697,6 +698,8 @@ from the registry.
 | `envelope_error` | core | no | Generic envelope refusal |
 | `expired` | capability | no | Capability token expiry (logical time) has passed |
 | `fragment_missing` | bundle | yes | Bundle fragments needed for reassembly are missing |
+| `harness_empty` | harness2 | no | Harness directory contains no recognized harness components |
+| `harness_not_found` | harness2 | no | Harness directory does not exist or is not a directory |
 | `hop_limit` | bundle,core | no | Envelope or bundle hop budget exceeded |
 | `hop_signature_error` | core | no | Relay hop signature does not verify |
 | `hum_error` | core | no | Generic .hum refusal |
@@ -724,6 +727,7 @@ from the registry.
 | `missing_logical_clock` | capability | no | Capability check needs a logical clock value and none was supplied |
 | `missing_nonce` | identity | no | Signed envelope or proof lacks the required nonce |
 | `missing_secret` | core | no | Signing secret is missing, empty, or out of bounds |
+| `no_candidates` | harness2 | no | Harness improvement produced no candidate edits |
 | `no_common_algorithm` | algorithms | no | Peers share no algorithm id for a required purpose class |
 | `not_yet_valid` | capability | no | Capability token not-before (logical time) has not been reached |
 | `origin_signature_error` | core | no | Origin identity signature does not verify |
@@ -735,6 +739,7 @@ from the registry.
 | `proof_invalid` | capability | no | Capability proof of possession does not verify |
 | `proof_required` | capability | no | Capability token requires a proof of possession and none was supplied |
 | `quota_exceeded` | bundle | yes | Per-source bundle quota exceeded |
+| `quarantined` | harness2 | no | Edit quarantined by the defensive sentinel; not applied |
 | `rate_limited` | core | yes | Per-peer or per-tool rate limit exceeded; token bucket refills over time |
 | `register_denied` | capability | no | Capability token does not grant the requested register |
 | `remote_unreachable` | core | yes | Peer machine could not be reached |

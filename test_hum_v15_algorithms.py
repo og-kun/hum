@@ -105,6 +105,7 @@ class TestNegotiation(unittest.TestCase):
         # must not.
         self.assertEqual(again.selected, result.selected)
 
+    @unittest.skipUnless(PQ, PQ_REASON)
     def test_strongest_common_wins(self):
         result = alg.negotiate(
             offer("alice", signature=["ed25519", "ml-dsa-65"],
@@ -212,6 +213,7 @@ class TestTranscriptBinding(unittest.TestCase):
             confirmation, expected=result,
             peer_record=self.bob.public_record()))
 
+    @unittest.skipUnless(PQ, PQ_REASON)
     def test_stripped_offer_detected_as_downgrade(self):
         # Alice and Bob both support hybrid; a relay strips the
         # hybrid ids from Alice's offer before Bob sees it. Bob

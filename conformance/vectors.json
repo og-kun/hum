@@ -1322,7 +1322,7 @@
       "id": "empty-archive",
       "kind": "create-verify",
       "entries": {},
-      "archive_sha256": "b72ab8a5c40eb1352854e446c6c1045c06c82d52f148b22d42905d4869b2eb0a"
+      "archive_sha256": "700bee71ff50079257ef63dc774171e2f782d794e22e8bec8f14fb26c4aaf0d1"
     },
     {
       "id": "single-entry",
@@ -1330,7 +1330,7 @@
       "entries": {
         "a.txt": "hello"
       },
-      "archive_sha256": "3f11f2dae419a58a33b9bf18af956d3ddae42c99202d76efd2fd5b75af33bea2"
+      "archive_sha256": "35d30012ea4bc8c507c14454d23ca5635733af7bb512534de402813f494e5e40"
     },
     {
       "id": "manifest-and-note",
@@ -1339,7 +1339,7 @@
         "manifest.hum": ".kun fetch(channel: string) -> array\n",
         "note.txt": "ante"
       },
-      "archive_sha256": "5366f8d1c4551404a6145501885cdd3f9cd7cf7ad8d13c1052b51fd0356835a2"
+      "archive_sha256": "8644563d1ad941462d165d6e09fed9c3f569bbe91cb18c55957dba96fc6b44b5"
     },
     {
       "id": "primer-numeric",

@@ -59,7 +59,7 @@ class VersionConsistencyTest(unittest.TestCase):
         # not a wire-format change.
         self.assertEqual(hum.SPEC_VERSION, "1.8")
         with open(os.path.join(ROOT, "SECURITY.md")) as f:
-            self.assertIn("currently 2.0.x", f.read())
+            self.assertIn("currently 2.1.x", f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## [2.1.0]", f.read())
 

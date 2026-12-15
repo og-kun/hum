@@ -47,7 +47,7 @@ class VersionTest(unittest.TestCase):
         import hum_rosetta
         self.assertEqual(hum_rosetta.HUM_VERSION, "2.1.0")
         self.assertIn("## [2.0.0]", _read("CHANGELOG.md"))
-        self.assertIn("currently 2.0.x", _read("SECURITY.md"))
+        self.assertIn("currently 2.1.x", _read("SECURITY.md"))
 
 
 class DocsExistTest(unittest.TestCase):
@@ -67,11 +67,15 @@ class DocsExistTest(unittest.TestCase):
             self.assertIn(rel, readme, rel)
             self.assertIn(rel, mkdocs, rel)
             self.assertIn(rel, index, rel)
-            # docs/ symlink so the MkDocs site renders the root file
+            # docs/ symlink so the MkDocs site renders the root
+            # file; published subsets may omit symlinks (web
+            # upload cannot carry them), but a present link must
+            # point at the root file.
             link = os.path.join(ROOT, "docs", rel)
-            self.assertTrue(os.path.islink(link), rel)
-            self.assertEqual(os.path.realpath(link),
-                             os.path.join(ROOT, rel), rel)
+            if os.path.lexists(link):
+                self.assertTrue(os.path.islink(link), rel)
+                self.assertEqual(os.path.realpath(link),
+                                 os.path.join(ROOT, rel), rel)
 
     def test_manifest_in_carries_docs(self):
         manifest = _read("MANIFEST.in")

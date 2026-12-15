@@ -77,6 +77,9 @@ def inventory_files(tree: str, sbom_name: str = SBOM_FILENAME):
                 continue
             if name.endswith(_EXCLUDE_SUFFIXES):
                 continue
+            if rel.startswith("docs/DRAFT-"):
+                # Held drafts are not part of the release inventory.
+                continue
             if os.path.islink(path) or not os.path.isfile(path):
                 continue
             out.append(rel)

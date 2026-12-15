@@ -73,7 +73,8 @@ nav:
       - Changelog: CHANGELOG.md
       - Roadmap: ROADMAP-to-every-machine.md
   - Background:
-      - Dialects (.san and .kun): DIALECTS-san-kun.md
+      - The four registers: REGISTERS.md
+      - Registers in full (.san/.kun/.chan/.hum): DIALECTS-san-kun.md
       - Vision: VISION-2026-12-12.md
       - The Hum Bible: THE-HUM-BIBLE.md
       - Manifest v0.1: MANIFEST-v0.1.md
