@@ -108,8 +108,9 @@ still be ~100x faster — the subprocess is the floor.
   grace.
 - Metadata is visible to relays: tool name, register, origin,
   recipient, timing, ciphertext size. Args and results are not.
-- Streamed `.chan` items are not sealed yet; sealing covers call
-  args and replies.
+- Streamed `.chan` items seal when the stream request is sealed
+  (`sealed_item` replies, v0.8); an unsealed stream request gets
+  plaintext items.
 - TOFU still trusts the first handshake for both identity and
   encryption records; pin fingerprints out of band for high-value
   peers. Revocation gossip is eventually consistent — a partitioned
