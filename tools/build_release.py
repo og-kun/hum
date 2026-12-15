@@ -194,6 +194,31 @@ def read_project_metadata(tree: str) -> dict:
     }
 
 
+def normalized_dist_name(name: str) -> str:
+    """PEP 503/625 normalized distribution name.
+
+    Setuptools >= 77 (PEP 625) emits sdist filenames and sdist
+    root directories with runs of ``-_.`` collapsed to ``_``
+    (``og_hum-2.1.0.tar.gz``); older setuptools kept the raw
+    project name (``og-hum-2.1.0.tar.gz``). Wheel names were
+    always normalized this way. Deriving expected artifact names
+    through this function -- and canonicalizing whatever the
+    backend emitted to it -- keeps release artifact names stable
+    across setuptools versions instead of depending on which one
+    happened to run.
+    """
+    return re.sub(r"[-_.]+", "_", name).lower()
+
+
+def expected_artifact_names(name: str, version: str) -> dict:
+    """Canonical {kind: filename} for a release build."""
+    norm = normalized_dist_name(name)
+    return {
+        "sdist": f"{norm}-{version}.tar.gz",
+        "wheel": f"{norm}-{version}-py3-none-any.whl",
+    }
+
+
 def build_tooling_available() -> dict:
     """Report (never install) the offline build tooling present."""
     info = {"python": platform.python_version()}
@@ -218,12 +243,29 @@ def _stage_tree(tree: str, stage: str) -> None:
     shutil.copytree(tree, stage, ignore=ignore, symlinks=True)
 
 
-def normalize_sdist(path: str, epoch: int) -> None:
-    """Rewrite a .tar.gz sdist deterministically, in place."""
+def normalize_sdist(path: str, epoch: int,
+                    canonical_root: str = None) -> None:
+    """Rewrite a .tar.gz sdist deterministically, in place.
+
+    If ``canonical_root`` is given, the single top-level directory
+    is renamed to it: setuptools >= 77 roots the sdist at the
+    PEP 625 normalized name (``og_hum-2.1.0/``) while older
+    setuptools used the raw name (``og-hum-2.1.0/``), and the
+    release tree should not depend on which one ran. Only the
+    root component is renamed; member contents are untouched.
+    """
     with tarfile.open(path, "r:gz") as tf:
         members = []
         for m in tf.getmembers():
             data = tf.extractfile(m).read() if m.isfile() else None
+            if canonical_root:
+                head, sep, rest = m.name.partition("/")
+                if head != canonical_root:
+                    m.name = canonical_root + sep + rest
+                if m.issym() or m.islnk():
+                    lhead, lsep, lrest = m.linkname.partition("/")
+                    if lhead == head and lsep:
+                        m.linkname = canonical_root + lsep + lrest
             members.append((m, data))
     members.sort(key=lambda pair: pair[0].name)
     buf = io.BytesIO()
@@ -362,15 +404,37 @@ def build_artifacts(tree: str, outdir: str,
                 if entry.endswith(".egg-info"):
                     shutil.rmtree(os.path.join(stage, entry),
                                   ignore_errors=True)
+        # Canonicalize artifact names to the PEP 625 normalized
+        # form regardless of backend vintage: setuptools >= 77
+        # already emits og_hum-2.1.0.tar.gz, older setuptools
+        # emits og-hum-2.1.0.tar.gz. Fail closed if the backend
+        # produced a name that is neither form for this project.
+        meta = read_project_metadata(tree)
+        canonical = expected_artifact_names(meta["name"],
+                                            meta["version"])
+        raw_forms = {
+            "sdist": {canonical["sdist"],
+                      f"{meta['name']}-{meta['version']}.tar.gz"},
+            "wheel": {canonical["wheel"]},
+        }
         artifacts = []
-        for name in sorted(names):
-            src = os.path.join(raw_out, name)
-            if name.endswith(".tar.gz"):
-                normalize_sdist(src, epoch)
-                kind = "sdist"
+        for raw_name in sorted(names):
+            kind = ("sdist" if raw_name.endswith(".tar.gz")
+                    else "wheel")
+            if raw_name not in raw_forms[kind]:
+                raise ReleaseError(
+                    f"unexpected {kind} artifact name "
+                    f"{raw_name!r}; expected one of "
+                    f"{sorted(raw_forms[kind])}",
+                    code="build_failed")
+            name = canonical[kind]
+            src = os.path.join(raw_out, raw_name)
+            if kind == "sdist":
+                root = (f"{normalized_dist_name(meta['name'])}"
+                        f"-{meta['version']}")
+                normalize_sdist(src, epoch, canonical_root=root)
             else:
                 normalize_wheel(src, epoch)
-                kind = "wheel"
             dest = os.path.join(outdir, name)
             shutil.copyfile(src, dest)
             artifacts.append({

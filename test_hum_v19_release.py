@@ -76,10 +76,13 @@ class ReproducibleBuildTest(unittest.TestCase):
             first = {a["name"]: a for a in runs[0]}
             second = {a["name"]: a for a in runs[1]}
             self.assertEqual(set(first), set(second))
-            self.assertEqual(
-                set(first),
-                {"og-hum-2.1.0.tar.gz",
-                 "og_hum-2.1.0-py3-none-any.whl"})
+            # Canonical PEP 625 names, derived -- not hardcoded
+            # per setuptools vintage (setuptools >= 77 emits
+            # og_hum-2.1.0.tar.gz; older emitted og-hum-...).
+            meta = build_release.read_project_metadata(ROOT)
+            canonical = build_release.expected_artifact_names(
+                meta["name"], meta["version"])
+            self.assertEqual(set(first), set(canonical.values()))
             for name in first:
                 self.assertEqual(first[name]["sha256"],
                                  second[name]["sha256"], name)
@@ -89,18 +92,20 @@ class ReproducibleBuildTest(unittest.TestCase):
 
             # Sdist carries the release inventory; no caches, no
             # personal paths in text members.
-            sdist = os.path.join(td, "out1", "og-hum-2.1.0.tar.gz")
+            sdist = os.path.join(td, "out1", canonical["sdist"])
             with tarfile.open(sdist) as tf:
                 names = tf.getnames()
+                root = (build_release.normalized_dist_name(
+                    meta["name"]) + "-" + meta["version"])
                 for expected in (
-                        "og-hum-2.1.0/sbom.spdx.json",
-                        "og-hum-2.1.0/tools/build_release.py",
-                        "og-hum-2.1.0/tools/make_sbom.py",
-                        "og-hum-2.1.0/tools/preflight.py",
-                        "og-hum-2.1.0/benchmarks/baselines.json",
-                        "og-hum-2.1.0/benchmarks/run_all.py",
-                        "og-hum-2.1.0/docs/RELEASING.md",
-                        "og-hum-2.1.0/LICENSE"):
+                        root + "/sbom.spdx.json",
+                        root + "/tools/build_release.py",
+                        root + "/tools/make_sbom.py",
+                        root + "/tools/preflight.py",
+                        root + "/benchmarks/baselines.json",
+                        root + "/benchmarks/run_all.py",
+                        root + "/docs/RELEASING.md",
+                        root + "/LICENSE"):
                     self.assertIn(expected, names)
                 self.assertFalse(
                     any("__pycache__" in n for n in names))
@@ -112,7 +117,7 @@ class ReproducibleBuildTest(unittest.TestCase):
                                          member.name)
             # Wheel carries modules + SBOM data file; RECORD intact.
             wheel = os.path.join(
-                td, "out1", "og_hum-2.1.0-py3-none-any.whl")
+                td, "out1", canonical["wheel"])
             with zipfile.ZipFile(wheel) as zf:
                 names = zf.namelist()
                 self.assertIn("hum.py", names)
@@ -202,7 +207,7 @@ class SigningDryRunTest(unittest.TestCase):
             ROOT,
             [{"name": "og_hum-2.1.0-py3-none-any.whl",
               "kind": "wheel", "sha256": "a" * 64, "size": 123},
-             {"name": "og-hum-2.1.0.tar.gz", "kind": "sdist",
+             {"name": "og_hum-2.1.0.tar.gz", "kind": "sdist",
               "sha256": "b" * 64, "size": 456}],
             sbom_path=os.path.join(ROOT, "sbom.spdx.json"),
             test_count=1, conformance_count=173)
