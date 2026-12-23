@@ -180,7 +180,7 @@ class TestCLI(unittest.TestCase):
         code, out, _ = self.run_cli(["version"])
         self.assertEqual(code, 0)
         self.assertIn(__version__, out)
-        self.assertEqual(__version__, "2.1.0")
+        self.assertEqual(__version__, "3.7.0")
 
     def test_manifest_check_and_json(self):
         text = ".kun fetch_signal(channel: string) -> array\n"

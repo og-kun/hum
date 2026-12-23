@@ -438,7 +438,7 @@ class TestMigrationGoldens(unittest.TestCase):
 class TestMixedVersionNegotiation(unittest.TestCase):
     def test_handshake_advertises_versions(self):
         record = Machine("machine-a").handshake_manifest()
-        self.assertEqual(record["spec_version"], "1.8")
+        self.assertEqual(record["spec_version"], "3.0")
         self.assertEqual(record["supported_envelope_versions"],
                          ["0.1", "0.2"])
         self.assertEqual(record["versions"], hum.PROTOCOL_VERSIONS)
@@ -449,7 +449,7 @@ class TestMixedVersionNegotiation(unittest.TestCase):
              hum_migrate.SUPPORTED_VERSIONS.items()},
             hum.PROTOCOL_VERSIONS)
         self.assertEqual(hum_migrate.SPEC_VERSION, hum.SPEC_VERSION)
-        self.assertEqual(hum.SPEC_VERSION, "1.8")
+        self.assertEqual(hum.SPEC_VERSION, "3.0")
 
     def test_old_peer_negotiates_01(self):
         machine = Machine("machine-a")
@@ -530,9 +530,9 @@ class TestRosettaAlignment(unittest.TestCase):
 
 class TestVersionConsistency(unittest.TestCase):
     def test_package_version(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "2.1.0"', f.read())
+            self.assertIn('version = "3.7.0"', f.read())
 
 
 if __name__ == "__main__":

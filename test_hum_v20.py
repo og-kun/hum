@@ -4,7 +4,7 @@ profile, observability completion, checklist re-audit.
 These tests pin the deliverables a stranger relies on: the docs
 exist and cross-reference real spec sections/vectors, the hum-core
 subset runs and cannot silently shrink, the observability adapter
-is fail-closed and log-injection-safe, and the version is 2.1.0
+is fail-closed and log-injection-safe, and the version is 2.8.0
 with the wire unchanged (spec stays frozen at 1.8).
 """
 import importlib.util
@@ -40,14 +40,18 @@ check_profile = _load_check_profile()
 
 class VersionTest(unittest.TestCase):
     def test_version_200_wire_unchanged(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
         # 2.0 is completeness/profile/docs; the frozen spec and
         # every wire format stay exactly as shipped in 1.8/1.9.
-        self.assertEqual(hum.SPEC_VERSION, "1.8")
+        self.assertEqual(hum.SPEC_VERSION, "3.0")
         import hum_rosetta
-        self.assertEqual(hum_rosetta.HUM_VERSION, "2.1.0")
+        self.assertEqual(hum_rosetta.HUM_VERSION, "3.7.0")
         self.assertIn("## [2.0.0]", _read("CHANGELOG.md"))
-        self.assertIn("currently 2.1.x", _read("SECURITY.md"))
+        # Derive the supported release line from hum.__version__
+        # so a version bump cannot leave this assert stale.
+        major_minor = ".".join(hum.__version__.split(".")[:2])
+        self.assertIn(f"currently {major_minor}.x",
+                      _read("SECURITY.md"))
 
 
 class DocsExistTest(unittest.TestCase):
@@ -88,22 +92,24 @@ class DocsExistTest(unittest.TestCase):
 class ImplementersGuideTest(unittest.TestCase):
     def test_guide_points_at_real_spec_and_vectors(self):
         guide = _read("IMPLEMENTERS.md")
-        spec = _read("SPEC-v1.8.md")
-        # Every SPEC-v1.8 section the guide leans on exists.
-        for heading in ("## 2. Data model", "## 5. Manifest grammar",
-                        "## 6. Envelopes",
-                        "## 7. Canonical encodings",
-                        "## 8. Signing, identity, revocation, "
-                        "rotation",
-                        "## 9. Sealing and sessions",
-                        "## 10. Capability tokens",
-                        "## 12. Version negotiation, migration, "
-                        "deprecation",
-                        "## 13. Unknown-field rules",
-                        "## 16. Resource bounds",
-                        "## 19. Conformance"):
+        spec = _read("SPEC-v3.0.md")
+        # Every SPEC-v3.0 section the guide leans on exists.
+        for heading in ("## 3. Data model, registers, effects, "
+                        "lattice, base",
+                        "## 4. Manifest grammar and GBNF",
+                        "## 5. Envelopes",
+                        "## 6. Canonical encodings",
+                        "## 7. Signing, identity, revocation, "
+                        "rotation, replay",
+                        "## 8. Sealing and sessions",
+                        "## 9. Capability tokens",
+                        "## 17. Resource bounds and unknown-field "
+                        "rules",
+                        "## 18. Error-code registry",
+                        "## 22. Version negotiation and migration",
+                        "## 23. Conformance, hum-core"):
             self.assertIn(heading, spec, heading)
-        for token in ("SPEC-v1.8", "conformance/vectors.json",
+        for token in ("SPEC-v3.0", "conformance/vectors.json",
                       "hum conformance", "profile-core",
                       "ignoreBOM", "varint", "float"):
             self.assertIn(token, guide, token)
@@ -155,7 +161,7 @@ class CoreProfileTest(unittest.TestCase):
 
     def test_profile_manifest_is_additive_and_strict(self):
         profile = check_profile.load_profile()
-        self.assertEqual(profile["spec_version"], "1.8")
+        self.assertEqual(profile["spec_version"], "3.0")
         # Excluded extensions are named, not silently dropped.
         for section in ("sealed", "session", "bundle", "rosetta",
                         "capability"):
@@ -166,7 +172,7 @@ class CoreProfileTest(unittest.TestCase):
 
     def test_profile_checker_fails_closed_on_missing_vector(self):
         import tempfile
-        doc = {"hum_profile": "hum-core/1", "spec_version": "1.8",
+        doc = {"hum_profile": "hum-core/1", "spec_version": "3.0",
                "vectors": ["envelope/v02-valid",
                            "envelope/no-such-vector"]}
         with tempfile.TemporaryDirectory() as td:

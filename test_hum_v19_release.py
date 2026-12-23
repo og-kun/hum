@@ -47,21 +47,24 @@ HAVE_BUILD_TOOLING = bool(TOOLING["setuptools"] and TOOLING["wheel"])
 
 class VersionConsistencyTest(unittest.TestCase):
     def test_version_everywhere(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
         meta = build_release.read_project_metadata(ROOT)
-        self.assertEqual(meta["version"], "2.1.0")
+        self.assertEqual(meta["version"], "3.7.0")
         self.assertEqual(meta["name"], "og-hum")
         self.assertEqual(meta["license"], "MIT")
         self.assertEqual(meta["dependencies"], [])
         import hum_rosetta
-        self.assertEqual(hum_rosetta.HUM_VERSION, "2.1.0")
+        self.assertEqual(hum_rosetta.HUM_VERSION, "3.7.0")
         # Spec stays frozen at 1.8; 1.9 is release engineering,
         # not a wire-format change.
-        self.assertEqual(hum.SPEC_VERSION, "1.8")
+        self.assertEqual(hum.SPEC_VERSION, "3.0")
+        # Derive the supported release line from pyproject (via
+        # meta) so a version bump cannot leave this assert stale.
+        major_minor = ".".join(meta["version"].split(".")[:2])
         with open(os.path.join(ROOT, "SECURITY.md")) as f:
-            self.assertIn("currently 2.1.x", f.read())
+            self.assertIn(f"currently {major_minor}.x", f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
-            self.assertIn("## [2.1.0]", f.read())
+            self.assertIn("## [3.2.0]", f.read())
 
 
 @unittest.skipUnless(HAVE_BUILD_TOOLING,
@@ -78,7 +81,7 @@ class ReproducibleBuildTest(unittest.TestCase):
             self.assertEqual(set(first), set(second))
             # Canonical PEP 625 names, derived -- not hardcoded
             # per setuptools vintage (setuptools >= 77 emits
-            # og_hum-2.1.0.tar.gz; older emitted og-hum-...).
+            # og_hum-2.6.0.tar.gz; older emitted og-hum-...).
             meta = build_release.read_project_metadata(ROOT)
             canonical = build_release.expected_artifact_names(
                 meta["name"], meta["version"])
@@ -134,8 +137,8 @@ class ReproducibleBuildTest(unittest.TestCase):
             ROOT, [], epoch=build_release.DEFAULT_SOURCE_DATE_EPOCH)
         self.assertEqual(manifest["format"],
                          "hum-release-manifest/1")
-        self.assertEqual(manifest["version"], "2.1.0")
-        self.assertEqual(manifest["spec_version"], "1.8")
+        self.assertEqual(manifest["version"], "3.7.0")
+        self.assertEqual(manifest["spec_version"], "3.0")
         self.assertEqual(manifest["runtime_dependencies"], [])
         self.assertIn("setuptools", manifest["toolchain"])
 
@@ -154,7 +157,7 @@ class SbomTest(unittest.TestCase):
         self.assertEqual(sbom["SPDXID"], "SPDXRef-DOCUMENT")
         packages = {p["name"]: p for p in sbom["packages"]}
         main = packages["og-hum"]
-        self.assertEqual(main["versionInfo"], "2.1.0")
+        self.assertEqual(main["versionInfo"], "3.7.0")
         self.assertEqual(main["licenseDeclared"], "MIT")
         self.assertIn("Runtime dependencies: NONE", main["comment"])
         # Declared build/dev components present, honestly typed.
@@ -204,6 +207,48 @@ class SbomTest(unittest.TestCase):
         problems = make_sbom.check_sbom(ROOT, tampered)
         self.assertTrue(any("hash drift" in p for p in problems))
 
+    def test_v11_test_scratch_ignored_real_drift_still_caught(self):
+        # A killed suite run can leave a .v11-test-* scratch dir
+        # (compiled test binaries) in the tree. It is never
+        # publishable, so inventory/SBOM/preflight must ignore it
+        # -- without weakening drift detection for real files.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "real.txt"), "w") as f:
+                f.write("real\n")
+            scratch = os.path.join(td, ".v11-test-deadbeef")
+            os.makedirs(os.path.join(scratch, "work-go"))
+            with open(os.path.join(scratch, "hum-v11-go"),
+                      "wb") as f:
+                f.write(b"\x7fELF not publishable")
+            with open(os.path.join(scratch, "work-go", "x.txt"),
+                      "w") as f:
+                f.write("scratch\n")
+            # A similarly named real directory is NOT ignored.
+            os.makedirs(os.path.join(td, ".v11-real"))
+            with open(os.path.join(td, ".v11-real", "kept.txt"),
+                      "w") as f:
+                f.write("kept\n")
+            self.assertEqual(
+                make_sbom.inventory_files(td),
+                [".v11-real/kept.txt", "real.txt"])
+            self.assertTrue(
+                make_sbom.is_test_scratch_dir(".v11-test-deadbeef"))
+            self.assertFalse(
+                make_sbom.is_test_scratch_dir(".v11-real"))
+            # SBOM check: scratch absence is not drift, but a
+            # wrong hash for a real file still is.
+            sbom = {"files": [
+                {"fileName": "./real.txt",
+                 "checksums": [{"algorithm": "SHA256",
+                                "checksumValue": "0" * 64}]},
+                {"fileName": "./.v11-real/kept.txt",
+                 "checksums": [{"algorithm": "SHA256",
+                                "checksumValue": hashlib.sha256(
+                                    b"kept\n").hexdigest()}]},
+            ]}
+            problems = make_sbom.check_sbom(td, sbom)
+            self.assertEqual(problems, ["hash drift: real.txt"])
+
     def test_regeneration_byte_identical(self):
         regenerated = make_sbom.render_sbom(
             make_sbom.build_sbom(ROOT))
@@ -250,9 +295,9 @@ class SigningDryRunTest(unittest.TestCase):
     def _manifest(self):
         return build_release.make_release_manifest(
             ROOT,
-            [{"name": "og_hum-2.1.0-py3-none-any.whl",
+            [{"name": "og_hum-2.6.0-py3-none-any.whl",
               "kind": "wheel", "sha256": "a" * 64, "size": 123},
-             {"name": "og_hum-2.1.0.tar.gz", "kind": "sdist",
+             {"name": "og_hum-2.6.0.tar.gz", "kind": "sdist",
               "sha256": "b" * 64, "size": 456}],
             sbom_path=os.path.join(ROOT, "sbom.spdx.json"),
             test_count=1, conformance_count=173)
@@ -367,7 +412,7 @@ class BenchmarkGateTest(unittest.TestCase):
             doc = json.load(f)
         self.assertEqual(doc["format"],
                          "hum-benchmark-baselines/1")
-        self.assertEqual(doc["hum_version"], "2.1.0")
+        self.assertEqual(doc["hum_version"], "3.7.0")
         self.assertIn("date", doc["recorded"])
         self.assertIn("machine", doc["recorded"])
         metrics = doc["metrics"]

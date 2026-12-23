@@ -72,10 +72,17 @@ class TestRegistry(unittest.TestCase):
             if entry.status == "reserved-future":
                 self.assertFalse(entry.implemented, entry.id)
                 self.assertFalse(alg.is_negotiable(entry), entry.id)
-        # The reserved set the spec promises.
+        # SLH-DSA graduated from reserved to current/implemented
+        # (optional OpenSSL >= 3.5 backend); the reserved set is
+        # now the hybrid-KEM composite wire slot only.
         self.assertEqual(alg.REGISTRY["slh-dsa-sha2-128s"].status,
-                         "reserved-future")
-        self.assertFalse(alg.REGISTRY["slh-dsa-sha2-128s"].implemented)
+                         "current")
+        self.assertTrue(alg.REGISTRY["slh-dsa-sha2-128s"].implemented)
+        reserved = [e.id for e in alg.REGISTRY.values()
+                    if e.status == "reserved-future"]
+        self.assertEqual(
+            reserved,
+            ["x25519+ml-kem-768-hkdf-sha256-aes256ctr-hmacsha256"])
 
     def test_aliases_resolve_to_canonical(self):
         self.assertEqual(alg.canonical_id("sha256"), "sha-256")
@@ -88,7 +95,7 @@ class TestRegistry(unittest.TestCase):
 
     def test_verify_allowed_wider_than_negotiable(self):
         self.assertTrue(alg.verify_allowed("ed25519"))
-        self.assertFalse(alg.verify_allowed("slh-dsa-sha2-128s"))
+        self.assertTrue(alg.verify_allowed("slh-dsa-sha2-128s"))
         self.assertFalse(alg.verify_allowed("nope"))
 
 
@@ -155,7 +162,8 @@ class TestNegotiation(unittest.TestCase):
 
     def test_reserved_id_not_negotiable(self):
         bad = offer("alice", **CLASSICAL)
-        bad["algorithms"]["signature"] = ["slh-dsa-sha2-128s"]
+        bad["algorithms"]["aead-or-composite"] = [
+            "x25519+ml-kem-768-hkdf-sha256-aes256ctr-hmacsha256"]
         with self.assertRaises(AlgorithmError) as ctx:
             alg.validate_offer(bad)
         self.assertEqual(ctx.exception.code,
@@ -188,9 +196,14 @@ class TestNegotiation(unittest.TestCase):
             self.assertIn("ml-kem-768", offered)
             self.assertIn("x25519+ml-kem-768", offered)
         else:
-            self.assertTrue(all(not alg.REGISTRY[i].pq
-                                for i in offered))
-        self.assertNotIn("slh-dsa-sha2-128s", offered)
+            self.assertNotIn("ml-kem-768", offered)
+            self.assertNotIn("ml-dsa-65", offered)
+        # Per-backend availability: SLH-DSA is offered exactly
+        # when its OpenSSL backend is present, independent of PQ.
+        self.assertEqual("slh-dsa-sha2-128s" in offered,
+                         alg.slh_available())
+        self.assertEqual("ed25519+slh-dsa-sha2-128s" in offered,
+                         alg.slh_available())
 
 
 @unittest.skipUnless(ed25519_available(), "openssl Ed25519 needed")
@@ -422,6 +435,195 @@ class TestPostQuantumBackend(unittest.TestCase):
             b"message", bundle, identity.public_record(), other_pk))
 
 
+SLH = alg.slh_available()
+SLH_REASON = "SLH-DSA backend unavailable: " + alg.slh_status()["detail"]
+
+
+class TestSlhDsaBackendShape(unittest.TestCase):
+    """Shape/encoding tests that run everywhere; the real
+    sign/verify round trip skips with the recorded reason where
+    OpenSSL < 3.5 (mirrors the ML-KEM/ML-DSA pattern)."""
+
+    def test_status_is_honest_either_way(self):
+        status = alg.slh_status()
+        self.assertEqual(status["available"], SLH)
+        self.assertTrue(status["detail"])
+        for slh_id in ("slh-dsa-sha2-128s",
+                       "ed25519+slh-dsa-sha2-128s"):
+            entry = alg.REGISTRY[slh_id]
+            self.assertTrue(entry.implemented, slh_id)
+            self.assertEqual(entry.status, "current", slh_id)
+            self.assertEqual(alg.is_negotiable(entry), SLH, slh_id)
+            self.assertEqual(alg.backend_available(entry), SLH,
+                             slh_id)
+
+    def test_rfc9909_der_round_trip_and_strictness(self):
+        secret = bytes(range(64))
+        public = secret[32:]
+        self.assertEqual(
+            alg._slh_parse_pkcs8_der(alg._slh_pkcs8_der(secret)),
+            secret)
+        self.assertEqual(
+            alg._slh_parse_spki_der(alg._slh_spki_der(public)),
+            public)
+        self.assertEqual(len(alg._slh_pkcs8_der(secret)), 84)
+        self.assertEqual(len(alg._slh_spki_der(public)), 50)
+        # OID 2.16.840.1.101.3.4.3.20, parameters absent.
+        self.assertIn(bytes.fromhex("0609608648016503040314"),
+                      alg._slh_spki_der(public))
+        for bad in (b"", alg._slh_pkcs8_der(secret) + b"\x00",
+                    alg._slh_spki_der(public),
+                    bytes([alg._slh_pkcs8_der(secret)[0] ^ 1])
+                    + alg._slh_pkcs8_der(secret)[1:]):
+            with self.assertRaises(AlgorithmError):
+                alg._slh_parse_pkcs8_der(bad)
+
+    def test_bad_lengths_fail_closed(self):
+        with self.assertRaises(AlgorithmError) as ctx:
+            alg.slhdsa_sign(b"short", b"msg")
+        self.assertEqual(ctx.exception.code, "bad_hybrid_secret")
+        self.assertFalse(alg.slhdsa_verify(b"short", b"msg",
+                                           b"x" * 7856))
+        self.assertFalse(alg.slhdsa_verify(b"x" * 32, b"msg",
+                                           b"short"))
+
+    @unittest.skipIf(SLH, "backend present; unavailable-path "
+                           "test not applicable")
+    def test_unavailable_fails_closed_with_code(self):
+        with self.assertRaises(AlgorithmError) as ctx:
+            alg.slhdsa_keygen()
+        self.assertEqual(ctx.exception.code, "pq_unavailable")
+        with self.assertRaises(AlgorithmError) as ctx:
+            alg.slhdsa_sign(b"x" * 64, b"msg")
+        self.assertEqual(ctx.exception.code, "pq_unavailable")
+        self.assertFalse(alg.slhdsa_verify(b"x" * 32, b"msg",
+                                           b"x" * 7856))
+        # Negotiating SLH-DSA here is a failed negotiation, not
+        # a promise -- even if both offers carry it.
+        both = dict(signature=["slh-dsa-sha2-128s", "ed25519"],
+                    kem=["x25519"])
+        with self.assertRaises(AlgorithmError) as ctx:
+            alg.negotiate(offer("alice", **both),
+                          offer("bob", **both))
+        self.assertEqual(ctx.exception.code, "pq_unavailable")
+
+
+class TestSlhDsaFakeBackendWiring(unittest.TestCase):
+    """Exercise the full OpenSSL-CLI wiring (detection, PEM/DER,
+    temp key files, sign/verify plumbing) against a fake openssl
+    that speaks the documented 3.5 CLI shape with deterministic
+    bytes. This proves the plumbing everywhere; it does not prove
+    the primitive -- that is TestSlhDsaRealBackend, which runs
+    only where a real OpenSSL >= 3.5 is present."""
+
+    def test_wiring_end_to_end(self):
+        import stat
+        import tempfile
+        secret = bytes(range(64))
+        fake = (
+            "#!/usr/bin/env python3\n"
+            "import sys, hashlib\n"
+            f"SECRET = bytes.fromhex('{secret.hex()}')\n"
+            "args = sys.argv[1:]\n"
+            "def pem(label, der):\n"
+            "    import base64\n"
+            "    b = base64.b64encode(der).decode()\n"
+            "    lines = [b[i:i+64] for i in range(0, len(b), 64)]\n"
+            "    return ('-----BEGIN ' + label + '-----\\n'\n"
+            "            + '\\n'.join(lines)\n"
+            "            + '\\n-----END ' + label + '-----\\n')\n"
+            "OID = bytes.fromhex('0609608648016503040314')\n"
+            "ALG = b'\\x30\\x0b' + OID\n"
+            "if args[:2] == ['list', '-signature-algorithms']:\n"
+            "    print('SLH-DSA-SHA2-128s')\n"
+            "elif args[0] == 'genpkey':\n"
+            "    der = (b'\\x30\\x52\\x02\\x01\\x00' + ALG\n"
+            "           + b'\\x04\\x40' + SECRET)\n"
+            "    sys.stdout.write(pem('PRIVATE KEY', der))\n"
+            "elif args[0] == 'pkey':\n"
+            "    der = (b'\\x30\\x30' + ALG + b'\\x03\\x21\\x00'\n"
+            "           + SECRET[32:])\n"
+            "    sys.stdout.write(pem('PUBLIC KEY', der))\n"
+            "elif args[0] == 'pkeyutl' and '-sign' in args:\n"
+            "    msg = open(args[args.index('-in') + 1], 'rb').read()\n"
+            "    key = open(args[args.index('-inkey') + 1], 'rb').read()\n"
+            "    assert b'PRIVATE KEY' in key\n"
+            "    sig = hashlib.shake_256(SECRET + msg).digest(7856)\n"
+            "    sys.stdout.buffer.write(sig)\n"
+            "elif args[0] == 'pkeyutl' and '-verify' in args:\n"
+            "    msg = open(args[args.index('-in') + 1], 'rb').read()\n"
+            "    sig = open(args[args.index('-sigfile') + 1],"
+            " 'rb').read()\n"
+            "    want = hashlib.shake_256(SECRET + msg).digest(7856)\n"
+            "    sys.exit(0 if sig == want else 1)\n"
+            "else:\n"
+            "    sys.exit(2)\n")
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "openssl")
+            with open(exe, "w") as f:
+                f.write(fake)
+            os.chmod(exe, stat.S_IRWXU)
+            old_env = os.environ.get("HUM_OPENSSL")
+            old_state = dict(alg._SLH_STATE)
+            os.environ["HUM_OPENSSL"] = exe
+            alg._SLH_STATE.update(checked=False, available=False,
+                                  detail="not probed yet")
+            try:
+                self.assertTrue(alg.slh_available())
+                got_secret, got_public = alg.slhdsa_keygen()
+                self.assertEqual(got_secret, secret)
+                self.assertEqual(got_public, secret[32:])
+                sig = alg.slhdsa_sign(got_secret, b"wiring")
+                self.assertEqual(len(sig), 7856)
+                self.assertTrue(
+                    alg.slhdsa_verify(got_public, b"wiring", sig))
+                self.assertFalse(
+                    alg.slhdsa_verify(got_public, b"other", sig))
+            finally:
+                if old_env is None:
+                    os.environ.pop("HUM_OPENSSL", None)
+                else:
+                    os.environ["HUM_OPENSSL"] = old_env
+                alg._SLH_STATE.update(old_state)
+
+
+@unittest.skipUnless(SLH, SLH_REASON)
+class TestSlhDsaRealBackend(unittest.TestCase):
+    def test_keygen_sign_verify(self):
+        secret, public = alg.slhdsa_keygen()
+        self.assertEqual((len(secret), len(public)), (64, 32))
+        self.assertEqual(public, secret[32:])
+        sig = alg.slhdsa_sign(secret, b"hum slh-dsa")
+        self.assertEqual(len(sig), 7856)
+        self.assertTrue(alg.slhdsa_verify(public, b"hum slh-dsa",
+                                          sig))
+        self.assertFalse(alg.slhdsa_verify(public, b"hum other",
+                                           sig))
+        _, other_public = alg.slhdsa_keygen()
+        self.assertFalse(alg.slhdsa_verify(other_public,
+                                           b"hum slh-dsa", sig))
+        tampered = bytes([sig[0] ^ 1]) + sig[1:]
+        self.assertFalse(alg.slhdsa_verify(public, b"hum slh-dsa",
+                                           tampered))
+
+    @unittest.skipUnless(ed25519_available(),
+                         "openssl Ed25519 needed")
+    def test_hybrid_slh_both_must_verify(self):
+        identity = MachineIdentity.generate("alice")
+        secret, public = alg.slhdsa_keygen()
+        bundle = alg.hybrid_sign_slh(b"message", identity, secret)
+        self.assertTrue(alg.hybrid_verify_slh(
+            b"message", bundle, identity.public_record(), public))
+        stripped = {"alg": bundle["alg"],
+                    "components": bundle["components"][:1]}
+        self.assertFalse(alg.hybrid_verify_slh(
+            b"message", stripped, identity.public_record(), public))
+        _, other_public = alg.slhdsa_keygen()
+        self.assertFalse(alg.hybrid_verify_slh(
+            b"message", bundle, identity.public_record(),
+            other_public))
+
+
 class TestPQUnavailableShape(unittest.TestCase):
     def test_status_is_honest_either_way(self):
         status = alg.pq_status()
@@ -517,7 +719,7 @@ class TestRotationDrill(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_version_1_5_0(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
 
 
 if __name__ == "__main__":

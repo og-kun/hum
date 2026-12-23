@@ -220,7 +220,7 @@ class TestChannelHTTP(unittest.TestCase):
         from hum import remote_handshake
         hs = remote_handshake(self.url)
         self.assertIn("listen_ticks", hs["channels"])
-        self.assertEqual(hs["version"], "2.1.0")
+        self.assertEqual(hs["version"], "3.7.0")
 
 
 async def _collect(agen):

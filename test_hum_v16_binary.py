@@ -828,7 +828,7 @@ class TestCrossLanguage(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_version_1_6_0(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
         self.assertEqual(hb.BINARY_VERSION, 1)
 
 

@@ -835,7 +835,7 @@ class TestMirrorAndVersion(unittest.TestCase):
                          {"read", "write", "channel"})
 
     def test_version(self):
-        self.assertEqual(hum.__version__, "2.1.0")
+        self.assertEqual(hum.__version__, "3.7.0")
 
 
 if __name__ == "__main__":
