@@ -1,0 +1,7 @@
+# A read-only agent: it can look, it cannot touch.
+agent field-notes base 9
+
+.kun list_notes(limit: integer = 50) -> array { list note titles } [cap limit<=100]
+.kun search_notes(query: string) -> array { search notes by text } [cap query<=200]
+.kun get_note(id: string) -> object { read one note } [cap id<=64]
+.chan subscribe_notes(topic: string) -> object { stream new notes on a topic }

@@ -1,0 +1,7 @@
+# Demo newsletter agent, v1: read-only. Demo data only.
+agent newsletter-demo base 9
+owner approval exact-args single-use
+
+.kun list_subscribers(limit: integer = 50) -> array { list demo subscribers } [cap limit<=100]
+.kun get_draft(id: string) -> object { read one demo draft } [cap id<=64]
+.san publish_newsletter(subject: string, body: string) -> boolean { publish the demo newsletter } [cap subject<=120, cap body<=65536]

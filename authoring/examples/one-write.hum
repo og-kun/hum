@@ -1,0 +1,7 @@
+# An agent with exactly one write, and the write is gated.
+agent field-notes base 9
+owner approval exact-args single-use
+
+.kun list_notes(limit: integer = 50) -> array { list note titles } [cap limit<=100]
+.kun get_note(id: string) -> object { read one note } [cap id<=64]
+.san write_note(title: string, body: string) -> boolean { write a note } [cap title<=120, cap body<=65536, cap calls<=20/day]

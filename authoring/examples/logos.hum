@@ -1,0 +1,7 @@
+# Logos: the whole. Numbers are its shadows — one value, many bases.
+# `base logos` = no single base; each layer projects in its own.
+agent ledger-keeper base logos
+owner approval exact-args single-use
+
+.kun get_balance(account: string) -> logos { read a balance in any base } [cap account<=64]
+.san move_value(account: string, amount: logos) -> boolean { move value } [cap amount<=121@9]

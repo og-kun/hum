@@ -1,0 +1,7 @@
+# Guards: refused unless the condition holds. A guard only narrows.
+agent field-notes base 9
+owner approval exact-args single-use
+
+.kun get_note(id: string, unlocked: boolean = false) -> object { read one note } [guard unlocked]
+.san write_note(title: string, body: string, mode: string) -> boolean { write a note } [guard mode==live, cap body<=65536]
+.san move_value(amount: integer, balance: integer) -> boolean { move value } [guard amount<=balance, guard amount>0]
