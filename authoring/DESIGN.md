@@ -4,7 +4,7 @@
 Status: prototype, workspace-only. Nothing here is published or
 deployed. Grounded in .hum v3.7.0 (`og-kun/hum`, read 2026-12-22).
 
-The founding charge, 2026-12-22: "people write in Python. I want people to
+Zach's charge, 2026-12-22: "people write in Python. I want people to
 be able to write in hume."
 
 ## What already exists (verified in the v3.7.0 tree)
@@ -67,7 +67,7 @@ One file, `.hum` extension, a strict superset of the existing line
 syntax. Every line that parses today parses here with the same
 meaning; the additions are a header, an approval default, param
 defaults, and bracket clauses. Source compiles to the canonical
-`{tools: [...]}` projection byte-compatibly (verified: tool dicts
+`{tools: [...], policy: {...}}` projection (verified: tool dicts
 identical to `hum.py`'s own parser output for the same lines, except
 `required`/`default` where the new default syntax is used — fields
 the schema already defines), plus an authoring `policy` block and
@@ -103,21 +103,53 @@ Rules, all fail-closed compile errors with line numbers:
 - **Caps are syntax**: `[cap limit<=100]` (numeric max, or max
   length for strings), `[cap to in ante|ops]` (allowlist),
   `[cap calls<=20/day]` (rate). Caps must name real params.
-- **Guards narrow, never widen** (added 2026-12-23, the owner's go-ahead;
-  Rowan pinch #1): `[guard amount<=balance]`, `[guard mode==live]`,
+- **Guards narrow, never widen** (added 2026-12-23, Zach's go;
+  pinch #1): `[guard amount<=state.balance]`, `[guard mode==live]`,
   `[guard unlocked]`, `[guard region in home|away]` — the call is
   refused and audited (`guard_failed`, `ran: false`) unless the
   condition holds, evaluated before caps and before any approval
   prompt, so the owner is never asked about a call that cannot
-  run. The owner's shape: *unless otherwise notified*. One plain
+  run. Zach's shape: *unless otherwise notified*. One plain
   condition per clause; several guards AND together; `or`/`not`,
   calls, unknown params, and privilege vocabulary (`approval`,
   `effect`, `owner`, `always`…) are compile errors. A guard never
   replaces the approval binding — a `.san` with only a guard still
   does not compile — and never changes register/effect. Missing
-  values and type mismatches fail closed. In the privilege diff,
-  removing a guard is an escalation; adding one is not. Example:
-  `examples/guard.hum` (7 lines, 469 bytes → 2,686 compiled).
+  values and type mismatches fail closed. `state.*` reads
+  authoritative harness state: the caller never supplies a
+  balance, so a caller cannot lie about one (unknown args are
+  refused). Argument types validate before guards — wrong type
+  is `bad_args`, never a guard verdict. Boolean/null/number
+  literals parse before bare-word strings (`enabled==true` is
+  the boolean), `in` membership is strict with no string
+  coercion, and decimal caps/comparisons are first-class
+  (`[cap amount<=1.5]`, `[cap amount<=1.1@2]`). In the privilege
+  diff, removing OR weakening a guard — including same-count
+  replacement with a weaker or unprovably-equivalent condition —
+  is an escalation for owner review; provably strengthening one
+  is not. Weaker caps/approval modes escalate the same way.
+  Example: `examples/guard.hum`.
+- **Structured errors are declared** (added 2026-12-23; reviewer
+  pinch #2): `-> object | err(not_found|locked)` or bare `| err`
+  (any structured error). The success type stays in the canonical
+  projection; codes and routing compile to policy `errors`.
+  `[on_err log_skip]` routes the error to a registered **.chan**
+  tool only (forward references allowed) — an error path must
+  never trigger a write nobody approved, and `on_err` without a
+  declared union, to itself, or to an unregistered tool does not
+  compile. In simulation, a declared code returns `err:<code>`
+  with the routing audited (`ran: true` — the tool ran, unlike a
+  refusal); an undeclared code is refused `undeclared_error`,
+  fail-closed. An error path never replaces approval or a guard:
+  an unapproved write still refuses `approval_required` first.
+  Example: `examples/errors.hum`.
+- **The verb table is published** (added 2026-12-23; pinch
+  #4): `VERB_EFFECT` in code, `VERBS.md`, `humc.py verbs`, and
+  quoted inside every register/effect mismatch error with the
+  offending lead verb named. Ambiguous lead verbs (`sync`,
+  `refresh`, `process`, `handle`, `manage`, `run`, `apply`,
+  `resolve`, `prepare`, `open`, `close`, `start`, `stop`) refuse
+  to guess — the author declares `[effect ...]` on the record.
 - **Unknown anything is an error**: unknown clause, duplicate tool
   or param, base outside 2..36, bad default literal. The compiler
   never executes source; manifests stay data.
@@ -170,11 +202,14 @@ Compiled (abridged; full output from `humc.py compile`):
              {"kind": "calls", "max": 20, "per": "day"}]}}}
 ```
 
-`--tools-only` emits exactly the schema projection `{"tools": [...]}`.
+The canonical projection carries `{"tools": [...], "policy":
+{...}}` — policy is privilege surface and never silently
+dropped. `--tools-only` emits `{"tools": [...]}` only when the
+policy block is empty; otherwise it refuses.
 
 ### 3. The publish_newsletter demo — `examples/demo.py`, run
 
-Aethron's demo: the diff shows what changed, the audit log shows
+reviewer demo: the diff shows what changed, the audit log shows
 what did not run. Actual output of the prototype:
 
 ```
@@ -202,7 +237,7 @@ enforcing the compiled manifest, which is the existing spine's job.
 
 ## Compression: small source, large machinery
 
-The owner's framing: humans write it simply; a small piece of code
+Zach's framing: humans write it simply; a small piece of code
 translates into something far larger in data and utility than the
 human could hold. Measured on this prototype (real numbers, run
 2026-12-22):
@@ -224,12 +259,12 @@ error code. None of that is typed by the human; all of it is
 *implied by the declaration* and checked by the compiler. That is
 the compression that matters: the human holds the intent, the
 machine holds the consequences. (Philosophy, labelled: whether
-this is "exponential" in utility is The owner's framing, not a measured
+this is "exponential" in utility is Zach's framing, not a measured
 claim. The measured claim is the table and the list above.)
 
 ## Logos: the whole, and numbers as its shadows
 
-The owner's framing: every number is a shadow of the whole; .hum needs
+Zach's framing: every number is a shadow of the whole; .hum needs
 its own base system built on mathematics incorporating a new
 number — a shape without a name, called **Logos** — representing
 the whole that all known integers are shadows of. Labelled
@@ -295,7 +330,7 @@ the moment manifest text can execute, manifests stop being data.
 
 ## Roadmap (sequenced, honest about what is not built)
 
-1. **Adopt or amend the syntax** (the owner's call, below). Then fold
+1. **Adopt or amend the syntax** (Zach's call, below). Then fold
    `humc` into the repo as `hum compile` / `hum check`, extend
    `schema/manifest.schema.json` for the agent/policy wrapper or
    keep policy as a sidecar file, and add conformance vectors for
@@ -306,7 +341,7 @@ the moment manifest text can execute, manifests stop being data.
    Not built.
 3. **Playground on oginterwebs.com**: paste source, see compiled
    manifest, privilege diff, and a simulated refused call — the
-   demo above as a page. Needs the site up and the owner's go-ahead; the
+   demo above as a page. Needs the site up and Zach's go; the
    compiler is stdlib Python and ports to a static JS version or a
    small endpoint. Not built.
 4. **Package registry question**: manifests are small text; a
@@ -320,7 +355,7 @@ the moment manifest text can execute, manifests stop being data.
    It strengthens the demo; it does not change the honest weak
    points (zero external users, approval fatigue).
 
-## Open decisions
+## Decisions Zach owns
 
 - Syntax choices: bracket clauses vs trailing keywords; `cap x<=N`
   spelling; approval mode names.

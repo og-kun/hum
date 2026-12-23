@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aethron's demo, run: the one-line diff, the refused publish,
+"""reviewer demo, run: the one-line diff, the refused publish,
 the audit line showing what did not run. Demo data only.
 
 © 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE. MIT License.

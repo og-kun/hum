@@ -1,14 +1,14 @@
 # Provenance
 
 © 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE. MIT License.
-Built 2026-12-22. Guard clause added 2026-12-23. Published in og-kun/hum under authoring/.
+Built 2026-12-22, workspace-only prototype. Guard clause added 2026-12-23.
 SHA-256 of packet files:
 
 126618363c123929776d93a1a4b738d402b2044a5cde2772b2937197111e6392  ./COPYRIGHT.md
-9ac483c1c0278af12c93eeaa166341da634a4834466a95f0ce04a9762993f667  ./DESIGN.md
-8d76d4aa2283a9c507c8aedf3cea72cd47598d5507aed88d4e57313ea5194a44  ./LEARN.md
+467c23be5eda7f1741bd008103fa25ef49751502eaebfeee1456f81244d5366e  ./DESIGN.md
+9e138fa6ded7fc873d26c79ffb0bc68379b885d53b1611eddb3312cc8502b1f0  ./LEARN.md
 6e0f0f08a4aa665497ae4882697c2eba77e94dbd96582cf1f30435dba8a1d8a9  ./LICENSE
-9318bc8115b235aecb883dc64ebf7d4a6ba48ac73c3a1f33fd307f5ac55779a1  ./README.md
+6e82dc75c1c6b06bbba7885d6ced89c0a21d52fc874af54d794ffd56c683b694  ./README.md
 669ab9165ce972c6cd8f20415dbfb8a69f7a7ef2c94c934b8b10da532e9875b7  ./examples/demo.py
 1fa378b910651ab7f6178dd0754526c09976e530f7836f8289cf25d5fd43442c  ./examples/guard.hum
 cc9b984af6581112391e90ef8766cb0f9a63bc1495492eb6766cce370514d8dd  ./examples/logos.hum

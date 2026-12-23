@@ -1,6 +1,6 @@
 # Write your first .hum in 15 minutes
 
-© 2026 Zachary Scott Nelson
+DRAFT for Zach's rewording. © 2026 Zachary Scott Nelson
 (O.G. Interwebs) / ANTE. MIT License.
 
 .hum (pronounced "hume") is how you write down what an AI agent is
@@ -135,10 +135,13 @@ the log shows what didn't happen.
 Sometimes a tool should only run when a condition holds:
 
 ```hum
-.san move_value(amount: integer, balance: integer) -> boolean { move value } [guard amount<=balance]
+.san move_value(account: string, amount: integer) -> boolean { move value } [guard amount<=state.balance]
 ```
 
-Read it as: *refused, unless amount is at most balance.* The
+Read it as: *refused, unless amount is at most the balance.*
+`state.balance` is authoritative state the harness resolves —
+the caller never supplies a balance, so nobody can lie about
+one. The
 guard is checked before you're ever asked to approve — a call
 that fails its guard never reaches you, and the refusal is
 written to the audit log. Other shapes: `[guard unlocked]` (a
@@ -146,10 +149,34 @@ true/false input), `[guard mode==live]`, `[guard region in
 home|away]`. Several guards on one tool must all hold.
 
 A guard can only make a tool *stricter*. It never replaces
-approval, never turns a read into a write, and removing one
-shows up in `humc.py check` as a privilege escalation. If the
+approval, never turns a read into a write, and removing or
+weakening one shows up in `humc.py check` as a privilege
+escalation. If the
 condition can't be proven — missing value, wrong type — the
 call is refused. Fail-closed, like everything else here.
+
+## Lesson two: errors, declared
+
+Tools fail. In .hum the failure is part of the declaration:
+
+```hum
+.chan log_skip(reason: string) -> object { stream skipped work }
+.kun get_note(id: string) -> object | err(not_found|locked) { read one note } [on_err log_skip]
+```
+
+Read it as: *an object comes back, or a structured error —
+`not_found` or `locked` — and the error is routed to `log_skip`.*
+Bare `| err` means any structured error. Rules, fail-closed:
+`on_err` may only name a registered `.chan` channel tool (an
+error must never trigger a write nobody approved), an error code
+you didn't declare is refused, and declaring errors never
+replaces approval — a `.san` write still needs the owner first.
+
+One more honesty rule: some verbs don't say what they do.
+`sync_state` and `refresh_cache` could read or write, so the
+compiler won't guess — declare it: `[effect read]` or
+`[effect write]`. The full verb table is in `VERBS.md`
+(`python3 humc.py verbs`), and mismatch errors quote it.
 
 ## Lesson two, when you're ready: Logos
 

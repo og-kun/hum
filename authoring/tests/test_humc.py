@@ -8,8 +8,9 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from humc import (AuditLog, CompileError, canonical_tools_json,
-                  compile_source, diff_manifests, simulate_call)
+from humc import (VERB_EFFECT, AuditLog, CompileError,
+                  canonical_tools_json, compile_source, diff_manifests,
+                  simulate_call, verb_table)
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples")
 
@@ -39,7 +40,11 @@ class CompileTests(unittest.TestCase):
     def test_canonical_projection_shape(self):
         doc = load("newsletter-v2.hum")
         proj = json.loads(canonical_tools_json(doc))
-        self.assertEqual(list(proj), ["tools"])
+        # Policy travels with tools — never silently dropped.
+        self.assertEqual(list(proj), ["tools", "policy"])
+        self.assertEqual(
+            proj["policy"]["publish_newsletter"]["approval"],
+            "exact-args single-use")
         self.assertEqual(
             list(proj["tools"][0]),
             ["name", "language", "register", "effect", "params",
@@ -214,7 +219,7 @@ class GuardTests(unittest.TestCase):
     def test_guard_compiles_to_policy_and_layer(self):
         self.assertEqual(
             self.doc["policy"]["move_value"]["guards"],
-            [{"param": "amount", "op": "<=", "other_param": "balance"},
+            [{"param": "amount", "op": "<=", "state": "balance"},
              {"param": "amount", "op": ">", "value": 0}])
         self.assertIn("guard", self.doc["tools"][1]["layers"])
         # Approval binding still present alongside the guard.
@@ -223,8 +228,9 @@ class GuardTests(unittest.TestCase):
 
     def test_allowed_when_guard_holds(self):
         ok, code, _ = simulate_call(
-            self.doc, "move_value", {"amount": 40, "balance": 100},
-            True, AuditLog())
+            self.doc, "move_value",
+            {"account": "a1", "amount": 40}, True, AuditLog(),
+            state={"balance": 100})
         self.assertEqual((ok, code), (True, "ok"))
         ok, code, _ = simulate_call(
             self.doc, "get_note", {"id": "n1", "unlocked": True},
@@ -234,12 +240,14 @@ class GuardTests(unittest.TestCase):
     def test_refused_and_audited_when_guard_fails(self):
         audit = AuditLog()
         ok, code, _ = simulate_call(
-            self.doc, "move_value", {"amount": 140, "balance": 100},
-            True, audit)
+            self.doc, "move_value",
+            {"account": "a1", "amount": 140}, True, audit,
+            state={"balance": 100})
         self.assertEqual((ok, code), (False, "guard_failed"))
         entry = audit.entries[-1]
         self.assertEqual(entry["event"], "refused")
-        self.assertEqual(entry["detail"]["guard"], "amount<=balance")
+        self.assertEqual(entry["detail"]["guard"],
+                         "amount<=state.balance")
         self.assertFalse(entry["detail"]["ran"])
 
     def test_guard_runs_before_approval(self):
@@ -252,13 +260,16 @@ class GuardTests(unittest.TestCase):
         self.assertEqual((ok, code), (False, "guard_failed"))
 
     def test_missing_or_wrong_type_fails_closed(self):
+        # unlocked defaults false: guard refuses.
         ok, code, _ = simulate_call(
             self.doc, "get_note", {"id": "n1"}, False, AuditLog())
         self.assertEqual((ok, code), (False, "guard_failed"))
+        # Wrong type is bad_args, validated before any guard runs.
         ok, code, _ = simulate_call(
-            self.doc, "move_value", {"amount": "40", "balance": 100},
-            True, AuditLog())
-        self.assertEqual((ok, code), (False, "guard_failed"))
+            self.doc, "move_value",
+            {"account": "a1", "amount": "40"}, True, AuditLog(),
+            state={"balance": 100})
+        self.assertEqual((ok, code), (False, "bad_args"))
 
     def test_guard_cannot_replace_approval(self):
         with self.assertRaises(CompileError) as cm:
@@ -346,3 +357,284 @@ class LogosTests(unittest.TestCase):
             compile_source(".kun get_x(limit: integer = 9@9) { get x }\n")
         with self.assertRaises(CompileError):
             compile_source("agent a base 99\n.kun get_x() { get x }\n")
+
+
+class ErrorUnionTests(unittest.TestCase):
+    def setUp(self):
+        self.doc = load("errors.hum")
+
+    def test_union_compiles_success_type_and_policy(self):
+        get = self.doc["tools"][1]
+        self.assertEqual(get["returns"], "object")
+        self.assertEqual(self.doc["policy"]["get_note"]["errors"],
+                         {"codes": ["not_found", "locked"],
+                          "on_err": "log_skip"})
+        # Bare | err: any structured error, approval still bound.
+        self.assertEqual(self.doc["policy"]["write_note"]["errors"]
+                         ["codes"], [])
+        self.assertEqual(self.doc["policy"]["write_note"]["approval"],
+                         "exact-args single-use")
+
+    def test_declared_error_returns_structured_and_routed(self):
+        audit = AuditLog()
+        ok, code, msg = simulate_call(
+            self.doc, "get_note", {"id": "n1"}, False, audit,
+            outcome={"error": "not_found"})
+        self.assertEqual((ok, code), (False, "err:not_found"))
+        self.assertIn("routed to log_skip", msg)
+        entry = audit.entries[-1]
+        self.assertEqual(entry["event"], "error")
+        self.assertTrue(entry["detail"]["ran"])
+        self.assertEqual(entry["detail"]["on_err"], "log_skip")
+
+    def test_undeclared_error_fails_closed(self):
+        ok, code, _ = simulate_call(
+            self.doc, "get_note", {"id": "n1"}, False, AuditLog(),
+            outcome={"error": "exploded"})
+        self.assertEqual((ok, code), (False, "undeclared_error"))
+        plain = load("readonly.hum")
+        ok, code, _ = simulate_call(
+            plain, "get_note", {"id": "n1"}, False, AuditLog(),
+            outcome={"error": "not_found"})
+        self.assertEqual((ok, code), (False, "undeclared_error"))
+
+    def test_error_never_replaces_approval_or_guard(self):
+        # Unapproved write with a declared error path: approval wins.
+        ok, code, _ = simulate_call(
+            self.doc, "write_note", {"title": "t", "body": "b"},
+            False, AuditLog(), outcome={"error": "locked"})
+        self.assertEqual((ok, code), (False, "approval_required"))
+
+    def test_on_err_must_be_registered_channel(self):
+        for src in (
+                ".kun get_x() -> object | err { get x } "
+                "[on_err nowhere]\n",
+                "owner approval each-time\n"
+                ".san write_x() { write }\n"
+                ".kun get_x() -> object | err { get x } "
+                "[on_err write_x]\n",
+                ".kun get_x() -> object | err { get x } "
+                "[on_err get_x]\n"):
+            with self.assertRaises(CompileError):
+                compile_source(src)
+
+    def test_on_err_without_union_is_error(self):
+        with self.assertRaises(CompileError):
+            compile_source(
+                ".chan log_skip(r: string) { stream skips }\n"
+                ".kun get_x() -> object { get x } [on_err log_skip]\n")
+
+    def test_malformed_unions_rejected(self):
+        for src in (
+                ".kun get_x() -> err { get x }\n",
+                ".kun get_x() -> object | string { get x }\n",
+                ".kun get_x() -> object | err(Not-Found) { get x }\n",
+                ".kun get_x() -> object | err(a|a) { get x }\n",
+                ".kun get_x() -> object | err() { get x }\n",
+                ".kun get_x() -> err | object { get x }\n"):
+            with self.assertRaises(CompileError):
+                compile_source(src)
+
+    def test_forward_reference_on_err(self):
+        doc = compile_source(
+            ".kun get_x() -> object | err { get x } [on_err log_skip]\n"
+            ".chan log_skip(r: string) { stream skips }\n")
+        self.assertEqual(doc["policy"]["get_x"]["errors"]["on_err"],
+                         "log_skip")
+
+
+class VerbTableTests(unittest.TestCase):
+    def test_table_published_and_complete(self):
+        table = verb_table()
+        self.assertEqual(set(table),
+                         {"read", "write", "channel", "ambiguous"})
+        self.assertIn("publish", table["write"])
+        self.assertIn("sync", table["ambiguous"])
+        self.assertIn("refresh", table["ambiguous"])
+        for verbs in table.values():
+            self.assertEqual(verbs, sorted(verbs))
+        self.assertEqual(sum(len(v) for v in table.values()),
+                         len(VERB_EFFECT))
+
+    def test_mismatch_error_quotes_table(self):
+        with self.assertRaises(CompileError) as cm:
+            compile_source(".kun publish_thing(b: string) "
+                           "{ publish it }\n")
+        msg = str(cm.exception)
+        self.assertIn("lead verb 'publish' -> write", msg)
+        self.assertIn("Verb table", msg)
+        self.assertIn("ambiguous:", msg)
+
+    def test_ambiguous_verb_must_declare_effect(self):
+        for src in (".kun sync_state() { sync state }\n",
+                    ".kun refresh_cache() { refresh cache }\n",
+                    "owner approval each-time\n"
+                    ".san sync_state() { sync state }\n"):
+            with self.assertRaises(CompileError) as cm:
+                compile_source(src)
+            self.assertIn("ambiguous lead verb", str(cm.exception))
+        doc = compile_source(
+            ".kun sync_state() { sync state } [effect read]\n")
+        self.assertEqual(doc["tools"][0]["effect"], "read")
+        doc = compile_source(
+            "owner approval each-time\n"
+            ".san refresh_cache() { refresh cache } [effect write]\n")
+        self.assertEqual(doc["tools"][0]["effect"], "write")
+
+
+class GuardRegressionTests(unittest.TestCase):
+    """Regressions: weaker-guard replacement, typed validation
+    before guards, authoritative state, canonical policy,
+    boolean literals, decimal caps, strict `in`."""
+
+    def _doc(self, clause):
+        return compile_source(
+            "owner approval each-time\n"
+            f".san write_x(amount: number, mode: string) "
+            f"{{ write }} [{clause}]\n")
+
+    def test_weaker_guard_replacement_is_escalation(self):
+        cases = [
+            ("guard amount<=100", "guard amount<=200"),   # raised bound
+            ("guard amount<=100", "guard amount<101"),    # raised bound
+            ("guard amount>0", "guard amount>=-1"),       # lowered floor
+            ("guard mode==live", "guard mode in live|draft"),
+            ("guard mode in home|away", "guard mode in home|away|far"),
+            ("guard amount<=100", "guard mode==live"),    # unprovable swap
+            ("guard amount<100", "guard amount<=100"),    # strict->loose
+        ]
+        for old, new in cases:
+            _, _, esc = diff_manifests(self._doc(old), self._doc(new))
+            self.assertTrue(esc, f"{old} -> {new} must escalate")
+
+    def test_stronger_or_equal_guard_is_not_escalation(self):
+        cases = [
+            ("guard amount<=100", "guard amount<=50"),
+            ("guard amount<=100", "guard amount<100"),
+            ("guard amount<=100", "guard amount<=100, guard amount>0"),
+            ("guard mode in live|draft", "guard mode==live"),
+            ("guard mode in live|draft", "guard mode in live"),
+            ("guard amount<=100", "guard amount<=100"),
+        ]
+        for old, new in cases:
+            _, _, esc = diff_manifests(self._doc(old), self._doc(new))
+            self.assertFalse(esc, f"{old} -> {new} must not escalate")
+
+    def test_weaker_cap_and_approval_are_escalation(self):
+        old = compile_source(
+            "owner approval exact-args single-use\n"
+            ".san write_x(body: string) { write } [cap body<=100]\n")
+        for src in (
+                "owner approval exact-args single-use\n"
+                ".san write_x(body: string) { write } [cap body<=200]\n",
+                "owner approval exact-args single-use\n"
+                ".san write_x(body: string) { write }\n",
+                "owner approval each-time\n"
+                ".san write_x(body: string) { write } [cap body<=100]\n"):
+            _, _, esc = diff_manifests(old, compile_source(src))
+            self.assertTrue(esc)
+
+    def test_typed_validation_before_guards(self):
+        doc = load("guard.hum")
+        # Wrong type + guard would fail + unapproved: bad_args wins.
+        ok, code, _ = simulate_call(
+            doc, "move_value", {"account": "a1", "amount": "40"},
+            False, AuditLog(), state={"balance": 1})
+        self.assertEqual((ok, code), (False, "bad_args"))
+        # bool is not an integer; 1 is not a boolean; NaN not a number.
+        ok, code, _ = simulate_call(
+            doc, "move_value", {"account": "a1", "amount": True},
+            True, AuditLog(), state={"balance": 100})
+        self.assertEqual((ok, code), (False, "bad_args"))
+        ok, code, _ = simulate_call(
+            doc, "get_note", {"id": "n1", "unlocked": 1},
+            False, AuditLog())
+        self.assertEqual((ok, code), (False, "bad_args"))
+        num = compile_source(".kun get_x(v: number) { get x }\n")
+        ok, code, _ = simulate_call(
+            num, "get_x", {"v": float("nan")}, False, AuditLog())
+        self.assertEqual((ok, code), (False, "bad_args"))
+
+    def test_unknown_arg_and_caller_balance_refused(self):
+        doc = load("guard.hum")
+        # Caller tries to supply the balance the guard checks.
+        ok, code, _ = simulate_call(
+            doc, "move_value",
+            {"account": "a1", "amount": 40, "balance": 10 ** 9},
+            True, AuditLog(), state={"balance": 100})
+        self.assertEqual((ok, code), (False, "bad_args"))
+        # No authoritative state: guard cannot hold, fail-closed.
+        ok, code, _ = simulate_call(
+            doc, "move_value", {"account": "a1", "amount": 40},
+            True, AuditLog())
+        self.assertEqual((ok, code), (False, "guard_failed"))
+
+    def test_canonical_projection_carries_or_refuses_policy(self):
+        doc = load("guard.hum")
+        proj = json.loads(canonical_tools_json(doc))
+        self.assertIn("guards", proj["policy"]["move_value"])
+        with self.assertRaises(ValueError):
+            canonical_tools_json({"tools": doc["tools"]})
+
+    def test_boolean_literals_parse_before_bare_strings(self):
+        doc = compile_source(
+            ".kun get_x(enabled: boolean) { get x } "
+            "[guard enabled==true]\n")
+        self.assertIs(doc["policy"]["get_x"]["guards"][0]["value"],
+                      True)
+        ok, _, _ = simulate_call(doc, "get_x", {"enabled": True},
+                                 False, AuditLog())
+        self.assertTrue(ok)
+        ok, code, _ = simulate_call(doc, "get_x", {"enabled": False},
+                                    False, AuditLog())
+        self.assertEqual((ok, code), (False, "guard_failed"))
+        # A boolean literal against a string param does not compile.
+        with self.assertRaises(CompileError):
+            compile_source(
+                ".kun get_x(mode: string) { get x } "
+                "[guard mode==true]\n")
+
+    def test_decimal_caps_and_comparisons(self):
+        doc = compile_source(
+            "owner approval each-time\n"
+            ".san move_value(amount: number) { move } "
+            "[cap amount<=1.5, guard amount>0.25]\n")
+        self.assertEqual(
+            doc["policy"]["move_value"]["caps"][0]["max"], 1.5)
+        ok, _, _ = simulate_call(doc, "move_value", {"amount": 1.5},
+                                 True, AuditLog())
+        self.assertTrue(ok)
+        ok, code, _ = simulate_call(doc, "move_value",
+                                    {"amount": 1.51}, True, AuditLog())
+        self.assertEqual((ok, code), (False, "cap_exceeded"))
+        ok, code, _ = simulate_call(doc, "move_value",
+                                    {"amount": 0.25}, True, AuditLog())
+        self.assertEqual((ok, code), (False, "guard_failed"))
+        # Decimal shadow cap: 1.1@2 == 1.5.
+        doc = compile_source(
+            "owner approval each-time\n"
+            ".san move_value(amount: number) { move } "
+            "[cap amount<=1.1@2]\n")
+        self.assertEqual(
+            doc["policy"]["move_value"]["caps"][0]["max"], 1.5)
+
+    def test_in_operator_no_string_coercion(self):
+        doc = compile_source(
+            ".kun get_x(code: any) { get x } [guard code in 1|2]\n")
+        ok, _, _ = simulate_call(doc, "get_x", {"code": 1},
+                                 False, AuditLog())
+        self.assertTrue(ok)
+        for bad in ("1", True, "True"):
+            ok, code, _ = simulate_call(doc, "get_x", {"code": bad},
+                                        False, AuditLog())
+            self.assertEqual((ok, code), (False, "guard_failed"),
+                             f"{bad!r} must not coerce into allowlist")
+        # True does not match 1; "home" does not match True.
+        doc = compile_source(
+            ".kun get_x(flag: any) { get x } [guard flag in true]\n")
+        ok, code, _ = simulate_call(doc, "get_x", {"flag": 1},
+                                    False, AuditLog())
+        self.assertEqual((ok, code), (False, "guard_failed"))
+        ok, _, _ = simulate_call(doc, "get_x", {"flag": True},
+                                 False, AuditLog())
+        self.assertTrue(ok)
