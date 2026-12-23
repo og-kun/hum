@@ -44,6 +44,8 @@ import json
 import math
 import re
 import sys
+import threading
+import time
 
 REGISTERS = (".san", ".kun", ".chan", ".hum")
 REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
@@ -53,7 +55,7 @@ KNOWN_TYPES = {"string", "integer", "number", "boolean", "array",
                "object", "any"}
 
 # Verb sets mirror hum.py infer_effect (leading verb weighs most).
-# Published as one table (pinch #4): authors must be able to
+# Published as one table (review pinch #4): authors must be able to
 # see exactly which verb implies which effect, in docs, in the
 # `verbs` CLI, and inside every mismatch error — never guess.
 WRITE_VERBS = {"write", "save", "create", "delete", "send", "publish",
@@ -915,6 +917,15 @@ def _guard_holds(guard, args, state=None):
     # bool is an int subclass; keep the types honest.
     if isinstance(left, bool) != isinstance(right, bool):
         return False
+    # Incompatible types satisfy NEITHER == nor != : "x" != 1 must
+    # not pass a guard. Compatibility: both numbers, both strings,
+    # both bools, both lists, both dicts, or both None.
+    def _compat(a, b):
+        if _is_number(a) and _is_number(b): return True
+        if type(a) is not type(b): return False
+        return isinstance(a, (str, bool, list, dict)) or a is None
+    if not _compat(left, right):
+        return False
     if op in ("==", "!="):
         equal = _strict_in(left, [right])
         return equal if op == "==" else not equal
@@ -994,8 +1005,69 @@ def _validate_args(tool, args, pol):
         normalized[name] = value
     return normalized, None
 
+
+_RATE_WINDOWS = {"hour": 3600.0, "day": 86400.0}
+
+
+class RateCounter:
+    """Sliding-window call counter for `cap calls<=N/hour|day`.
+
+    Monotonic seconds only (wall-clock jumps neither expire nor
+    extend a window). Reservation is atomic under a lock: a call
+    reserves its slot at the cap stage, so concurrent calls cannot
+    both pass the last slot; the slot is refunded if owner approval
+    is then refused (the tool never ran). Structured-error outcomes
+    keep the slot — the tool ran. In-memory only: a harness that
+    needs restart-surviving limits must persist timestamps itself.
+    """
+
+    def __init__(self):
+        self._hits = {}  # tool -> [monotonic timestamps]
+        self._lock = threading.Lock()
+
+    def reserve(self, tool, caps, now):
+        """Reserve one slot against every calls cap. Returns the
+        violated cap dict, or None if reserved. All-or-nothing."""
+        calls = [c for c in caps if c.get("kind") == "calls"]
+        if not calls:
+            return None
+        with self._lock:
+            # Independent counter per (tool, window): an hour cap and
+            # a day cap never share/prune each other's history.
+            for cap in calls:
+                window = _RATE_WINDOWS.get(cap.get("per"))
+                if window is None or not isinstance(cap.get("max"), int) \
+                        or isinstance(cap.get("max"), bool) \
+                        or cap["max"] < 0:
+                    return cap  # malformed cap: fail closed
+                hits = self._hits.setdefault((tool, cap["per"]), [])
+                hits[:] = [t for t in hits if t > now - window]
+                if len(hits) >= cap["max"]:
+                    return cap
+            for cap in calls:
+                self._hits[(tool, cap["per"])].append(now)
+            return None
+
+    def refund(self, tool, now, caps=None):
+        with self._lock:
+            keys = [(tool, c["per"]) for c in caps
+                    if c.get("kind") == "calls"] if caps else \
+                   [k for k in self._hits if k[0] == tool]
+            for k in keys:
+                hits = self._hits.get(k, [])
+                if now in hits:
+                    hits.remove(now)
+
+    def count(self, tool, per, now):
+        window = _RATE_WINDOWS[per]
+        with self._lock:
+            return sum(1 for t in self._hits.get((tool, per), [])
+                       if t > now - window)
+
+
 def simulate_call(doc, tool_name, args, approved, audit,
-                  outcome=None, state=None):
+                  outcome=None, state=None, rate_state=None,
+                  now=None):
     """Simulate one envelope against a compiled manifest.
 
     Returns (ok, code, message). Registered tools only; argument
@@ -1056,7 +1128,35 @@ def simulate_call(doc, tool_name, args, approved, audit,
                              {"code": "cap_exceeded", "param": cap["param"]})
                 return False, "cap_exceeded", (
                     f"{cap['param']} not in allowlist {cap['values']}")
+    # Rate caps: counted, not just declared. A calls cap with no
+    # counter supplied is refused fail-closed — never silently
+    # unenforced. Reservation is atomic; refunded on approval refusal.
+    calls_caps = [c for c in pol.get("caps", [])
+                  if c.get("kind") == "calls"]
+    rate_now = None
+    if calls_caps:
+        rate_now = time.monotonic() if now is None else now
+        if rate_state is None:
+            audit.record("refused", tool_name,
+                         {"code": "cap_exceeded", "kind": "calls",
+                          "reason": "rate_state_required",
+                          "args_sha256": args_hash, "ran": False})
+            return False, "cap_exceeded", (
+                f"{tool_name} declares a calls cap but no rate "
+                "counter was supplied — refused fail-closed")
+        violated = rate_state.reserve(tool_name, calls_caps, rate_now)
+        if violated is not None:
+            audit.record("refused", tool_name,
+                         {"code": "cap_exceeded", "kind": "calls",
+                          "max": violated.get("max"),
+                          "per": violated.get("per"),
+                          "args_sha256": args_hash, "ran": False})
+            return False, "cap_exceeded", (
+                f"{tool_name} exceeds cap calls<={violated.get('max')}"
+                f"/{violated.get('per')}")
     if tool["effect"] == "write" and not approved:
+        if calls_caps:
+            rate_state.refund(tool_name, rate_now, calls_caps)
         audit.record("refused", tool_name,
                      {"code": "approval_required",
                       "approval": pol.get("approval"),

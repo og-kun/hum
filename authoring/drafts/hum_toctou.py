@@ -37,13 +37,32 @@ class Audit:
 class TwoPhaseGate:
     """check(tool,args,state)->code|None supplied by harness (guards/caps/
     bad_args/unknown ordering lives there, e.g. humc.simulate_call)."""
-    def __init__(self, check, clock=None, audit=None, ttl_ns=300_000_000_000):
+    def __init__(self, check, clock=None, audit=None, ttl_ns=300_000_000_000,
+                 owner=None, approve=None):
+        """owner: identity that must approve prepare (exact match).
+        approve: callable(tool, args, approver)->bool, harness-verified
+        owner approval (e.g. signature check). One of the two is
+        required for write tools; prepare without owner approval
+        refuses approval_required — a token is never minted for an
+        unapproved write. Read tools need no approval."""
         self.check, self.clock = check, clock or MonotonicClock.real()
         self.audit, self.ttl_ns = audit or Audit(), ttl_ns
+        self.owner, self.approve = owner, approve
         self._tokens, self._lock = {}, threading.Lock()
+        self._commit_lock = threading.RLock()
 
-    def prepare(self, tool, args, state, manifest_hash=""):
+    def prepare(self, tool, args, state, manifest_hash="",
+                effect="write", approver=None):
         ah = _hash(args)
+        if effect == "write":
+            ok = False
+            if self.approve is not None:
+                ok = bool(self.approve(tool, args, approver))
+            elif self.owner is not None:
+                ok = approver is not None and approver == self.owner
+            if not ok:
+                self.audit.record("prepare", tool, "approval_required", ah)
+                return None, "approval_required"
         code = self.check(tool, args, state)
         if code:
             self.audit.record("prepare", tool, code, ah); return None, code
@@ -69,11 +88,13 @@ class TwoPhaseGate:
         if rec["tool"] != tool or rec["args_hash"] != ah or rec["manifest_hash"] != manifest_hash:
             self.audit.record("commit", tool, "approval_args_mismatch", ah)
             return False, "approval_args_mismatch"
-        code = self.check(tool, args, fresh_state)  # TOCTOU re-evaluation
-        if code:
-            out = "guard_failed_commit" if code == "guard_failed" else code
-            self.audit.record("commit", tool, out, ah); return False, out
-        result = execute()
+        with self._commit_lock:
+            state = fresh_state() if callable(fresh_state) else fresh_state
+            code = self.check(tool, args, state)  # TOCTOU re-evaluation
+            if code:
+                out = "guard_failed_commit" if code == "guard_failed" else code
+                self.audit.record("commit", tool, out, ah); return False, out
+            result = execute()
         self.audit.record("commit", tool, "ok", ah)
         return True, result
 

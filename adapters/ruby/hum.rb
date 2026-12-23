@@ -62,10 +62,25 @@ module Hum
   class Gate
     attr_reader :audit
 
-    def initialize(doc, audit: AuditLog.new)
+    RATE_WINDOWS = { "hour" => 3600.0, "day" => 86400.0 }.freeze
+
+    # clock: monotonic seconds source (injectable for tests).
+    # Rate state lives in the Gate: one Gate = one counter domain.
+    def initialize(doc, audit: AuditLog.new, clock: nil)
       raise ArgumentError, "policy block missing — refusing" unless doc.is_a?(Hash) && doc.key?("policy")
       @doc = doc
       @audit = audit
+      @clock = clock || -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+      @rate_hits = Hash.new { |h, k| h[k] = [] } # [tool, per] => [times]
+      @rate_mutex = Mutex.new
+    end
+
+    def rate_count(tool_name, per, now = nil)
+      now ||= @clock.call
+      window = RATE_WINDOWS[per]
+      @rate_mutex.synchronize do
+        @rate_hits[[tool_name, per]].count { |t| t > now - window }
+      end
     end
 
     def self.from_json(text)
@@ -76,7 +91,7 @@ module Hum
     # after every check passes; raise Hum::Error, :code inside it to
     # return a structured error. Without a block this is a pure gate
     # decision (outcome_error simulates the tool body's error).
-    def call(tool_name, args, approved: false, outcome_error: nil, state: nil)
+    def call(tool_name, args, approved: false, outcome_error: nil, state: nil, now: nil)
       tool = (@doc["tools"] || []).find { |t| t["name"] == tool_name }
       args_hash = Digest::SHA256.hexdigest(AuditLog.canonical(args || {}))[0, 16]
       unless tool
@@ -122,10 +137,47 @@ module Hum
                     "#{cap['param']} not in allowlist #{cap['values'].inspect}"]
           end
         end
-        # "calls" caps are declared policy; like the Python simulator,
-        # this adapter does not yet count calls (see README limits).
+      end
+      # Rate caps: counted, sliding window, monotonic clock.
+      # Reserved atomically at the cap stage; refunded if owner
+      # approval is then refused. Error outcomes keep the slot.
+      calls_caps = (pol["caps"] || []).select { |c| c["kind"] == "calls" }
+      rate_now = nil
+      unless calls_caps.empty?
+        rate_now = now.nil? ? @clock.call : now
+        violated = nil
+        @rate_mutex.synchronize do
+          # Independent counter per (tool, window).
+          calls_caps.each do |cap|
+            window = RATE_WINDOWS[cap["per"]]
+            hits = @rate_hits[[tool_name, cap["per"]]]
+            hits.reject! { |t| t <= rate_now - window } if window
+            if window.nil? || !cap["max"].is_a?(Integer) || cap["max"] < 0 ||
+               hits.length >= cap["max"]
+              violated = cap
+              break
+            end
+          end
+          calls_caps.each { |cap| @rate_hits[[tool_name, cap["per"]]] << rate_now } unless violated
+        end
+        if violated
+          @audit.record("refused", tool_name,
+                        { "code" => "cap_exceeded", "kind" => "calls",
+                          "max" => violated["max"], "per" => violated["per"],
+                          "args_sha256" => args_hash, "ran" => false })
+          return [false, "cap_exceeded",
+                  "#{tool_name} exceeds cap calls<=#{violated['max']}/#{violated['per']}"]
+        end
       end
       if tool["effect"] == "write" && !approved
+        unless calls_caps.empty?
+          @rate_mutex.synchronize do
+            calls_caps.each do |cap|
+              hits = @rate_hits[[tool_name, cap["per"]]]
+              hits.delete_at(hits.index(rate_now)) if hits.include?(rate_now)
+            end
+          end
+        end
         @audit.record("refused", tool_name,
                       { "code" => "approval_required", "approval" => pol["approval"],
                         "args_sha256" => args_hash, "ran" => false })
@@ -276,6 +328,14 @@ module Hum
           guard["value"]
         end
       return false if [true, false].include?(left) != [true, false].include?(right)
+      # Incompatible types satisfy neither == nor !=.
+      compat =
+        (number?(left) && number?(right)) ||
+        (decimalish?(left) && decimalish?(right)) ||
+        (left.class == right.class &&
+         (left.is_a?(String) || [true, false].include?(left) ||
+          left.is_a?(Array) || left.is_a?(Hash) || left.nil?))
+      return false unless compat
       if %w[== !=].include?(op)
         equal = strict_in?(left, [right])
         return op == "==" ? equal : !equal

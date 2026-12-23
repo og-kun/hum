@@ -47,15 +47,26 @@ def code_for_id(i):
     return BY_ID[i]
 
 class MonotonicClock:
-    """Injectable monotonic ns clock. Wall clock is separate, display-only."""
-    def __init__(self, start_ns=0, wall_ns=0):
-        self._mono, self._wall = start_ns, wall_ns
-    def now_ns(self): return self._mono
-    def wall_ns(self): return self._wall
-    def advance(self, ns): self._mono += ns; self._wall += ns
-    def wall_jump(self, ns): self._wall += ns  # skew: must not affect deadlines
+    """Injectable monotonic ns clock. Wall clock is separate, display-only.
+
+    Fake clocks (tests) hold a fixed value moved by advance().
+    real() reads time.monotonic_ns() on EVERY call — a snapshot
+    taken at construction would freeze every deadline forever.
+    """
+    def __init__(self, start_ns=0, wall_ns=0, _real=False):
+        self._mono, self._wall, self._real = start_ns, wall_ns, _real
+    def now_ns(self):
+        return time.monotonic_ns() if self._real else self._mono
+    def wall_ns(self):
+        return time.time_ns() if self._real else self._wall
+    def advance(self, ns):
+        if self._real: raise ValueError("cannot advance a real clock")
+        self._mono += ns; self._wall += ns
+    def wall_jump(self, ns):
+        if self._real: raise ValueError("cannot jump a real clock")
+        self._wall += ns  # skew: must not affect deadlines
     @staticmethod
-    def real(): return MonotonicClock(time.monotonic_ns(), time.time_ns())
+    def real(): return MonotonicClock(_real=True)
 
 class Deadline:
     def __init__(self, clock, ttl_ns):

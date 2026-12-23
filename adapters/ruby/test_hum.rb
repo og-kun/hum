@@ -4,7 +4,7 @@ require "json"
 require_relative "hum"
 
 root = File.expand_path("..", __dir__)
-data = JSON.parse(File.read(File.join(root, "conformance/vectors.json")))
+data = JSON.parse(File.read(File.join(__dir__, "vectors.json")))
 failures = []
 data["cases"].each do |c|
   gate = Hum::Gate.new(data["docs"][c["doc"]])
@@ -45,3 +45,28 @@ ok, code, = g.call("price", {"amount"=>"1.5"}); failures << "decimal 1.5<=1.50 #
 ok, code, = g.call("price", {"amount"=>1.5}); failures << "decimal float accepted" if ok || code != "bad_args"
 ok, code, = g.call("price", {"amount"=>"1.51"}); failures << "decimal over #{code}" if ok || code != "guard_failed"
 if failures.empty? then puts "ruby false/nil + decimal ok" else warn failures.join("\n"); exit 1 end
+
+# Rate caps + != compatibility (appended closures)
+doc = {"tools" => [{"name" => "write_note", "register" => ".san", "effect" => "write",
+  "params" => [{"name" => "body", "type" => "string", "required" => true, "default" => nil}],
+  "returns" => "boolean", "doc" => "write", "rhythm" => {}, "layers" => []},
+ {"name" => "pick", "register" => ".kun", "effect" => "read",
+  "params" => [{"name" => "mode", "type" => "string", "required" => true, "default" => nil}],
+  "returns" => "object", "doc" => "pick", "rhythm" => {}, "layers" => []}],
+ "policy" => {"write_note" => {"approval" => "exact-args single-use",
+   "caps" => [{"kind" => "calls", "max" => 2, "per" => "hour"},
+              {"kind" => "calls", "max" => 3, "per" => "day"}]},
+  "pick" => {"guards" => [{"param" => "mode", "op" => "!=", "value" => 1}]}}}
+g = Hum::Gate.new(doc)
+codes = [0.0, 1.0, 2.0].map { |t| g.call("write_note", {"body" => "b"}, approved: true, now: t)[1] }
+failures << "ruby rate boundary #{codes}" unless codes == %w[ok ok cap_exceeded]
+failures << "ruby rate expiry" unless g.call("write_note", {"body" => "b"}, approved: true, now: 3600.0)[1] == "ok"
+failures << "ruby independent windows" unless g.rate_count("write_note", "day", 3600.0) == 3
+g2 = Hum::Gate.new(doc)
+failures << "ruby approval refund" unless g2.call("write_note", {"body" => "b"}, now: 0.0)[1] == "approval_required" && g2.rate_count("write_note", "hour", 0.0) == 0
+failures << "ruby != incompatible passed" unless g.call("pick", {"mode" => "live"})[1] == "guard_failed"
+if failures.empty?
+  puts "ruby closures: rate caps + != compat ok"
+else
+  failures.each { |f| puts "FAIL #{f}" }; exit 1
+end

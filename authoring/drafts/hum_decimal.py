@@ -14,16 +14,20 @@ exact; mul exact if result scale <= 30 else inexact-refuse; div always
 requires explicit target scale + mode.
 """
 import re
-from hum_binary_v2 import Decimal, Refuse
+from hum_binary_reconciled import Decimal, Refuse
 
 MODES = ("half_even", "half_up", "down", "floor", "ceil")
 _LIT = re.compile(r"^(-?)(\d+)(?:\.(\d+))?(?:d(\d+)(?::([a-z_]+))?)?$")
 
 def _canon(coeff, scale):
+    """Canonical: coeff not divisible by 10 (any scale sign), zero is
+    (0,0). Decimal(100,-1)==1000 normalizes to Decimal(1,-3)."""
     if coeff == 0: return Decimal(0, 0)
-    while scale > 0 and coeff % 10 == 0: coeff //= 10; scale -= 1
+    while coeff % 10 == 0: coeff //= 10; scale -= 1
     if not -30 <= scale <= 30: raise Refuse("decimal_inexact: scale out of range")
     return Decimal(coeff, scale)
+
+def normalize(v): return _canon(v.coeff, v.scale)
 
 def _round_to(coeff, scale, target, mode):
     if scale <= target: return coeff * 10 ** (target - scale), target
@@ -68,12 +72,26 @@ def mul(a, b):
     if a.scale + b.scale > 30: raise Refuse("decimal_inexact: mul scale > 30, round explicitly")
     return _canon(a.coeff * b.coeff, a.scale + b.scale)
 def div(a, b, target_scale, mode):
+    """Exact rational rounding: compare 2*remainder to the divisor.
+    (A guard-digit shortcut misjudges half_even ties when digits
+    beyond the guard are nonzero.)"""
+    if mode not in MODES: raise Refuse(f"unknown rounding mode {mode}")
     if b.coeff == 0: raise Refuse("decimal_inexact: divide by zero")
-    # value = a.coeff*10^-a.scale / (b.coeff*10^-b.scale); want coeff at target
-    num = a.coeff * 10 ** (b.scale + target_scale); den = b.coeff * 10 ** a.scale
-    q, r = divmod(abs(num), abs(den)); sign = -1 if (num < 0) != (den < 0) else 1
-    # reuse rounding on remainder by scaling trick: treat q with one guard digit
-    guard_q, guard_r = divmod(abs(num) * 10, abs(den))
-    c, s = _round_to(sign * guard_q, target_scale + 1, target_scale, mode) \
-        if guard_r or True else (sign * q, target_scale)
-    return _canon(c, s)
+    if not -30 <= target_scale <= 30:
+        raise Refuse("decimal_inexact: scale out of range")
+    # scaled value = num/den exactly, want integer coeff at target
+    shift = b.scale + target_scale - a.scale
+    num, den = a.coeff, b.coeff
+    if shift >= 0: num *= 10 ** shift
+    else: den *= 10 ** (-shift)
+    sign = -1 if (num < 0) != (den < 0) else 1
+    q, r = divmod(abs(num), abs(den))
+    if r:
+        if mode == "down": inc = 0
+        elif mode == "floor": inc = 1 if sign < 0 else 0
+        elif mode == "ceil": inc = 1 if sign > 0 else 0
+        elif mode == "half_up": inc = 1 if 2 * r >= abs(den) else 0
+        else: inc = 1 if (2 * r > abs(den)
+                          or (2 * r == abs(den) and q % 2)) else 0
+        q += inc
+    return _canon(sign * q, target_scale)
