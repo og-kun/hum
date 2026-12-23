@@ -19,7 +19,7 @@ A guard only narrows. It never replaces owner approval.
 
 ## Ruby
 
-`ruby/hum.rb` — stdlib only (`json`, `digest`). Loads the compiled
+`ruby/hum.rb` — stdlib only (`json`, `digest`, `bigdecimal`). Canonical audit hashing distinguishes `false`, `nil`, and missing (key-presence, never truthiness). `decimal` params accept exact string/integer/BigDecimal and refuse Float; decimal guards compare exactly (1.5 == 1.50). Loads the compiled
 document (`humc.py compile tool.hum`), refuses a document whose
 policy block is missing, validates argument types before guards,
 resolves `state.*` guards from authoritative harness state (never
@@ -45,9 +45,19 @@ policy (params, guards, caps, error codes, `on_err`, policy hash);
 and consumes exact-args single-use approval for writes. Structured
 errors return `("err", ...)` with an `ErrorRouted` event;
 undeclared errors fail closed. Values are typed structs: numbers
-are `int256` (scale decimals off-chain, e.g. milli-units), strings
-are `keccak256` hash + length. `stateValues` must come from the
-calling contract's authoritative state, never the requesting agent.
+are `int256`, decimals are exact coeff+scale (`K_DECIMAL`, cross-scale
+comparison, no float), strings are `keccak256` hash + length.
+`argsHash` is derived on-chain from `(toolId, caller, values)` —
+never caller-supplied — and approval binds that caller. Authoritative
+state is trusted-only: the owner-designated `stateProvider` writes it
+to storage (`updateState`); `gate()` takes no state from the caller.
+Rate (`calls`) caps are enforced on-chain (window + count, counted
+when admitted past caps, pre-approval); unknown cap kinds revert at
+registration instead of being ignored. `policyHash` is computed
+on-chain from the registered structs (`computePolicyHash`) and
+registration reverts unless the supplied hash matches, so the hash
+cannot describe different policy than what is stored. `!=` across
+value kinds fails closed (type-incompatible is not "not equal").
 
 This contract decides and audits; it does not execute the tool,
 move value, or deploy anything. No mainnet anything here.
@@ -62,23 +72,29 @@ simulator, so the vectors cannot drift from Python silently.
 - Ruby: `ruby ruby/test_hum.rb` → 28/28 + block/audit checks.
   (Verified under Ruby 3.4 WASM; native CI still to be wired.)
 - Solidity: `npm i` (in `adapters/`) then `node contracts/test_humgate.mjs` →
-  compiles with solc 0.8.26 (viaIR) and runs 16 gate decisions on a
+  compiles with solc 0.8.26 (viaIR) and runs 29 checks on a
   local EVM covering the same decision classes, incl. approval
   single-use and audit sequence. Local only; nothing deployed.
 
 ## Honest limits
 
-- `cap calls<=N/day` is declared policy in all three runtimes and
-  enforced in none of them yet (parity kept deliberately).
+- `cap calls<=N/day`: enforced on-chain in Solidity (rate cap);
+  Python simulator and Ruby still declare-but-do-not-count — parity
+  gap now in Solidity's favor, to close in the other runtimes.
 - Solidity: string ordering guards (`a < b` on strings) fail
   closed instead of comparing; numbers are scaled integers, no
   floats; policy registration is owner-translated structs, not
-  on-chain JSON parsing — the `policyHash` binds registration to
-  the compiled document, but a dishonest owner could register
-  weaker structs under a matching-looking hash. Verify before
-  trusting a deployment (there is no deployment).
-- Ruby audit hashes use canonical JSON; they chain-verify within
-  Ruby but are not byte-identical to Python's audit hashes.
+  on-chain JSON parsing — `computePolicyHash` proves the hash
+  commits to the stored structs, but cannot prove the owner
+  translated the compiled document honestly. Compare the structs
+  (or hash of the canonical document) before trusting a deployment
+  (there is no deployment).
+- Audit equivalence is semantic, not byte-identical: all runtimes
+  record (seq, event, tool, code, args_sha256, prev) hash-chained,
+  args hashed never stored. Python/Ruby hash canonical JSON with
+  SHA-256; Solidity hashes the canonical packed encoding with the
+  SHA-256 precompile and emits every field. Chains verify within
+  each runtime; cross-runtime byte equality is not claimed.
 - Approval in Ruby is a boolean from the harness (the owner prompt
   lives outside); on-chain it is exact-args and single-use.
 - Neither adapter proves the tool body itself is safe — only that

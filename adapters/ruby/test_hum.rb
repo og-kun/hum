@@ -31,3 +31,17 @@ else
   warn failures.join("\n")
   exit 1
 end
+
+# false/nil: canonical hashing must distinguish false, nil, missing, symbol keys
+failures << "canonical false==nil" if Hum::AuditLog.canonical({"a"=>false}) == Hum::AuditLog.canonical({"a"=>nil})
+failures << "canonical false dropped" unless Hum::AuditLog.canonical({"a"=>false}).include?("false")
+failures << "canonical symbol false" unless Hum::AuditLog.canonical({a: false}).include?("false")
+failures << "canonical nil" unless Hum::AuditLog.canonical({"a"=>nil}).include?("null")
+# exact decimal: Float refused for decimal type, string decimal exact in guard
+doc = {"tools"=>[{"name"=>"price","effect"=>"read","params"=>[{"name"=>"amount","type"=>"decimal","required"=>true,"default"=>nil}]}],
+       "policy"=>{"price"=>{"guards"=>[{"param"=>"amount","op"=>"<=","value"=>"1.50"}],"caps"=>[]}}}
+g = Hum::Gate.new(doc)
+ok, code, = g.call("price", {"amount"=>"1.5"}); failures << "decimal 1.5<=1.50 #{code}" unless ok
+ok, code, = g.call("price", {"amount"=>1.5}); failures << "decimal float accepted" if ok || code != "bad_args"
+ok, code, = g.call("price", {"amount"=>"1.51"}); failures << "decimal over #{code}" if ok || code != "guard_failed"
+if failures.empty? then puts "ruby false/nil + decimal ok" else warn failures.join("\n"); exit 1 end

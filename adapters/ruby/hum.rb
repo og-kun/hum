@@ -8,6 +8,7 @@
 # © 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 require "json"
 require "digest"
+require "bigdecimal"
 
 module Hum
   class Error < StandardError
@@ -30,7 +31,7 @@ module Hum
       case obj
       when Hash
         "{" + obj.keys.map(&:to_s).sort.map { |k|
-          "#{JSON.generate(k)}: #{canonical(obj[k] || obj[k.to_sym])}"
+          "#{JSON.generate(k)}: #{canonical(obj.key?(k) ? obj[k] : obj[k.to_sym])}"
         }.join(", ") + "}"
       when Array then "[" + obj.map { |v| canonical(v) }.join(", ") + "]"
       else JSON.generate(obj)
@@ -167,6 +168,10 @@ module Hum
       [false, "err:#{code}", "#{tool_name} returned structured error #{code}#{routed}"]
     end
 
+    def decimalish?(v)
+      v.is_a?(BigDecimal) || (v.is_a?(String) && v.match?(/\A-?\d+\.\d+\z/))
+    end
+
     def number?(v)
       (v.is_a?(Integer) || v.is_a?(Float)) && !(v.is_a?(Float) && !v.finite?)
     end
@@ -178,6 +183,8 @@ module Hum
       when "boolean" then value == true || value == false
       when "integer" then value.is_a?(Integer)
       when "number", "logos" then number?(value)
+      when "decimal" then value.is_a?(Integer) || value.is_a?(BigDecimal) ||
+        (value.is_a?(String) && value.match?(/\A-?\d+(\.\d+)?\z/))
       when "array" then value.is_a?(Array)
       when "object" then value.is_a?(Hash)
       else false
@@ -240,6 +247,9 @@ module Hum
       values.any? do |v|
         if [true, false].include?(value) || [true, false].include?(v)
           value.class == v.class && value == v
+        elsif decimalish?(value) || decimalish?(v)
+          decimalish?(value) && decimalish?(v) &&
+            BigDecimal(value.to_s) == BigDecimal(v.to_s)
         elsif number?(value) && number?(v)
           value == v
         else
@@ -270,8 +280,10 @@ module Hum
         equal = strict_in?(left, [right])
         return op == "==" ? equal : !equal
       end
-      unless (number?(left) && number?(right)) ||
-             (left.is_a?(String) && right.is_a?(String))
+      if decimalish?(left) && decimalish?(right)
+        left = BigDecimal(left.to_s); right = BigDecimal(right.to_s)
+      elsif !((number?(left) && number?(right)) ||
+             (left.is_a?(String) && right.is_a?(String)))
         return false
       end
       case op
