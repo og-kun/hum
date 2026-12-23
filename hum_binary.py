@@ -168,6 +168,8 @@ def _check_caps(max_bytes, max_depth, max_nodes):
 # ---------------------------------------------------------------------------
 
 def _encode_uvarint(value: int) -> bytes:
+    if value < 0x80:
+        return bytes((value,))
     out = bytearray()
     while True:
         byte = value & 0x7F
@@ -177,6 +179,16 @@ def _encode_uvarint(value: int) -> bytes:
         else:
             out.append(byte)
             return bytes(out)
+
+
+def _append_uvarint(out: bytearray, value: int) -> None:
+    """Append minimal LEB128 in place (v2.9 hot path: avoids a
+    temporary bytes object per varint; bytes emitted are
+    identical to _encode_uvarint)."""
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
 
 
 def _uvarint_len(value: int) -> int:
@@ -205,33 +217,40 @@ class _Encoder:
             _fail("encoded form exceeds size cap", "binary_too_large")
 
     def encode(self, value, depth):
+        # v2.9: appends directly to self.out (no per-chunk emit()
+        # call or bytes([tag]) allocation) and checks the size
+        # cap after each value, exactly where emit() checked it
+        # after each chunk -- same bytes, same refusals, same cap
+        # enforcement point per value.
         self.nodes += 1
         if self.nodes > self.max_nodes:
             _fail("value exceeds node cap", "binary_too_large")
+        out = self.out
+        kind = type(value)
         if value is None:
-            self.emit(bytes([TAG_NULL]))
+            out.append(TAG_NULL)
         elif value is True:
-            self.emit(bytes([TAG_TRUE]))
+            out.append(TAG_TRUE)
         elif value is False:
-            self.emit(bytes([TAG_FALSE]))
-        elif isinstance(value, bool):  # pragma: no cover - unreachable
-            _fail("boolean outside data model", "binary_type")
-        elif isinstance(value, int):
+            out.append(TAG_FALSE)
+        elif kind is int or isinstance(value, int):
+            if isinstance(value, bool):  # pragma: no cover
+                _fail("boolean outside data model", "binary_type")
             if not INT_MIN <= value <= INT_MAX:
                 _fail("integer outside signed 128-bit range",
                       "binary_int_range")
             zigzag = (value << 1) if value >= 0 else ((-value << 1) - 1)
-            self.emit(bytes([TAG_INT]) + _encode_uvarint(zigzag))
-        elif isinstance(value, float):
+            out.append(TAG_INT)
+            _append_uvarint(out, zigzag)
+        elif kind is float or isinstance(value, float):
             if math.isnan(value) or math.isinf(value):
                 _fail("NaN and infinities have no canonical binary "
                       "form", "binary_float")
             if value == 0.0:
                 value = 0.0  # normalise -0.0 to +0.0
-            self.emit(bytes([TAG_FLOAT]) + struct.pack(">d", value))
-        elif isinstance(value, str):
-            # UTF-8 bytes >= code points, so this rejects oversize
-            # strings before allocating their encoding.
+            out.append(TAG_FLOAT)
+            out += struct.pack(">d", value)
+        elif kind is str or isinstance(value, str):
             if len(value) > self.max_bytes:
                 _fail("string exceeds size cap", "binary_too_large")
             try:
@@ -239,23 +258,29 @@ class _Encoder:
             except UnicodeEncodeError:
                 _fail("string contains a lone surrogate",
                       "binary_bad_utf8")
-            self.emit(bytes([TAG_STRING])
-                      + _encode_uvarint(len(raw)) + raw)
-        elif isinstance(value, bytes):
+            out.append(TAG_STRING)
+            _append_uvarint(out, len(raw))
+            out += raw
+        elif kind is bytes or isinstance(value, bytes):
             if len(value) > self.max_bytes:
                 _fail("bytes exceed size cap", "binary_too_large")
-            self.emit(bytes([TAG_BYTES])
-                      + _encode_uvarint(len(value)) + value)
-        elif isinstance(value, list):
+            out.append(TAG_BYTES)
+            _append_uvarint(out, len(value))
+            out += value
+        elif kind is list or isinstance(value, list):
             if depth >= self.max_depth:
                 _fail("nesting exceeds depth cap", "binary_too_deep")
             if len(value) > MAX_ITEMS:
                 _fail("list exceeds item cap", "binary_too_large")
-            self.emit(bytes([TAG_LIST])
-                      + _encode_uvarint(len(value)))
+            out.append(TAG_LIST)
+            _append_uvarint(out, len(value))
+            if len(out) > self.max_bytes:
+                _fail("encoded form exceeds size cap",
+                      "binary_too_large")
             for item in value:
                 self.encode(item, depth + 1)
-        elif isinstance(value, dict):
+            return
+        elif kind is dict or isinstance(value, dict):
             if depth >= self.max_depth:
                 _fail("nesting exceeds depth cap", "binary_too_deep")
             if len(value) > MAX_ITEMS:
@@ -276,21 +301,27 @@ class _Encoder:
                     _fail("dict key exceeds size cap",
                           "binary_too_large")
                 entries.append((raw_key, item))
-            # Canonical order: ascending UTF-8 key bytes. Python
-            # dicts cannot hold duplicate keys, so sorting is the
-            # only canonicalisation needed here.
             entries.sort(key=lambda entry: entry[0])
-            self.emit(bytes([TAG_DICT])
-                      + _encode_uvarint(len(entries)))
+            out.append(TAG_DICT)
+            _append_uvarint(out, len(entries))
+            if len(out) > self.max_bytes:
+                _fail("encoded form exceeds size cap",
+                      "binary_too_large")
             for raw_key, item in entries:
-                self.emit(_encode_uvarint(len(raw_key)) + raw_key)
+                _append_uvarint(out, len(raw_key))
+                out += raw_key
+                if len(out) > self.max_bytes:
+                    _fail("encoded form exceeds size cap",
+                          "binary_too_large")
                 self.encode(item, depth + 1)
+            return
         else:
             _fail(f"value outside the .hum binary data model: "
                   f"{type(value).__name__} (tuples, bytearray, sets "
                   f"and objects are refused; use list/bytes/dict)",
                   "binary_type")
-
+        if len(out) > self.max_bytes:
+            _fail("encoded form exceeds size cap", "binary_too_large")
 
 def encode(value, *, max_bytes=MAX_ENCODED_BYTES,
            max_depth=MAX_DEPTH, max_nodes=MAX_NODES) -> bytes:
@@ -330,6 +361,17 @@ class _Decoder:
         against ``limit``); a 20th byte, a non-minimal spelling, or
         an over-limit value is refused before any allocation."""
         start = self.pos
+        # Fast path (v2.9): one-byte varint, the common case for
+        # lengths/counts/small ints. Minimal by construction;
+        # limit check identical to the general path.
+        if start < len(self.data):
+            first = self.data[start]
+            if first < 0x80:
+                if first > limit:
+                    _fail(f"{what} exceeds its cap",
+                          "binary_too_large")
+                self.pos = start + 1
+                return first
         value = 0
         shift = 0
         for _ in range(19):
@@ -461,7 +503,8 @@ def decode(data, *, max_bytes=MAX_ENCODED_BYTES,
         _fail("encoded form exceeds size cap", "binary_too_large")
     if not data:
         _fail("empty input is not a value", "binary_truncated")
-    decoder = _Decoder(bytes(data), max_depth, max_nodes)
+    decoder = _Decoder(data if type(data) is bytes else bytes(data),
+                       max_depth, max_nodes)
     value = decoder.decode(0)
     if decoder.pos != len(decoder.data):
         _fail("trailing bytes after top-level value",

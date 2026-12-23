@@ -17,25 +17,30 @@ this module:
   from ``hashlib``/``hmac``, Ed25519 and X25519 and AES-256-CTR via
   the OpenSSL CLI (``hum_identity`` / ``hum_crypto``), HKDF-SHA256 as
   the RFC 5869 composition of stdlib HMAC already in ``hum_crypto``.
-- Post-quantum primitives, when available, come from the Go standard
-  library (``crypto/mlkem``, ``crypto/mldsa`` -- FIPS 203 / FIPS 204)
-  through a small compiled helper, invoked the same way the OpenSSL
-  CLI is invoked: a subprocess, secrets on stdin, never argv. The
-  helper source is embedded below and compiled on first use into a
-  private temp directory; nothing is downloaded and the Python core
-  stays stdlib-only with no runtime dependencies. Where no Go
-  toolchain with those packages exists, the PQ ids stay
-  reserved-only and every PQ entry point fails closed with
-  ``pq_unavailable`` instead of pretending.
+- Post-quantum primitives, when available, come from real library
+  backends, availability-detected per algorithm: ML-KEM/ML-DSA
+  (FIPS 203 / FIPS 204) from the Go standard library
+  (``crypto/mlkem``, ``crypto/mldsa``) through a small compiled
+  helper (subprocess, secrets on stdin, never argv; source embedded
+  below; discovery is an ordered, self-test-verified chain --
+  $HUM_PQ_HELPER, an adjacent/bundled prebuilt helper, then
+  build-on-demand into a private temp directory, nothing
+  downloaded, no binary vendored -- see pq_status()), and
+  SLH-DSA-SHA2-128s (FIPS 205) from the
+  OpenSSL CLI where OpenSSL >= 3.5 provides it (Go stdlib has no
+  SLH-DSA package; system OpenSSL 3.0 has no PQ at all). The Python
+  core stays stdlib-only with no runtime dependencies. Where a
+  backend is absent, that algorithm's entry points fail closed
+  with ``pq_unavailable`` and negotiation never offers/selects it
+  on this machine, instead of pretending.
 
 Honest status, per algorithm, is data in the registry
 (:data:`REGISTRY`): ``implemented`` says whether a real library
 primitive backs the id in a conforming deployment, ``status`` says
-whether policy may select it. SLH-DSA (FIPS 205) is reserved-only:
-no library in the supported toolchain set provides it (system
-OpenSSL 3.0 has no PQ at all; Go stdlib has ML-KEM/ML-DSA but not
-SLH-DSA), and this module records that dependency rather than
-faking the primitive.
+whether policy may select it. Availability is per-backend:
+:func:`pq_available` covers the Go ML-KEM/ML-DSA helper,
+:func:`slh_available` covers the OpenSSL SLH-DSA path; either may
+be present without the other.
 
 Negotiation shape (SPEC-v1.5-algorithms.md is normative):
 
@@ -81,11 +86,12 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
 
-from hum_crypto import _hkdf_sha256
+from hum_crypto import _derive, _generate_keypair, _hkdf_sha256
 from hum_identity import IdentityError, MachineIdentity, _canonical
 
 ALGORITHMS_VERSION = 1
@@ -204,7 +210,9 @@ _REGISTRY_LIST = [
          sizes={"public_key": 32, "signature": 64}),
     _alg("ml-dsa-65", "signature", "current", 200, True,
          "Go stdlib crypto/mldsa (FIPS 204) via the compiled helper "
-         "in this module; optional backend, availability-detected",
+         "in this module (Python), and in-binary in the compiled "
+         "Go client since v2.8; optional backend, "
+         "availability-detected",
          "Post-quantum signatures, NIST category 3. Implemented "
          "only where a Go toolchain with crypto/mldsa is present "
          "(Go >= 1.26-era stdlib; verified in-workspace with Go "
@@ -215,22 +223,38 @@ _REGISTRY_LIST = [
          pq=True),
     _alg("ed25519+ml-dsa-65", "signature", "current", 300, True,
          "hum_algorithms hybrid signatures (both components must "
-         "verify); components via hum_identity + Go helper",
+         "verify); components via hum_identity + Go helper "
+         "(Python) or in-binary (compiled Go client, v2.8)",
          "Hybrid signature: secure if either component holds. The "
          "recommended signature id once both peers can do PQ; "
          "downgrading from it to ed25519 alone is exactly what "
          "transcript binding detects.",
          components=("ed25519", "ml-dsa-65"), pq=True),
-    _alg("slh-dsa-sha2-128s", "signature", "reserved-future", 190,
-         False,
-         "not implemented: no library in the supported toolchain "
-         "set provides SLH-DSA (FIPS 205)",
-         "Reserved id. Hash-based, conservative PQ signature; "
-         "dependency recorded: needs OpenSSL >= 3.5, a Go stdlib "
-         "SLH-DSA package, or an audited crate -- none present "
-         "offline in-workspace. Must not be offered until a real "
-         "primitive backs it.",
-         sizes={"public_key": 32, "signature": 7856}, pq=True),
+    _alg("slh-dsa-sha2-128s", "signature", "current", 190, True,
+         "OpenSSL CLI >= 3.5 (FIPS 205) via this module; optional "
+         "backend, availability-detected (slh_available())",
+         "Hash-based, conservative PQ signature, NIST category 1: "
+         "security rests only on SHA-256 properties, independent "
+         "of the lattice assumptions behind ML-DSA -- the backup "
+         "signer. Tiny keys, large signatures, slow signing "
+         "(the 's' parameter set). Implemented only where "
+         "OpenSSL >= 3.5 lists SLH-DSA-SHA2-128s (Go stdlib has "
+         "no SLH-DSA package; OpenSSL 3.0 has no PQ); where the "
+         "backend is unavailable this id must not be offered. "
+         "Secret key is the raw 64-byte FIPS 205 key "
+         "(SK.seed||SK.prf||PK.seed||PK.root, RFC 9909).",
+         sizes={"public_key": 32, "signature": 7856,
+                "secret_key": 64}, pq=True),
+    _alg("ed25519+slh-dsa-sha2-128s", "signature", "current", 290,
+         True,
+         "hum_algorithms hybrid signatures (both components must "
+         "verify); components via hum_identity + OpenSSL SLH-DSA",
+         "Hybrid signature with the hash-based PQ component: "
+         "secure if either component holds, and the PQ half "
+         "survives even a lattice break. Ranked below "
+         "ed25519+ml-dsa-65 (category 1 vs 3, 7,856-byte "
+         "signatures); the choice between them is policy.",
+         components=("ed25519", "slh-dsa-sha2-128s"), pq=True),
     # -- kem / key agreement ---------------------------------------
     _alg("x25519", "kem", "current", 100, True,
          "OpenSSL CLI via hum_crypto/hum_session (backend "
@@ -245,7 +269,8 @@ _REGISTRY_LIST = [
          sizes={"public_key": 32, "shared_secret": 32}),
     _alg("ml-kem-768", "kem", "current", 200, True,
          "Go stdlib crypto/mlkem (FIPS 203) via the compiled "
-         "helper in this module; optional backend",
+         "helper in this module (Python), and in-binary in the "
+         "compiled Go client since v2.8; optional backend",
          "Post-quantum KEM, NIST category 3. Implemented only "
          "where the Go helper is available (verified in-workspace, "
          "Go 1.27.5). Decapsulation of a wrong/tampered ciphertext "
@@ -262,7 +287,8 @@ _REGISTRY_LIST = [
                 "shared_secret": 32, "seed": 64}, pq=True),
     _alg("x25519+ml-kem-768", "kem", "current", 300, True,
          "hum_algorithms hybrid key establishment: X25519 via "
-         "hum_crypto + ML-KEM-768 via Go helper, combined with "
+         "hum_crypto + ML-KEM-768 via Go helper (Python) or "
+         "in-binary (compiled Go client, v2.8), combined with "
          "HKDF-SHA256",
          "Hybrid KEM: session secret is secure if either component "
          "holds. Recommended kem id where both peers support it; "
@@ -371,6 +397,19 @@ def algorithms_for(purpose, *, negotiable_only=False):
     return sorted(entries, key=lambda e: (-e.strength, e.id))
 
 
+def backend_available(entry) -> bool:
+    """Can this machine actually perform ``entry`` right now?
+    Classical ids always; PQ ids per backend -- SLH-DSA ids need
+    the OpenSSL >= 3.5 path, the ML-KEM/ML-DSA ids (and their
+    hybrids) need the Go helper. The two backends are independent:
+    either may be present without the other."""
+    if not entry.pq:
+        return True
+    if "slh-dsa" in entry.id:
+        return slh_available()
+    return pq_available()
+
+
 def is_negotiable(entry) -> bool:
     """May policy select this id in negotiation? Reserved and
     deprecated ids never negotiate; legacy-verify-only ids verify
@@ -378,9 +417,7 @@ def is_negotiable(entry) -> bool:
     whose backend is unavailable here must not be offered."""
     if entry.status != "current" or not entry.implemented:
         return False
-    if entry.pq and not pq_available():
-        return False
-    return True
+    return backend_available(entry)
 
 
 def registry_as_dict() -> dict:
@@ -463,12 +500,13 @@ def local_offer(name: str, *, include_pq=None) -> dict:
     availability; forcing it True without a backend is refused --
     never offer what you cannot do."""
     if include_pq is None:
-        include_pq = pq_available()
-    if include_pq and not pq_available():
+        include_pq = pq_available() or slh_available()
+    if include_pq and not (pq_available() or slh_available()):
         _fail("PQ algorithms requested but no PQ backend is "
               "available on this machine", code="pq_unavailable",
               hint="Install a Go toolchain with crypto/mlkem and "
-                   "crypto/mldsa, or offer classical ids only.")
+                   "crypto/mldsa, or OpenSSL >= 3.5 for SLH-DSA, "
+                   "or offer classical ids only.")
     algorithms = {}
     for purpose in PURPOSES:
         ids = [e.id for e in algorithms_for(purpose,
@@ -618,9 +656,9 @@ def negotiate(initiator_offer, responder_offer,
                        "never silently.")
         # A PQ selection this machine cannot actually perform is a
         # failed negotiation, not a promise.
-        if best.pq and not pq_available():
-            _fail(f"selected {best.id} but no PQ backend is "
-                  f"available on this machine",
+        if best.pq and not backend_available(best):
+            _fail(f"selected {best.id} but its PQ backend is "
+                  f"unavailable on this machine",
                   code="pq_unavailable")
         selected[purpose] = best.id
     return NegotiationResult(
@@ -724,9 +762,12 @@ def attach_to_handshake(hello: dict, offer: dict) -> dict:
 def negotiation_context(result: NegotiationResult) -> bytes:
     """Bytes to mix into key derivation (HKDF salt/info) so session
     keys are cryptographically bound to what was negotiated, not
-    just to the ephemeral keys. A session-v2 derivation uses
-    ``salt = SHA256(existing_salt || negotiation_context)``; the
-    hybrid combiner below already takes the transcript this way."""
+    just to the ephemeral keys. Since v2.5 the session-v2
+    derivation in hum_session uses exactly
+    ``salt = SHA256(existing_salt || negotiation_context)`` (pass
+    this result, the NegotiationResult, or its transcript_hash as
+    ``SessionEndpoint(negotiation=...)``); the hybrid combiner
+    below takes the transcript the same way."""
     return b"hum-alg-negotiation-v1\0" \
         + bytes.fromhex(result.transcript_hash)
 
@@ -969,69 +1010,286 @@ func main() {
 
 _PQ_LOCK = threading.Lock()
 _PQ_STATE = {"checked": False, "available": False, "binary": None,
-             "detail": "not probed yet"}
+             "detail": "not probed yet", "active": None,
+             "backends": []}
+
+# Backend discovery (v2.3): ordered candidates, each capability-
+# verified by an actual self-test (probe + ML-KEM round trip +
+# ML-DSA sign/verify) before it may serve an operation. A
+# candidate that fails its self-test is rejected and reported,
+# never trusted on presence alone; if no candidate passes, PQ
+# fails closed with pq_unavailable -- never a silent downgrade to
+# classical ids the caller did not ask for. Order:
+#   1. $HUM_PQ_HELPER -- owner-pinned helper binary;
+#   2. adjacent/bundled -- hum-pq-helper beside this module, in a
+#      bin/ beside it, or under <prefix>/share/og-hum/ (the wheel
+#      data-files location), for deployments that ship a prebuilt
+#      helper (built with tools/build_pq_helper.py; no binary is
+#      vendored in the repository);
+#   3. build-on-demand -- compile the embedded source with the
+#      local Go toolchain into a private temp dir (the v1.5 path).
+PQ_HELPER_ENV = "HUM_PQ_HELPER"
+PQ_HELPER_NAME = "hum-pq-helper"
+# Reproducible helper build: same source + same Go version =>
+# byte-identical helper, so a shipped helper can be verified
+# against its manifest (tools/build_pq_helper.py).
+PQ_HELPER_BUILD_FLAGS = ("-trimpath", "-buildvcs=false")
+PQ_HELPER_BUILD_ENV = {"CGO_ENABLED": "0", "GOFLAGS": "-mod=mod",
+                       "GOPROXY": "off", "GOTOOLCHAIN": "local"}
+
+
+def pq_helper_source_sha256() -> str:
+    """SHA-256 of the embedded helper source (manifest field)."""
+    return hashlib.sha256(_PQ_HELPER_SOURCE.encode()).hexdigest()
 
 
 def _go_binary():
     return os.environ.get("HUM_GO") or shutil.which("go")
 
 
-def _build_pq_helper():
-    """Compile the helper; return (binary_path, detail)."""
-    go = _go_binary()
+def _go_version(go=None):
+    go = go or _go_binary()
     if not go:
+        return None
+    try:
+        proc = subprocess.run([go, "version"], capture_output=True,
+                              text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() or None
+
+
+def pq_helper_candidates() -> list:
+    """Ordered discovery candidates as data (no probing):
+    ``[{"source": ..., "path": ...|None}, ...]``. The build
+    candidate has no path until it is compiled."""
+    candidates = []
+    override = os.environ.get(PQ_HELPER_ENV)
+    if override:
+        candidates.append({"source": "env:" + PQ_HELPER_ENV,
+                           "path": override})
+    here = os.path.dirname(os.path.abspath(__file__))
+    names = [PQ_HELPER_NAME]
+    if os.name == "nt":
+        names.append(PQ_HELPER_NAME + ".exe")
+    seen = set()
+    for directory in (here, os.path.join(here, "bin"),
+                      os.path.join(sys.prefix, "share", "og-hum")):
+        for name in names:
+            path = os.path.join(directory, name)
+            if path not in seen:
+                seen.add(path)
+                candidates.append({"source": "adjacent",
+                                   "path": path})
+    candidates.append({"source": "build-on-demand", "path": None})
+    return candidates
+
+
+def build_pq_helper(out_path, go=None) -> dict:
+    """Compile the embedded helper to ``out_path`` with the
+    reproducible flags; return its manifest dict (helper sha256,
+    size, Go version, helper source sha256, build flags/env).
+    Fails closed (``pq_unavailable``) without a Go toolchain and
+    ``pq_operation_failed`` on a build error. Writes only
+    ``out_path`` (via a sibling temp file + rename)."""
+    go = go or _go_binary()
+    if not go:
+        _fail("no Go toolchain on PATH (HUM_GO unset)",
+              code="pq_unavailable",
+              hint="Install Go with crypto/mlkem + crypto/mldsa, "
+                   "or ship a prebuilt helper and point "
+                   + PQ_HELPER_ENV + " at it.")
+    out_path = os.path.abspath(out_path)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with tempfile.TemporaryDirectory(
+            prefix="hum-pq-build-") as work:
+        source = os.path.join(work, "main.go")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write(_PQ_HELPER_SOURCE)
+        staged = os.path.join(work, PQ_HELPER_NAME)
+        env = dict(os.environ)
+        env.update(PQ_HELPER_BUILD_ENV)
+        proc = subprocess.run(
+            [go, "build", *PQ_HELPER_BUILD_FLAGS, "-o", staged,
+             source],
+            capture_output=True, text=True, timeout=300, env=env)
+        if proc.returncode != 0:
+            _fail("go build of PQ helper failed (toolchain may "
+                  "predate crypto/mlkem + crypto/mldsa): "
+                  + (proc.stderr or proc.stdout)[:300],
+                  code="pq_operation_failed")
+        tmp_out = out_path + ".tmp-" + str(os.getpid())
+        shutil.copyfile(staged, tmp_out)
+        os.chmod(tmp_out, 0o755)
+        os.replace(tmp_out, out_path)
+    return pq_helper_manifest(out_path, go_version=_go_version(go))
+
+
+def pq_helper_manifest(binary_path, go_version=None) -> dict:
+    """Manifest for a built helper binary: hashes a verifier can
+    check without trusting the binary (see
+    tools/build_pq_helper.py --verify)."""
+    with open(binary_path, "rb") as f:
+        data = f.read()
+    return {
+        "format": "hum-pq-helper-manifest/1",
+        "helper": os.path.basename(binary_path),
+        "helper_sha256": hashlib.sha256(data).hexdigest(),
+        "helper_size": len(data),
+        "go_version": go_version,
+        "helper_source_sha256": pq_helper_source_sha256(),
+        "build_flags": list(PQ_HELPER_BUILD_FLAGS),
+        "build_env": dict(PQ_HELPER_BUILD_ENV),
+    }
+
+
+def _build_pq_helper():
+    """Compile the helper into a private temp dir; return
+    (binary_path, detail). Per-process private dir (mkdtemp is
+    0700): a shared cache in a world-writable temp dir could be
+    pre-planted with a hostile binary, so the build-on-demand
+    helper is compiled fresh each process."""
+    if not _go_binary():
         return None, "no Go toolchain on PATH (HUM_GO unset)"
-    # Per-process private dir (mkdtemp is 0700): a shared cache in a
-    # world-writable temp dir could be pre-planted with a hostile
-    # binary, so the helper is compiled fresh each process.
     cache = tempfile.mkdtemp(prefix="hum-pq-helper-")
-    binary = os.path.join(cache, "hum-pq-helper")
-    source = os.path.join(cache, "main.go")
-    with open(source, "w", encoding="utf-8") as f:
-        f.write(_PQ_HELPER_SOURCE)
-    env = dict(os.environ)
-    env.setdefault("GOFLAGS", "-mod=mod")
-    env["CGO_ENABLED"] = "0"
-    proc = subprocess.run(
-        [go, "build", "-o", binary, source],
-        capture_output=True, text=True, timeout=300, env=env)
-    if proc.returncode != 0:
-        return None, ("go build of PQ helper failed (toolchain "
-                      "may predate crypto/mlkem + crypto/mldsa): "
-                      + (proc.stderr or proc.stdout)[:300])
+    binary = os.path.join(cache, PQ_HELPER_NAME)
+    try:
+        build_pq_helper(binary)
+    except AlgorithmError as exc:
+        return None, str(exc)
     return binary, "compiled with the local Go toolchain"
 
 
+def _pq_self_test(binary) -> tuple:
+    """Capability-verify a candidate helper by exercising it:
+    probe, ML-KEM-768 keygen/encaps/decaps round trip (shared
+    secrets must match, sizes must match the registry), and
+    ML-DSA-65 keygen/sign/verify. Returns (ok, detail); a helper
+    that merely claims capabilities in its probe is rejected."""
+    try:
+        probe = _run_pq_helper(binary, {"op": "probe"})
+        if not (probe.get("mlkem768") and probe.get("mlkem1024")
+                and probe.get("mldsa65")):
+            detail = "probe incomplete"
+            return False, detail
+        kem = REGISTRY["ml-kem-768"].sizes
+        keygen = _run_pq_helper(binary, {"op": "mlkem768-keygen"})
+        seed = _b64d(keygen.get("seed"), kem["seed"], "seed")
+        ek = _b64d(keygen.get("encapsulation_key"),
+                   kem["encapsulation_key"], "encapsulation_key")
+        encaps = _run_pq_helper(
+            binary, {"op": "mlkem768-encaps",
+                     "key": base64.b64encode(ek).decode()})
+        secret = _b64d(encaps.get("shared_secret"), 32,
+                       "shared_secret")
+        ct = _b64d(encaps.get("ciphertext"), kem["ciphertext"],
+                   "ciphertext")
+        decaps = _run_pq_helper(
+            binary, {"op": "mlkem768-decaps",
+                     "seed": base64.b64encode(seed).decode(),
+                     "key": base64.b64encode(ct).decode()})
+        if _b64d(decaps.get("shared_secret"), 32,
+                 "shared_secret") != secret:
+            detail = "ML-KEM self-test round trip mismatch"
+            return False, detail
+        sig_sizes = REGISTRY["ml-dsa-65"].sizes
+        keygen = _run_pq_helper(binary, {"op": "mldsa65-keygen"})
+        sig_seed = _b64d(keygen.get("seed"), sig_sizes["seed"],
+                         "seed")
+        public = _b64d(keygen.get("public_key"),
+                       sig_sizes["public_key"], "public_key")
+        message = b"hum-pq-helper self-test"
+        signed = _run_pq_helper(
+            binary, {"op": "mldsa65-sign",
+                     "seed": base64.b64encode(sig_seed).decode(),
+                     "message": base64.b64encode(message).decode()})
+        signature = _b64d(signed.get("signature"),
+                          sig_sizes["signature"], "signature")
+        verified = _run_pq_helper(
+            binary, {"op": "mldsa65-verify",
+                     "key": base64.b64encode(public).decode(),
+                     "message": base64.b64encode(message).decode(),
+                     "sig": base64.b64encode(signature).decode()})
+        if verified.get("valid") is not True:
+            detail = "ML-DSA self-test verify failed"
+            return False, detail
+    except AlgorithmError as exc:
+        return False, f"self-test failed: {exc}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"self-test could not run: {exc}"
+    detail = "self-test passed (probe + ML-KEM + ML-DSA)"
+    return True, detail
+
+
+def _discover_pq_helper():
+    """Walk the candidate chain; return (binary, source, detail,
+    backends) where backends records every candidate tried."""
+    backends = []
+    for candidate in pq_helper_candidates():
+        source, path = candidate["source"], candidate["path"]
+        record = {"source": source, "path": path, "ok": False,
+                  "detail": ""}
+        if source == "build-on-demand":
+            try:
+                path, detail = _build_pq_helper()
+            except (OSError, subprocess.SubprocessError) as exc:
+                path, detail = None, f"PQ helper build error: {exc}"
+            record["path"] = path
+            if not path:
+                record["detail"] = detail
+                backends.append(record)
+                continue
+        elif not os.path.isfile(path):
+            record["detail"] = "not present"
+            backends.append(record)
+            continue
+        elif not os.access(path, os.X_OK):
+            record["detail"] = "present but not executable"
+            backends.append(record)
+            continue
+        ok, detail = _pq_self_test(path)
+        record["ok"] = ok
+        record["detail"] = detail
+        backends.append(record)
+        if ok:
+            return path, source, detail, backends
+    return None, None, "no PQ helper backend passed its self-test", \
+        backends
+
+
 def pq_status() -> dict:
-    """Availability of the PQ backend, probed once per process.
-    ``{"available": bool, "detail": str}`` -- detail names the
-    exact dependency when unavailable."""
+    """Availability of the ML-KEM/ML-DSA backend, probed once per
+    process: ``{"available": bool, "detail": str, "active":
+    source|None, "backends": [every candidate tried, with its
+    self-test outcome]}``. ``available``/``detail`` keep their
+    v1.5 meaning; ``active``/``backends`` (v2.3) say which
+    discovery candidate is serving and what was rejected."""
     with _PQ_LOCK:
         if not _PQ_STATE["checked"]:
             _PQ_STATE["checked"] = True
-            try:
-                binary, detail = _build_pq_helper()
-            except (OSError, subprocess.SubprocessError) as exc:
-                binary, detail = None, f"PQ helper build error: {exc}"
-            if binary:
-                try:
-                    probe = _run_pq_helper(binary, {"op": "probe"})
-                    if probe.get("mlkem768") and probe.get("mldsa65"):
-                        _PQ_STATE.update(available=True, binary=binary,
-                                         detail=detail)
-                    else:
-                        _PQ_STATE["detail"] = \
-                            "PQ helper probe incomplete"
-                except AlgorithmError as exc:
-                    _PQ_STATE["detail"] = str(exc)
-            else:
-                _PQ_STATE["detail"] = detail
+            binary, source, detail, backends = \
+                _discover_pq_helper()
+            _PQ_STATE.update(available=binary is not None,
+                             binary=binary, active=source,
+                             detail=detail, backends=backends)
         return {"available": _PQ_STATE["available"],
-                "detail": _PQ_STATE["detail"]}
+                "detail": _PQ_STATE["detail"],
+                "active": _PQ_STATE["active"],
+                "backends": [dict(b)
+                             for b in _PQ_STATE["backends"]]}
 
 
 def pq_available() -> bool:
     return pq_status()["available"]
+
+
+def _reset_pq_state():
+    """Test hook: forget the probed backend so discovery re-runs
+    (e.g. after changing HUM_PQ_HELPER)."""
+    with _PQ_LOCK:
+        _PQ_STATE.update(checked=False, available=False,
+                         binary=None, active=None,
+                         detail="not probed yet", backends=[])
 
 
 def _run_pq_helper(binary, request: dict) -> dict:
@@ -1173,6 +1431,250 @@ def mldsa_verify(public_key: bytes, message: bytes,
 
 
 # ---------------------------------------------------------------------------
+# SLH-DSA backend: OpenSSL >= 3.5 CLI (FIPS 205)
+# ---------------------------------------------------------------------------
+# Go stdlib has no SLH-DSA package, so this id's real-library
+# backend is the OpenSSL CLI, same trust shape as Ed25519/X25519:
+# a subprocess, key material in 0600 files inside a private 0700
+# temp dir, never argv, removed after each operation. Detection is
+# by capability (``openssl list -signature-algorithms`` must name
+# SLH-DSA-SHA2-128s), not version-string guessing: OpenSSL 3.5+
+# lists it, 3.0 does not. Key encodings are RFC 9909: the PKCS#8
+# privateKey OCTET STRING holds the raw 64-byte FIPS 205 secret
+# key, SubjectPublicKeyInfo wraps the raw 32-byte public key, OID
+# 2.16.840.1.101.3.4.3.20, parameters absent. DER is built/parsed
+# strictly (exact prefix + exact length) -- anything else fails
+# closed rather than being "helpfully" reinterpreted.
+
+_SLH_OID_DER = bytes.fromhex("0609608648016503040314")
+_SLH_ALG_ID_DER = b"\x30\x0b" + _SLH_OID_DER
+_SLH_STATE = {"checked": False, "available": False,
+              "detail": "not probed yet"}
+_SLH_LOCK = threading.Lock()
+
+
+def _openssl_binary():
+    return os.environ.get("HUM_OPENSSL") or shutil.which("openssl")
+
+
+def slh_status() -> dict:
+    """Availability of the SLH-DSA backend, probed once per
+    process. ``{"available": bool, "detail": str}``."""
+    with _SLH_LOCK:
+        if not _SLH_STATE["checked"]:
+            _SLH_STATE["checked"] = True
+            exe = _openssl_binary()
+            if not exe:
+                _SLH_STATE["detail"] = \
+                    "no openssl binary on PATH (HUM_OPENSSL unset)"
+            else:
+                try:
+                    proc = subprocess.run(
+                        [exe, "list", "-signature-algorithms"],
+                        capture_output=True, text=True, timeout=10)
+                    listed = "SLH-DSA-SHA2-128S" in (
+                        proc.stdout + proc.stderr).upper()
+                except (OSError, subprocess.SubprocessError) as exc:
+                    listed = False
+                    _SLH_STATE["detail"] = \
+                        f"openssl probe failed: {exc}"
+                if listed:
+                    _SLH_STATE.update(
+                        available=True,
+                        detail="OpenSSL lists SLH-DSA-SHA2-128s "
+                               "(>= 3.5)")
+                elif not _SLH_STATE["detail"].startswith(
+                        "openssl probe"):
+                    _SLH_STATE["detail"] = (
+                        "openssl does not list SLH-DSA-SHA2-128s "
+                        "(needs OpenSSL >= 3.5; Go stdlib has no "
+                        "SLH-DSA package)")
+        return {"available": _SLH_STATE["available"],
+                "detail": _SLH_STATE["detail"]}
+
+
+def slh_available() -> bool:
+    return slh_status()["available"]
+
+
+def _slh_require():
+    status = slh_status()
+    if not status["available"]:
+        _fail("SLH-DSA backend unavailable: " + status["detail"],
+              code="pq_unavailable",
+              hint="SLH-DSA-SHA2-128s needs OpenSSL >= 3.5 on "
+                   "this machine. Classical and ML-DSA ids are "
+                   "unaffected.")
+    return _openssl_binary()
+
+
+def _slh_spki_der(public_key: bytes) -> bytes:
+    # SEQUENCE { AlgorithmIdentifier, BIT STRING 0x00 || raw key }
+    return (b"\x30\x30" + _SLH_ALG_ID_DER
+            + b"\x03\x21\x00" + public_key)
+
+
+def _slh_pkcs8_der(secret_key: bytes) -> bytes:
+    # SEQUENCE { INTEGER 0, AlgorithmIdentifier,
+    #            OCTET STRING raw secret key }  (RFC 9909)
+    return (b"\x30\x52\x02\x01\x00" + _SLH_ALG_ID_DER
+            + b"\x04\x40" + secret_key)
+
+
+def _slh_parse_pkcs8_der(der: bytes) -> bytes:
+    prefix = b"\x30\x52\x02\x01\x00" + _SLH_ALG_ID_DER + b"\x04\x40"
+    if len(der) != len(prefix) + 64 or not der.startswith(prefix):
+        _fail("openssl returned a non-RFC-9909 SLH-DSA private "
+              "key encoding", code="pq_operation_failed")
+    return der[len(prefix):]
+
+
+def _slh_parse_spki_der(der: bytes) -> bytes:
+    prefix = b"\x30\x30" + _SLH_ALG_ID_DER + b"\x03\x21\x00"
+    if len(der) != len(prefix) + 32 or not der.startswith(prefix):
+        _fail("openssl returned a non-RFC-9909 SLH-DSA public "
+              "key encoding", code="pq_operation_failed")
+    return der[len(prefix):]
+
+
+def _slh_pem_encode(label: str, der: bytes) -> bytes:
+    body = base64.encodebytes(der).decode().replace("\n", "")
+    lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+    return ("-----BEGIN " + label + "-----\n"
+            + "\n".join(lines)
+            + "\n-----END " + label + "-----\n").encode()
+
+
+def _slh_pem_decode(pem: bytes, label: str) -> bytes:
+    try:
+        text = pem.decode("ascii")
+    except UnicodeDecodeError:
+        _fail("openssl returned non-PEM SLH-DSA key material",
+              code="pq_operation_failed")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 3 or lines[0] != f"-----BEGIN {label}-----" \
+            or lines[-1] != f"-----END {label}-----":
+        _fail("openssl returned malformed SLH-DSA PEM",
+              code="pq_operation_failed")
+    try:
+        return base64.b64decode("".join(lines[1:-1]),
+                                validate=True)
+    except (ValueError, TypeError):
+        _fail("openssl returned non-base64 SLH-DSA PEM body",
+              code="pq_operation_failed")
+
+
+def _run_slh_openssl(exe, args, *, files, timeout=120):
+    """Run openssl with ``files`` (name -> bytes) in a private
+    0700 temp dir; key files are 0600. Returns stdout bytes.
+    The directory is removed whatever happens."""
+    workdir = tempfile.mkdtemp(prefix="hum-slh-")
+    try:
+        paths = {}
+        for name, data in files.items():
+            path = os.path.join(workdir, name)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                         0o600)
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
+            paths[name] = path
+        argv = [exe] + [paths.get(a[1:], a) if a.startswith("@")
+                        else a for a in args]
+        proc = subprocess.run(argv, capture_output=True,
+                              timeout=timeout)
+        return proc
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def slhdsa_keygen():
+    """(secret_key, public_key) for SLH-DSA-SHA2-128s. The secret
+    key is the raw 64-byte FIPS 205 key; guard it like any
+    private key."""
+    exe = _slh_require()
+    proc = _run_slh_openssl(
+        exe, ["genpkey", "-algorithm", "SLH-DSA-SHA2-128s"],
+        files={})
+    if proc.returncode != 0:
+        _fail("openssl SLH-DSA keygen failed: "
+              + proc.stderr.decode("utf-8", "replace")[:200],
+              code="pq_operation_failed")
+    secret_key = _slh_parse_pkcs8_der(
+        _slh_pem_decode(proc.stdout, "PRIVATE KEY"))
+    # Cross-check the public half against openssl's own SPKI
+    # export instead of trusting the raw layout blindly: FIPS 205
+    # secret = SK.seed||SK.prf||PK.seed||PK.root, public =
+    # PK.seed||PK.root (the second half).
+    proc = _run_slh_openssl(
+        exe, ["pkey", "-in", "@key.pem", "-pubout"],
+        files={"key.pem": _slh_pem_encode(
+            "PRIVATE KEY", _slh_pkcs8_der(secret_key))})
+    if proc.returncode != 0:
+        _fail("openssl SLH-DSA public-key export failed",
+              code="pq_operation_failed")
+    public_key = _slh_parse_spki_der(
+        _slh_pem_decode(proc.stdout, "PUBLIC KEY"))
+    if public_key != secret_key[32:]:
+        _fail("openssl SLH-DSA public key does not match the "
+              "secret key's public half",
+              code="pq_operation_failed")
+    return secret_key, public_key
+
+
+def slhdsa_sign(secret_key: bytes, message: bytes) -> bytes:
+    entry = REGISTRY["slh-dsa-sha2-128s"]
+    if len(secret_key) != entry.sizes["secret_key"]:
+        _fail("SLH-DSA secret key length wrong",
+              code="bad_hybrid_secret")
+    if len(message) > MAX_PQ_MESSAGE_BYTES:
+        _fail("SLH-DSA message exceeds size bound",
+              code="pq_operation_failed")
+    exe = _slh_require()
+    proc = _run_slh_openssl(
+        exe, ["pkeyutl", "-sign", "-rawin", "-inkey", "@key.pem",
+              "-in", "@msg.bin"],
+        files={"key.pem": _slh_pem_encode(
+                   "PRIVATE KEY", _slh_pkcs8_der(secret_key)),
+               "msg.bin": message})
+    if proc.returncode != 0:
+        _fail("openssl SLH-DSA sign failed: "
+              + proc.stderr.decode("utf-8", "replace")[:200],
+              code="pq_operation_failed")
+    if len(proc.stdout) != entry.sizes["signature"]:
+        _fail(f"openssl returned SLH-DSA signature of "
+              f"{len(proc.stdout)} bytes, expected "
+              f"{entry.sizes['signature']}",
+              code="pq_operation_failed")
+    return proc.stdout
+
+
+def slhdsa_verify(public_key: bytes, message: bytes,
+                  signature: bytes) -> bool:
+    entry = REGISTRY["slh-dsa-sha2-128s"]
+    if len(public_key) != entry.sizes["public_key"] \
+            or len(signature) != entry.sizes["signature"] \
+            or len(message) > MAX_PQ_MESSAGE_BYTES:
+        return False
+    try:
+        exe = _slh_require()
+    except AlgorithmError:
+        return False
+    try:
+        proc = _run_slh_openssl(
+            exe, ["pkeyutl", "-verify", "-rawin", "-pubin",
+                  "-inkey", "@pub.pem",
+                  "-sigfile", "@sig.bin", "-in", "@msg.bin"],
+            files={"pub.pem": _slh_pem_encode(
+                       "PUBLIC KEY", _slh_spki_der(public_key)),
+                   "sig.bin": signature, "msg.bin": message})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+# ---------------------------------------------------------------------------
 # Hybrid signatures: both components must verify
 # ---------------------------------------------------------------------------
 
@@ -1216,6 +1718,450 @@ def hybrid_verify(message: bytes, bundle, ed25519_record: dict,
     return mldsa_verify(mldsa_public_key, message, pq_sig)
 
 
+def hybrid_sign_slh(message: bytes, identity: MachineIdentity,
+                    slh_secret_key: bytes) -> dict:
+    """Sign with Ed25519 identity + SLH-DSA-SHA2-128s. Wire slot
+    mirrors :func:`hybrid_sign` with alg
+    ``ed25519+slh-dsa-sha2-128s``."""
+    if identity.backend != "ed25519-openssl":
+        _fail("hybrid signatures need an Ed25519 identity component",
+              code="bad_backend")
+    return {"alg": "ed25519+slh-dsa-sha2-128s",
+            "components": [
+                {"alg": "ed25519", "sig": identity.sign(message)},
+                {"alg": "slh-dsa-sha2-128s",
+                 "sig": base64.b64encode(
+                     slhdsa_sign(slh_secret_key, message)).decode()}]}
+
+
+def hybrid_verify_slh(message: bytes, bundle, ed25519_record: dict,
+                      slh_public_key: bytes) -> bool:
+    """True only if *both* components verify (see
+    :func:`hybrid_verify`)."""
+    if not isinstance(bundle, dict) \
+            or bundle.get("alg") != "ed25519+slh-dsa-sha2-128s" \
+            or set(bundle) != {"alg", "components"}:
+        return False
+    components = bundle.get("components")
+    if not isinstance(components, list) or len(components) != 2 \
+            or [c.get("alg") if isinstance(c, dict) else None
+                for c in components] != ["ed25519",
+                                         "slh-dsa-sha2-128s"]:
+        return False
+    if not MachineIdentity.verify(ed25519_record, message,
+                                  components[0].get("sig", "")):
+        return False
+    try:
+        pq_sig = base64.b64decode(components[1].get("sig", ""),
+                                  validate=True)
+    except (ValueError, TypeError):
+        return False
+    return slhdsa_verify(slh_public_key, message, pq_sig)
+
+
+
+# ---------------------------------------------------------------------------
+# PQ exchange (v2.8): hybrid share generation/verification end to end
+# ---------------------------------------------------------------------------
+# One request/reply round that actually performs the negotiated
+# hybrid algorithms instead of only naming them:
+#
+#   initiator -> responder  hum-pq-exchange: a hybrid KEM share
+#     (X25519 public + ML-KEM-768 encapsulation key), the
+#     initiator's hybrid signature public material (Ed25519
+#     record + ML-DSA-65 public key), the negotiated selection
+#     and transcript hash, all covered by an
+#     ed25519+ml-dsa-65 hybrid signature over the canonical
+#     request.
+#   responder -> initiator  hum-pq-exchange-reply: a hybrid KEM
+#     share in ciphertext form (responder X25519 public +
+#     ML-KEM-768 ciphertext), the responder's hybrid signature
+#     public material, a proof over the combined hybrid secret,
+#     all covered by the responder's hybrid signature.
+#
+# Both sides combine classical + PQ secrets with
+# combine_hybrid_secrets bound to the negotiation transcript;
+# the responder's proof is SHA-256 over a domain-separated
+# transcript of the exchange plus the combined secret, so the
+# initiator verifies both sides derived the same secret without
+# the secret itself crossing the wire. A weaker selection than
+# the hybrid ids is below_policy_floor, a transcript that does
+# not match is transcript_mismatch, a bad hybrid signature is
+# bad_confirmation_signature, and a malformed share is
+# malformed_share -- the existing codes, no new ones.
+#
+# Identity honesty: the ML-DSA key is ephemeral per exchange
+# (no ML-DSA identity store exists yet); the Ed25519 component
+# is the machine identity when one is supplied, otherwise an
+# ephemeral Ed25519 key labelled identity_ephemeral=true in the
+# signed body. An ephemeral identity proves possession of the
+# keys in this exchange, nothing about who the peer is; binding
+# to a long-term identity comes from the Ed25519 record matching
+# a pinned record or the signed algorithm-negotiation
+# confirmation, exactly as for session hellos (TOFU otherwise).
+
+PQ_EXCHANGE_KEM_ID = "x25519+ml-kem-768"
+PQ_EXCHANGE_SIGNATURE_ID = "ed25519+ml-dsa-65"
+PQ_EXCHANGE_VERSION = 1
+
+# SubjectPublicKeyInfo prefix for X25519 (OID 1.3.101.110); the
+# 32-byte raw public key follows. Encoding only -- the key
+# agreement itself is OpenSSL's, via hum_crypto._derive.
+_X25519_SPKI_PREFIX = bytes.fromhex("302a300506032b656e032100")
+
+
+def _x25519_public_pem(raw_public: bytes) -> str:
+    der = _X25519_SPKI_PREFIX + raw_public
+    body = base64.b64encode(der).decode()
+    lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+    return ("-----BEGIN PUBLIC KEY-----\n" + "\n".join(lines)
+            + "\n-----END PUBLIC KEY-----\n")
+
+
+def _x25519_raw_public(public_pem: str) -> bytes:
+    lines = [line.strip() for line in public_pem.splitlines()
+             if line.strip()
+             and not line.startswith("-----")]
+    try:
+        der = base64.b64decode("".join(lines), validate=True)
+    except (ValueError, TypeError):
+        _fail("X25519 public key PEM is malformed",
+              code="malformed_share")
+    if len(der) != len(_X25519_SPKI_PREFIX) + 32 \
+            or not der.startswith(_X25519_SPKI_PREFIX):
+        _fail("X25519 public key is not a canonical SPKI record",
+              code="malformed_share")
+    return der[len(_X25519_SPKI_PREFIX):]
+
+
+def _check_transcript_hash(transcript_hash) -> str:
+    if not isinstance(transcript_hash, str):
+        _fail("transcript_hash must be a SHA-256 hex digest",
+              code="transcript_mismatch")
+    try:
+        raw = bytes.fromhex(transcript_hash)
+    except ValueError:
+        _fail("transcript_hash must be hex",
+              code="transcript_mismatch")
+    if len(raw) != 32 or transcript_hash != raw.hex():
+        _fail("transcript_hash must be a lowercase SHA-256 hex "
+              "digest", code="transcript_mismatch")
+    return transcript_hash
+
+
+def _check_pq_exchange_selected(selected) -> dict:
+    if not isinstance(selected, dict) \
+            or len(selected) > MAX_OFFER_PURPOSES:
+        _fail("pq exchange selection is malformed",
+              code="malformed_share")
+    for purpose, want in (("kem", PQ_EXCHANGE_KEM_ID),
+                          ("signature",
+                           PQ_EXCHANGE_SIGNATURE_ID)):
+        got = selected.get(purpose)
+        if got == want:
+            continue
+        entry = lookup(got)
+        if entry is not None and entry.purpose == purpose:
+            _fail(f"pq exchange selected {got} for {purpose}, "
+                  f"below the hybrid floor {want}; refusing to "
+                  f"downgrade", code="below_policy_floor",
+                  hint="Negotiate the hybrid PQ ids first "
+                       "(--alg-require-pq) and exchange under "
+                       "that transcript.")
+        _fail(f"pq exchange selection for {purpose} is not "
+              f"{want}", code="malformed_share")
+    return dict(selected)
+
+
+def _check_signature_public(signature_public, expected_name):
+    if not isinstance(signature_public, dict) \
+            or set(signature_public) != {
+                "ed25519_record", "ml_dsa_65_public_key"}:
+        _fail("pq exchange signature_public is malformed",
+              code="malformed_share")
+    record = signature_public["ed25519_record"]
+    if not isinstance(record, dict) \
+            or record.get("name") != expected_name \
+            or record.get("backend") != "ed25519-openssl":
+        _fail("pq exchange Ed25519 record is missing or "
+              "mismatched", code="bad_confirmation_signature")
+    encoded = signature_public["ml_dsa_65_public_key"]
+    if not isinstance(encoded, str) \
+            or len(encoded) > MAX_COMPONENT_B64_CHARS:
+        _fail("pq exchange ML-DSA public key is malformed",
+              code="bad_confirmation_signature")
+    try:
+        public_key = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        _fail("pq exchange ML-DSA public key is not base64",
+              code="bad_confirmation_signature")
+    if len(public_key) != REGISTRY["ml-dsa-65"].sizes[
+            "public_key"]:
+        _fail("pq exchange ML-DSA public key has the wrong size",
+              code="bad_confirmation_signature")
+    return record, public_key
+
+
+def pq_exchange_proof(combined_secret: bytes, transcript_hash: str,
+                      initiator: str, responder: str,
+                      role: str) -> str:
+    """Domain-separated proof that the prover derived the same
+    combined hybrid secret for this exchange. ``role`` is
+    ``"initiator"`` or ``"responder"`` so a proof cannot be
+    reflected back as the other side's."""
+    if role not in ("initiator", "responder"):
+        _fail("pq exchange proof role is invalid",
+              code="malformed_share")
+    if not isinstance(combined_secret, (bytes, bytearray)) \
+            or len(combined_secret) != 32:
+        _fail("combined hybrid secret must be 32 bytes",
+              code="bad_hybrid_secret")
+    _check_transcript_hash(transcript_hash)
+    digest = hashlib.sha256()
+    digest.update(b"hum-pq-exchange-v1\0")
+    digest.update(role.encode())
+    digest.update(b"\0")
+    digest.update(_field(initiator.encode()))
+    digest.update(_field(responder.encode()))
+    digest.update(bytes.fromhex(transcript_hash))
+    digest.update(bytes(combined_secret))
+    return digest.hexdigest()
+
+
+def _pq_exchange_identity(name, identity):
+    """(identity, ephemeral) for one side of an exchange. A
+    supplied identity must be Ed25519 (the classical half of
+    the hybrid signature); an HMAC identity is refused rather
+    than silently replaced with an ephemeral key under the
+    same name. No identity means an ephemeral Ed25519 key,
+    labelled as such in the signed body."""
+    if identity is None:
+        return MachineIdentity.generate(name), True
+    if identity.name != name:
+        _fail("pq exchange identity name does not match the "
+              "exchange sender", code="bad_confirmation_signature")
+    if identity.backend != "ed25519-openssl":
+        _fail("pq exchange hybrid signatures need an Ed25519 "
+              "identity component", code="bad_backend")
+    return identity, False
+
+
+def make_pq_exchange_request(initiator: str, responder: str,
+                             transcript_hash: str,
+                             selected: dict,
+                             identity=None):
+    """Build a signed hum-pq-exchange request. Returns
+    ``(request, state)``; ``state`` holds the private material
+    (ML-KEM seed, X25519 private PEM) needed to verify the
+    reply -- guard it like a private key and never serialise
+    it. The compiled Go client performs the same construction
+    in-binary (crypto/mlkem + crypto/mldsa)."""
+    if not isinstance(initiator, str) or not initiator \
+            or len(initiator) > MAX_NAME_CHARS \
+            or not isinstance(responder, str) or not responder \
+            or len(responder) > MAX_NAME_CHARS \
+            or initiator == responder:
+        _fail("pq exchange names are malformed",
+              code="malformed_share")
+    _check_transcript_hash(transcript_hash)
+    selected = _check_pq_exchange_selected(selected)
+    identity, ephemeral = _pq_exchange_identity(initiator,
+                                                identity)
+    kem_seed, encapsulation_key = mlkem_keygen("ml-kem-768")
+    classical_private, classical_public_pem = _generate_keypair()
+    mldsa_seed, mldsa_public = mldsa_keygen()
+    request = {
+        "type": "hum-pq-exchange",
+        "v": PQ_EXCHANGE_VERSION,
+        "from": initiator,
+        "to": responder,
+        "transcript_hash": transcript_hash,
+        "selected": selected,
+        "kem_share": hybrid_kem_share(
+            PQ_EXCHANGE_KEM_ID,
+            _x25519_raw_public(classical_public_pem),
+            encapsulation_key, pq_is_ciphertext=False),
+        "signature_public": {
+            "ed25519_record": identity.public_record(),
+            "ml_dsa_65_public_key": base64.b64encode(
+                mldsa_public).decode(),
+        },
+        "identity_ephemeral": ephemeral,
+    }
+    request["signature"] = hybrid_sign(
+        _canonical(request), identity, mldsa_seed)
+    state = {"kem_seed": kem_seed,
+             "classical_private_pem": classical_private,
+             "initiator": initiator, "responder": responder,
+             "transcript_hash": transcript_hash,
+             "selected": selected}
+    return request, state
+
+
+def respond_pq_exchange(request, responder: str,
+                        responder_identity=None) -> dict:
+    """Answer a hum-pq-exchange request as ``responder``:
+    verify the hybrid signature and selection floor, encapsulate
+    to the initiator's ML-KEM key, agree X25519, combine bound
+    to the transcript, and sign the reply (share in ciphertext
+    form + proof) with our hybrid signature. Fail-closed with
+    the existing stable codes; nothing is derived for a request
+    that does not verify."""
+    if not isinstance(request, dict) \
+            or set(request) != {
+                "type", "v", "from", "to", "transcript_hash",
+                "selected", "kem_share", "signature_public",
+                "identity_ephemeral", "signature"} \
+            or request.get("type") != "hum-pq-exchange" \
+            or request.get("v") != PQ_EXCHANGE_VERSION:
+        _fail("not a hum-pq-exchange v1 object",
+              code="malformed_share")
+    initiator = request["from"]
+    if not isinstance(initiator, str) or not initiator \
+            or len(initiator) > MAX_NAME_CHARS \
+            or initiator == responder \
+            or request.get("to") != responder:
+        _fail("pq exchange is not addressed to this responder",
+              code="malformed_share")
+    if not isinstance(request.get("identity_ephemeral"), bool):
+        _fail("pq exchange identity_ephemeral must be a boolean",
+              code="malformed_share")
+    transcript_hash = _check_transcript_hash(
+        request["transcript_hash"])
+    selected = _check_pq_exchange_selected(request["selected"])
+    share = validate_hybrid_kem_share(request["kem_share"])
+    if share["alg"] != PQ_EXCHANGE_KEM_ID \
+            or share["pq_is_ciphertext"]:
+        _fail("pq exchange request share must carry an ML-KEM "
+              "encapsulation key, not a ciphertext",
+              code="malformed_share")
+    record, mldsa_public = _check_signature_public(
+        request["signature_public"], initiator)
+    body = {k: v for k, v in request.items() if k != "signature"}
+    if not hybrid_verify(_canonical(body), request["signature"],
+                         record, mldsa_public):
+        _fail("pq exchange hybrid signature does not verify",
+              code="bad_confirmation_signature")
+    identity, ephemeral = _pq_exchange_identity(
+        responder, responder_identity)
+    classical_private, classical_public_pem = _generate_keypair()
+    try:
+        classical_secret = _derive(
+            classical_private,
+            _x25519_public_pem(share["classical_public"]))
+    except IdentityError:
+        _fail("X25519 agreement with the initiator share failed",
+              code="bad_hybrid_secret")
+    if len(classical_secret) != 32 or not any(classical_secret):
+        _fail("X25519 agreement produced a weak secret",
+              code="bad_hybrid_secret")
+    pq_secret, ciphertext = mlkem_encapsulate(
+        "ml-kem-768", share["pq_material"])
+    combined = combine_hybrid_secrets(
+        PQ_EXCHANGE_KEM_ID, classical_secret, pq_secret,
+        transcript_hash=transcript_hash)
+    mldsa_seed, responder_mldsa_public = mldsa_keygen()
+    reply = {
+        "type": "hum-pq-exchange-reply",
+        "v": PQ_EXCHANGE_VERSION,
+        "from": responder,
+        "to": initiator,
+        "transcript_hash": transcript_hash,
+        "selected": selected,
+        "kem_share": hybrid_kem_share(
+            PQ_EXCHANGE_KEM_ID,
+            _x25519_raw_public(classical_public_pem),
+            ciphertext, pq_is_ciphertext=True),
+        "signature_public": {
+            "ed25519_record": identity.public_record(),
+            "ml_dsa_65_public_key": base64.b64encode(
+                responder_mldsa_public).decode(),
+        },
+        "identity_ephemeral": ephemeral,
+        "proof": pq_exchange_proof(
+            combined, transcript_hash, initiator, responder,
+            "responder"),
+    }
+    reply["signature"] = hybrid_sign(
+        _canonical(reply), identity, mldsa_seed)
+    return reply
+
+
+def verify_pq_exchange_reply(reply, state: dict) -> dict:
+    """Verify a hum-pq-exchange-reply against the ``state``
+    from :func:`make_pq_exchange_request`: selection floor,
+    transcript, hybrid signature, then decapsulate + X25519 +
+    combine and check the responder proof in constant time.
+    Returns the combined secret and verification facts; raises
+    with the stable codes on any divergence. The compiled Go
+    client performs the same verification in-binary."""
+    initiator = state["initiator"]
+    responder = state["responder"]
+    transcript_hash = state["transcript_hash"]
+    if not isinstance(reply, dict) \
+            or set(reply) != {
+                "type", "v", "from", "to", "transcript_hash",
+                "selected", "kem_share", "signature_public",
+                "identity_ephemeral", "proof", "signature"} \
+            or reply.get("type") != "hum-pq-exchange-reply" \
+            or reply.get("v") != PQ_EXCHANGE_VERSION \
+            or reply.get("from") != responder \
+            or reply.get("to") != initiator:
+        _fail("not a hum-pq-exchange-reply for this exchange",
+              code="malformed_share")
+    if reply.get("transcript_hash") != transcript_hash:
+        _fail("pq exchange reply transcript does not match the "
+              "negotiation transcript we computed",
+              code="transcript_mismatch")
+    _check_pq_exchange_selected(reply["selected"])
+    if not isinstance(reply.get("identity_ephemeral"), bool):
+        _fail("pq exchange identity_ephemeral must be a boolean",
+              code="malformed_share")
+    share = validate_hybrid_kem_share(reply["kem_share"])
+    if share["alg"] != PQ_EXCHANGE_KEM_ID \
+            or not share["pq_is_ciphertext"]:
+        _fail("pq exchange reply share must carry an ML-KEM "
+              "ciphertext, not an encapsulation key",
+              code="malformed_share")
+    record, mldsa_public = _check_signature_public(
+        reply["signature_public"], responder)
+    body = {k: v for k, v in reply.items() if k != "signature"}
+    if not hybrid_verify(_canonical(body), reply["signature"],
+                         record, mldsa_public):
+        _fail("pq exchange reply hybrid signature does not "
+              "verify", code="bad_confirmation_signature")
+    try:
+        classical_secret = _derive(
+            state["classical_private_pem"],
+            _x25519_public_pem(share["classical_public"]))
+    except IdentityError:
+        _fail("X25519 agreement with the responder share failed",
+              code="bad_hybrid_secret")
+    if len(classical_secret) != 32 or not any(classical_secret):
+        _fail("X25519 agreement produced a weak secret",
+              code="bad_hybrid_secret")
+    pq_secret = mlkem_decapsulate(
+        "ml-kem-768", state["kem_seed"], share["pq_material"])
+    combined = combine_hybrid_secrets(
+        PQ_EXCHANGE_KEM_ID, classical_secret, pq_secret,
+        transcript_hash=transcript_hash)
+    expected_proof = pq_exchange_proof(
+        combined, transcript_hash, initiator, responder,
+        "responder")
+    proof = reply.get("proof")
+    if not isinstance(proof, str) \
+            or not hmac.compare_digest(proof, expected_proof):
+        _fail("pq exchange proof does not match the combined "
+              "hybrid secret (tampered share or wrong keys)",
+              code="bad_hybrid_secret")
+    return {"combined_secret": combined,
+            "proof_verified": True,
+            "responder_identity_ephemeral":
+                reply["identity_ephemeral"],
+            "responder_identity_record": record,
+            "transcript_hash": transcript_hash,
+            "selected": dict(reply["selected"])}
+
 __all__ = [
     "ALGORITHMS_VERSION", "PURPOSES", "STATUSES", "REGISTRY",
     "Algorithm", "AlgorithmError", "Policy", "DEFAULT_POLICY",
@@ -1226,7 +2172,17 @@ __all__ = [
     "attach_to_handshake", "negotiation_context",
     "combine_hybrid_secrets", "hybrid_kem_share",
     "validate_hybrid_kem_share", "pq_status", "pq_available",
+    "pq_helper_candidates", "build_pq_helper",
+    "pq_helper_manifest", "pq_helper_source_sha256",
+    "PQ_HELPER_ENV", "PQ_HELPER_NAME", "PQ_HELPER_BUILD_FLAGS",
     "mlkem_keygen", "mlkem_encapsulate", "mlkem_decapsulate",
     "mldsa_keygen", "mldsa_sign", "mldsa_verify",
+    "slh_status", "slh_available", "backend_available",
+    "slhdsa_keygen", "slhdsa_sign", "slhdsa_verify",
     "hybrid_sign", "hybrid_verify",
+    "hybrid_sign_slh", "hybrid_verify_slh",
+    "PQ_EXCHANGE_KEM_ID", "PQ_EXCHANGE_SIGNATURE_ID",
+    "PQ_EXCHANGE_VERSION", "pq_exchange_proof",
+    "make_pq_exchange_request", "respond_pq_exchange",
+    "verify_pq_exchange_reply",
 ]

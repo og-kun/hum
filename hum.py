@@ -101,16 +101,16 @@ except ImportError:  # pragma: no cover - package-relative fallback
                               sign_session_handshake)
 from typing import Any, Callable, Optional
 
-__version__ = "2.1.0"
+__version__ = "3.7.0"
 ENVELOPE_VERSION = "0.2"
-SPEC_VERSION = "1.8"  # frozen consolidated spec: SPEC-v1.8.md
+SPEC_VERSION = "3.0"  # frozen consolidated spec: SPEC-v3.0.md
 # Supported versions per wire format, advertised in handshakes and
 # negotiated before features are used (v1.8). Mirrored from the
 # owning modules' constants; hum_migrate.SUPPORTED_VERSIONS is the
 # same map built from those constants, and a drift test pins the
 # two equal so this literal cannot silently diverge.
 PROTOCOL_VERSIONS = {
-    "spec": ["1.8"],
+    "spec": ["1.8", "3.0"],
     "envelope": ["0.1", "0.2"],
     "bundle": ["1"],
     "capability": ["1"],
@@ -159,7 +159,8 @@ WRITE_VERBS = {"write", "save", "create", "update", "delete", "remove",
                "send", "post", "publish", "deploy", "execute", "run",
                "set", "move", "upload", "pay", "order", "cancel"}
 CHANNEL_VERBS = {"listen", "watch", "receive", "subscribe", "stream",
-                 "relay", "nurture", "hold", "await", "on"}
+                 "relay", "nurture", "hold", "await", "on",
+                 "broadcast", "emit", "notify", "announce"}
 
 
 class HumError(Exception):
@@ -261,11 +262,18 @@ class ToolDef:
 # Pattern-assumed nature of the verbiage
 # --------------------------------------------------------------------------
 
+_CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_WORD_RE = re.compile(r"[a-z]+")
+_PARAM_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+_TYPE_NAME_RE = re.compile(r"[\w.\[\]]+")
+_TOOL_NAME_RE = re.compile(r"[\w.-]+")
+
+
 def infer_effect(name: str, doc: str = "") -> str:
     """Infer read/write/channel from the verbs in the original verbiage."""
     # split snake_case and camelCase verbiage alike
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
-    words = re.findall(r"[a-z]+", (spaced + " " + doc).lower())
+    spaced = _CAMEL_SPLIT_RE.sub(" ", name)
+    words = _WORD_RE.findall((spaced + " " + doc).lower())
     # name verbs weigh most: check the leading verb first
     lead = words[0] if words else ""
     if lead in WRITE_VERBS:
@@ -355,7 +363,14 @@ def suggest_layers(tool: ToolDef) -> list:
 # --------------------------------------------------------------------------
 
 _TYPE_MAP = {str: "string", int: "integer", float: "number",
-             bool: "boolean", list: "array", dict: "object"}
+             bool: "boolean", list: "array", dict: "object",
+             # String annotations (from __future__ import
+             # annotations, or quoted) spell the same types.
+             "str": "string", "int": "integer", "float": "number",
+             "bool": "boolean", "list": "array", "dict": "object",
+             "string": "string", "integer": "integer",
+             "number": "number", "boolean": "boolean",
+             "array": "array", "object": "object"}
 
 
 def from_python(fn: Callable, source: Optional[str] = None) -> ToolDef:
@@ -374,11 +389,57 @@ def from_python(fn: Callable, source: Optional[str] = None) -> ToolDef:
     rhythm = analyze_rhythm(source) if source else \
         analyze_rhythm(inspect.getsource(fn)) if _has_source(fn) else {}
     effect = infer_effect(fn.__name__, doc)
+    returns = _TYPE_MAP.get(sig.return_annotation, "any") \
+        if sig.return_annotation is not inspect.Signature.empty \
+        else "any"
     tool = ToolDef(name=fn.__name__, language="python", effect=effect,
-                   params=params, doc=doc.split("\n")[0], rhythm=rhythm,
+                   params=params, returns=returns,
+                   doc=doc.split("\n")[0], rhythm=rhythm,
                    register=infer_register(effect, rhythm))
     tool.layers = suggest_layers(tool)
     return tool
+
+
+def _tools_from_python_source(source: str) -> list:
+    """Parse Python source into ToolDefs without executing it
+    (for sandboxed registration)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        raise ValidationError(f"python source does not parse: {e}",
+                              code="bad_source") from e
+    tools = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        args = node.args
+        names = [a.arg for a in args.posonlyargs + args.args]
+        defaults = [None] * (len(names) - len(args.defaults)) \
+            + list(args.defaults)
+        params = []
+        for pname, default in zip(names, defaults):
+            val = None
+            if default is not None:
+                try:
+                    val = ast.literal_eval(default)
+                except Exception:
+                    val = None
+            params.append(Param(name=pname,
+                                required=default is None,
+                                default=val))
+        for a, default in zip(args.kwonlyargs, args.kw_defaults):
+            params.append(Param(name=a.arg,
+                                required=default is None))
+        doc = ast.get_docstring(node) or ""
+        rhythm = analyze_rhythm(source)
+        effect = infer_effect(node.name, doc)
+        tool = ToolDef(name=node.name, language="python",
+                       effect=effect, params=params,
+                       doc=doc.split("\n")[0], rhythm=rhythm,
+                       register=infer_register(effect, rhythm))
+        tool.layers = suggest_layers(tool)
+        tools.append(tool)
+    return tools
 
 
 def _has_source(fn) -> bool:
@@ -421,6 +482,239 @@ def from_javascript(source: str) -> list:
         effect = infer_effect(name)
         tool = ToolDef(name=name, language="javascript", effect=effect,
                        params=params, register=infer_register(effect))
+        tool.layers = suggest_layers(tool)
+        tools.append(tool)
+    return tools
+
+
+# --- Swift: fold SwiftUI/app verbiage into the same poly-glot phonetics ---
+_SWIFT_TYPE_MAP = {
+    "String": "string", "Character": "string", "Substring": "string",
+    "Int": "integer", "Int8": "integer", "Int16": "integer",
+    "Int32": "integer", "Int64": "integer", "UInt": "integer",
+    "UInt8": "integer", "UInt16": "integer", "UInt32": "integer",
+    "UInt64": "integer",
+    "Double": "number", "Float": "number", "CGFloat": "number",
+    "Decimal": "number",
+    "Bool": "boolean",
+    "Data": "string", "URL": "string", "UUID": "string",
+    "Date": "string",
+    "Void": "any", "()": "any", "Any": "any", "AnyObject": "any",
+}
+_SWIFT_IO = ("URLSession", "dataTask", "FileManager", "FileHandle",
+             "NWConnection", "CBCentralManager", "CLLocationManager",
+             "UserDefaults", "URLRequest", "InputStream", "OutputStream")
+_SWIFT_FUNC_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:@\w+(?:\([^)]*\))?[ \t]*)*"
+    r"(?:(?:public|private|fileprivate|internal|open|final|static|"
+    r"class|override|mutating|nonmutating|weak|lazy|required|"
+    r"convenience)[ \t]+)*"
+    r"func[ \t]+(`?\w+`?)[ \t]*(?:<[^>{}]*>)?[ \t]*\(")
+
+
+def _swift_split_top(text: str) -> list:
+    """Split on top-level commas, respecting (), [], <>, {} and strings."""
+    parts, depth, start, in_str, esc = [], 0, 0, False, False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _swift_balanced(source: str, start: int, opener: str, closer: str):
+    """Return (inner, end_index) for the balanced span at source[start]."""
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(source)):
+        ch = source[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return source[start + 1:i], i
+    return None, len(source)
+
+
+def _swift_type(raw: str):
+    """Map a Swift type to a manifest-safe .hum type.
+    Returns (hum_type, is_optional)."""
+    t = raw.strip()
+    t = re.sub(r"@\w+(?:\([^)]*\))?\s*", "", t)          # @escaping etc.
+    t = re.sub(r"\b(?:inout|some|any)\s+", "", t)
+    optional = False
+    if t.endswith("?") or t.endswith("!"):
+        optional, t = True, t[:-1].strip()
+    m = re.fullmatch(r"Optional<(.+)>", t)
+    if m:
+        optional, t = True, m.group(1).strip()
+    if t.endswith("..."):                                  # variadic
+        return "array", optional
+    if t.startswith("[") and t.endswith("]"):
+        inner = t[1:-1]
+        return ("object" if ":" in inner else "array"), optional
+    if t.startswith("Array<") or t.startswith("Set<"):
+        return "array", optional
+    if t.startswith("Dictionary<"):
+        return "object", optional
+    if "->" in t:                                          # closure type
+        return "any", optional
+    if t.startswith("(") and t.endswith(")"):              # tuple
+        return "object", optional
+    base = t.split("<")[0].split(".")[-1].strip()
+    if base in _SWIFT_TYPE_MAP:
+        return _SWIFT_TYPE_MAP[base], optional
+    if _TYPE_NAME_RE.fullmatch(base):
+        return base, optional                              # domain type
+    return "any", optional
+
+
+def _swift_default(raw: str):
+    raw = raw.strip()
+    if raw in ("nil", "[]", "[:]"):
+        return None
+    if raw in ("true", "false"):
+        return raw == "true"
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return raw[1:-1]
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        return raw[:200]                                   # expression, as data
+
+
+def _swift_param(part: str):
+    part = part.strip()
+    if not part:
+        return None
+    # name(s) : type [= default]  -- default split at top level only
+    head, default, depth, in_str = part, None, 0, False
+    for i, ch in enumerate(part):
+        if ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch in "([{<":
+                depth += 1
+            elif ch in ")]}>":
+                depth -= 1
+            elif ch == "=" and depth == 0 and part[i:i + 2] != "==" \
+                    and (i == 0 or part[i - 1] not in "=<>!"):
+                head, default = part[:i], part[i + 1:]
+                break
+    names, _, raw_type = head.partition(":")
+    names = names.strip().split()
+    if not names or not raw_type.strip():
+        return None
+    # external label first, internal name last ("_" means unlabeled)
+    pname = names[-1].strip("`")
+    if not _PARAM_NAME_RE.fullmatch(pname):
+        return None
+    ptype, optional = _swift_type(raw_type)
+    return Param(name=pname, type=ptype,
+                 required=default is None and not optional,
+                 default=_swift_default(default) if default is not None
+                 else None)
+
+
+def _swift_rhythm(name: str, body: str, is_async: bool, throws: bool) -> dict:
+    recursive = [name] if re.search(
+        r"(?<![\w.])" + re.escape(name) + r"\s*\(", body) else []
+    loops = len(re.findall(r"\b(?:for|while|repeat)\b", body))
+    io_calls = sum(body.count(k) for k in _SWIFT_IO)
+    return {"parseable": True, "functions": [name],
+            "recursive": recursive, "loops": loops,
+            "io_calls": io_calls, "async": is_async, "throws": throws}
+
+
+def from_swift(source: str) -> list:
+    """Translate Swift func declarations into canonical ToolDefs (parse
+    only; nothing executes). Reads the verbiage the same way every
+    other tongue is read: fetchSignal -> .kun read, saveSighting ->
+    .san write, broadcastAlert -> .chan, a recursive scan -> .hum.
+    Params keep Swift types mapped to .hum types, defaults and
+    optionals become not-required, async/throws and body rhythm
+    (self-recursion, loops, IO-ish calls) ride along in rhythm."""
+    if not isinstance(source, str) or len(source) > MAX_SOURCE_CHARS:
+        raise ValidationError("swift source out of bounds",
+                              code="too_large")
+    tools = []
+    for m in _SWIFT_FUNC_RE.finditer(source):
+        if len(tools) >= MAX_MANIFEST_TOOLS:
+            raise ValidationError("too many tools in source",
+                                  code="too_large")
+        name = m.group(1).strip("`")
+        if len(name) > MAX_TOOL_CHARS:
+            raise ValidationError("tool name too long", code="too_large")
+        raw_params, close = _swift_balanced(source, m.end() - 1, "(", ")")
+        if raw_params is None:
+            continue
+        params = []
+        for part in _swift_split_top(raw_params):
+            if len(params) >= MAX_PARAMS_PER_TOOL:
+                raise ValidationError("too many params", code="too_large")
+            p = _swift_param(part)
+            if p is not None:
+                params.append(p)
+        # signature tail: async / throws / -> ReturnType, up to body {
+        tail = source[close + 1:close + 400]
+        is_async = bool(re.match(r"\s*(?:async\b|throws\b|rethrows\b|->)",
+                                 tail)) and "async" in tail.split("{")[0]
+        throws = "throws" in tail.split("{")[0].split("->")[0]
+        returns = "any"
+        rm = re.match(r"\s*(?:async\s+)?(?:throws\s+|rethrows\s+)?"
+                      r"(?:->\s*([^\{]+?))?\s*(?:\{|$)", tail)
+        if rm and rm.group(1):
+            returns = _swift_type(rm.group(1))[0]
+        body = ""
+        brace = source.find("{", close)
+        if brace != -1 and "\nfunc " not in source[close:brace]:
+            inner, _ = _swift_balanced(source, brace, "{", "}")
+            body = inner or ""
+        # doc comment: /// lines immediately above the declaration
+        doc_lines = []
+        for line in reversed(source[:m.start()].rstrip().splitlines()):
+            s = line.strip()
+            if s.startswith("///"):
+                doc_lines.append(s[3:].strip())
+            elif s:
+                break
+        doc = " ".join(reversed(doc_lines))[:200]
+        doc = doc.replace("{", "(").replace("}", ")")
+        rhythm = _swift_rhythm(name, body, is_async, throws)
+        effect = infer_effect(name, doc)
+        tool = ToolDef(name=name, language="swift", effect=effect,
+                       params=params, returns=returns, doc=doc,
+                       rhythm=rhythm,
+                       register=infer_register(effect, rhythm))
         tool.layers = suggest_layers(tool)
         tools.append(tool)
     return tools
@@ -498,13 +792,14 @@ def parse_manifest(text: str) -> list:
         m = _LINE.match(line)
         if not m:
             raise HumError(f"unparseable hum line: {raw!r}")
-        if len(m.group("name")) > MAX_TOOL_CHARS:
+        name = m.group("name")
+        if len(name) > MAX_TOOL_CHARS:
             raise ValidationError("tool name too long", code="too_large")
-        if m.group("name") in seen_tools:
+        if name in seen_tools:
             raise ValidationError(
-                f"duplicate tool in manifest: {m.group('name')}",
+                f"duplicate tool in manifest: {name}",
                 code="duplicate_tool")
-        seen_tools.add(m.group("name"))
+        seen_tools.add(name)
         params = []
         seen_params = set()
         for part in (m.group("params") or "").split(","):
@@ -516,13 +811,13 @@ def parse_manifest(text: str) -> list:
                 continue
             pname, _, ptype = part.partition(":")
             pname, ptype = pname.strip(), ptype.strip() or "any"
-            if not re.fullmatch(r"[A-Za-z_]\w*", pname):
+            if not _PARAM_NAME_RE.fullmatch(pname):
                 raise ValidationError(f"bad parameter name: {pname!r}",
                                       code="bad_param")
             if pname in seen_params:
                 raise ValidationError(f"duplicate parameter: {pname}",
                                       code="duplicate_param")
-            if not re.fullmatch(r"[\w.\[\]]+", ptype):
+            if not _TYPE_NAME_RE.fullmatch(ptype):
                 raise ValidationError(f"bad parameter type: {ptype!r}",
                                       code="bad_param_type")
             seen_params.add(pname)
@@ -531,8 +826,8 @@ def parse_manifest(text: str) -> list:
         if "{" in body:
             raise ValidationError("manifest doc may not contain braces",
                                   code="bad_tool_doc")
-        effect = infer_effect(m.group("name"), body)
-        tool = ToolDef(name=m.group("name"), language="hum",
+        effect = infer_effect(name, body)
+        tool = ToolDef(name=name, language="hum",
                        register=m.group("reg"), effect=effect, params=params,
                        returns=m.group("returns") or "any", doc=body)
         tool.layers = suggest_layers(tool)
@@ -559,21 +854,21 @@ def render_manifest(tools: list) -> str:
             raise ValidationError("tools must be ToolDef objects",
                                   code="bad_tools")
         if t.register not in REGISTERS or not isinstance(t.name, str) \
-                or not re.fullmatch(r"[\w.-]+", t.name):
+                or not _TOOL_NAME_RE.fullmatch(t.name):
             raise ValidationError(
                 f"unrenderable tool: {_safe_repr(t.name)}",
                 code="bad_tool")
         if not isinstance(t.returns, str) or \
-                not re.fullmatch(r"[\w.\[\]]+", t.returns):
+                not _TYPE_NAME_RE.fullmatch(t.returns):
             raise ValidationError(
                 f"unrenderable returns for {t.name}: "
                 f"{_safe_repr(t.returns)}", code="bad_tool")
         if not isinstance(t.params, (list, tuple)) or any(
                 not isinstance(p, Param)
                 or not isinstance(p.name, str)
-                or not re.fullmatch(r"[A-Za-z_]\w*", p.name)
+                or not _PARAM_NAME_RE.fullmatch(p.name)
                 or not isinstance(p.type, str)
-                or not re.fullmatch(r"[\w.\[\]]+", p.type)
+                or not _TYPE_NAME_RE.fullmatch(p.type)
                 for p in t.params):
             raise ValidationError(f"unrenderable params for {t.name}",
                                   code="bad_tool")
@@ -675,7 +970,8 @@ class Hum:
                  approver: Optional[Callable[[ToolDef, dict], bool]] = None,
                  recursion_budget: int = 64, sentinel: bool = True,
                  cache_ttl: float = 0.0, history_limit: int = 10000,
-                 json_log=False, capability_gate=None):
+                 json_log=False, capability_gate=None, sandbox=None,
+                 observability_exporter=None):
         if type(recursion_budget) is not int \
                 or not 1 <= recursion_budget <= MAX_RECURSION_BUDGET:
             raise ValidationError("recursion_budget out of bounds",
@@ -702,6 +998,23 @@ class Hum:
         # never replaces owner approval for writes. Default None
         # preserves pre-1.4 behaviour exactly.
         self.capability_gate = capability_gate
+        # OS-level sandbox for subprocess tools (shell/JS/sandboxed
+        # Python/commands).  Default None = off, preserving prior
+        # behaviour; in-process callables are never sandboxed --
+        # registering one is trusting that code (SECURITY.md).
+        from hum_sandbox import SandboxPolicy
+        self.sandbox = SandboxPolicy.coerce(sandbox)
+        # v2.5 OTLP exporter (hum_observability): optional, owner-
+        # configured, bounded-queue.  Audit entries are offered
+        # best-effort in _record; exporter failure/drop never
+        # breaks or blocks a tool call and is counted in its
+        # health.  Default None = no export, prior behaviour.
+        if observability_exporter is not None and not callable(
+                getattr(observability_exporter, "offer_audit", None)):
+            raise ValidationError(
+                "observability_exporter must provide offer_audit()",
+                code="bad_exporter")
+        self.observability_exporter = observability_exporter
         self.recursion_budget = recursion_budget
         self.sentinel = sentinel
         self.lattice = None  # OutcomeLattice, attached lazily below
@@ -825,6 +1138,19 @@ class Hum:
 
         def runner(**bound):
             argv = [part.format(**bound) for part in argv_template]
+            if self.sandbox.mode != "off":
+                from hum_sandbox import run_sandboxed, SandboxError
+                try:
+                    r = run_sandboxed(argv, self.sandbox,
+                                      timeout=timeout)
+                except SandboxError as e:
+                    raise HumError(str(e), code=e.code,
+                                   hint=e.hint) from e
+                if r["returncode"] != 0:
+                    raise HumError(
+                        f"{name} exited {r['returncode']}: "
+                        f"{r['stderr'].strip()}")
+                return r["stdout"].strip()
             proc = subprocess.run(argv, capture_output=True, text=True,
                                   timeout=timeout)
             if proc.returncode != 0:
@@ -855,6 +1181,21 @@ class Hum:
 
         def runner(**bound):
             ordered = {p.name: bound[p.name] for p in tool.params}
+            if self.sandbox.mode != "off":
+                from hum_sandbox import run_sandboxed, SandboxError
+                try:
+                    r = run_sandboxed(
+                        ["node", "-e", harness], self.sandbox,
+                        input_text=json.dumps(ordered),
+                        timeout=timeout)
+                except SandboxError as e:
+                    raise HumError(str(e), code=e.code,
+                                   hint=e.hint) from e
+                if r["returncode"] != 0:
+                    raise HumError(
+                        f"{name} (node) exited {r['returncode']}: "
+                        f"{r['stderr'].strip()}")
+                return json.loads(r["stdout"] or "null")
             proc = subprocess.run(["node", "-e", harness],
                                   input=json.dumps(ordered),
                                   capture_output=True, text=True,
@@ -868,6 +1209,96 @@ class Hum:
         runner.__name__ = name
         return self.register(runner, tool)
 
+    def register_sandboxed_command(self, name: str, argv_template,
+                                   doc: str = "",
+                                   timeout: float = 30.0,
+                                   sandbox=None):
+        """Register an argv command that always runs in the OS
+        sandbox (policy: per-tool ``sandbox`` or the harness
+        policy; defaults to required -- fail closed).  Params are
+        ``{name}`` placeholders substituted as single argv entries.
+        """
+        import shlex
+        from hum_sandbox import (SandboxPolicy, run_sandboxed,
+                                 SandboxError)
+        policy = SandboxPolicy.coerce(
+            sandbox if sandbox is not None
+            else (self.sandbox if self.sandbox.mode != "off"
+                  else "required"))
+        template = [str(p) for p in argv_template]
+        tool = from_shell(name, " ".join(
+            shlex.quote(p) for p in template), doc)
+
+        def runner(**bound):
+            argv = [p.format(**bound) for p in template]
+            try:
+                r = run_sandboxed(argv, policy, timeout=timeout)
+            except SandboxError as e:
+                raise HumError(str(e), code=e.code,
+                               hint=e.hint) from e
+            if r["returncode"] != 0:
+                raise HumError(
+                    f"{name} exited {r['returncode']}: "
+                    f"{r['stderr'].strip()}")
+            return r["stdout"].strip()
+
+        runner.__name__ = name
+        return self.register(runner, tool)
+
+    def register_sandboxed_python(self, name: str, source: str,
+                                  doc: str = "",
+                                  timeout: float = 30.0,
+                                  sandbox=None):
+        """Register Python source defining ``name(**kwargs)``; it
+        runs in a sandboxed child interpreter, args/result as JSON.
+        This is the isolated path for code the owner does not fully
+        trust -- unlike register(), which runs in-process."""
+        import sys as _sys
+        from hum_sandbox import (SandboxPolicy, run_sandboxed,
+                                 SandboxError)
+        if not isinstance(source, str) \
+                or len(source) > MAX_SOURCE_CHARS:
+            raise ValidationError("source out of bounds",
+                                  code="too_large")
+        policy = SandboxPolicy.coerce(
+            sandbox if sandbox is not None
+            else (self.sandbox if self.sandbox.mode != "off"
+                  else "required"))
+        # ToolDef from a stub with the same signature shape: parse
+        # source definitions without executing it.
+        tools = [t for t in _tools_from_python_source(source)
+                 if t.name == name]
+        if not tools:
+            raise HumError(
+                f"no Python function {name!r} in registered source")
+        tool = tools[0]
+        if doc:
+            tool.doc = doc
+        harness = (source + "\n"
+                   "import sys as _s, json as _j\n"
+                   "_a=_j.loads(_s.stdin.read() or '{}')\n"
+                   f"_r={name}(**_a)\n"
+                   "_s.stdout.write(_j.dumps(_r))\n")
+
+        def runner(**bound):
+            ordered = {p.name: bound[p.name] for p in tool.params}
+            try:
+                r = run_sandboxed(
+                    [_sys.executable, "-c", harness], policy,
+                    input_text=json.dumps(ordered),
+                    timeout=timeout)
+            except SandboxError as e:
+                raise HumError(str(e), code=e.code,
+                               hint=e.hint) from e
+            if r["returncode"] != 0:
+                raise HumError(
+                    f"{name} (sandboxed python) exited "
+                    f"{r['returncode']}: {r['stderr'].strip()}")
+            return json.loads(r["stdout"] or "null")
+
+        runner.__name__ = name
+        return self.register(runner, tool)
+
     def emerge(self, source: str, language: str = "python") -> list:
         """Recursively emerge definitions from original code's verbiage,
         render them as .hum, re-parse, and verify the round-trip."""
@@ -877,6 +1308,8 @@ class Hum:
                                   code="too_large")
         if language == "javascript":
             tools = from_javascript(source)
+        elif language == "swift":
+            tools = from_swift(source)
         elif language == "python":
             rhythm = analyze_rhythm(source)
             tools = []
@@ -1414,6 +1847,13 @@ class Hum:
                 f"<={b}s" if b else ">5s", 0)
             for b in (*self._LATENCY_BUCKETS, None)}
         m["cache"] = dict(self.cache_stats)
+        if self.observability_exporter is not None:
+            try:
+                m["exporter"] = \
+                    self.observability_exporter.health()
+            except Exception:
+                m["exporter"] = {"status": "degraded",
+                                 "export_errors": 1}
         m["tools"] = len(self.tools)
         m["channels"] = len(self._channels)
         m["history"] = len(self.history)
@@ -1424,7 +1864,7 @@ class Hum:
     def _entry_hash(entry: dict, prev: str) -> str:
         body = {k: v for k, v in entry.items() if k not in ("hash", "prev")}
         return hashlib.sha256(
-            (prev + json.dumps(body, sort_keys=True, default=str))
+            (prev + _AUDIT_ENCODER.encode(body))
             .encode()).hexdigest()
 
     @classmethod
@@ -1554,6 +1994,15 @@ class Hum:
             else:
                 import sys
                 print(line, file=sys.stderr)
+        if self.observability_exporter is not None:
+            # Never break tool execution: the exporter counts its
+            # own drops/errors; a foreign exporter raising here is
+            # swallowed for the same reason (audit ledger above is
+            # the fail-closed record; export is observability).
+            try:
+                self.observability_exporter.offer_audit(entry)
+            except Exception:
+                pass
 
     def _record_best_effort(self, kind, name, detail):
         """Record after execution without masking the outcome.
@@ -1574,40 +2023,201 @@ class Hum:
 
 _JSON_TYPES = {"string", "integer", "number", "boolean", "array",
                "object"}
+_EFFECTS = ("read", "write", "channel")
+# v3.1 lossless interop extension. Provider tool schemas have no
+# field for the .hum register/effect/return type or for non-JSON
+# parameter types, so a bare schema round-trip can only re-infer
+# them from the tool name/doc -- lossy whenever the register was a
+# deliberate choice rather than the inferred one. The extension
+# carries exactly those semantics: as the JSON Schema annotation
+# keyword "x-hum" inside OpenAI/Anthropic parameter schemas, and
+# as MCP "_meta" (the protocol's own extension point) under the
+# key below. Export is opt-in (preserve_hum=True) in every
+# dialect -- some provider strict modes reject unknown schema
+# keywords, and the extension costs tokens a bare projection
+# does not -- except the MCP server (hum_mcp), which preserves
+# by default because serving the register is its point. A client
+# that strips the extension degrades to the pre-3.1 inferred
+# import; names, JSON-typed args, and required flags still survive.
+HUM_EXTENSION_KEY = "x-hum"
+MCP_META_HUM_KEY = "og.hum/tool"
+_HUM_EXTENSION_VERSION = 1
+
+
+def tool_semantics(tool: ToolDef) -> dict:
+    """The semantic identity of a tool definition (v3.1): name,
+    register, effect, return type, doc, and ordered params
+    (name/type/required/default). Language, rhythm, and harness
+    layers are substrate detail and deliberately excluded -- this
+    is the equality adapter round-trips are proven against."""
+    return {"name": tool.name, "register": tool.register,
+            "effect": tool.effect, "returns": tool.returns,
+            "doc": tool.doc,
+            "params": [{"name": p.name, "type": p.type,
+                        "required": bool(p.required),
+                        "default": p.default}
+                       for p in tool.params]}
+
+
+def _hum_extension(tool: ToolDef):
+    """The lossless extension payload for ``tool``, or None when it
+    cannot be spelled as bounded JSON (an out-of-vocabulary
+    register/effect, an unrenderable type): export then omits the
+    extension rather than emitting a partial or unbounded one.
+
+    The payload carries only what the provider schema cannot:
+    register, effect, return type, and the exact param types in
+    schema order. Names, required flags, defaults, and a non-empty
+    doc already ride in the schema itself (``doc`` appears here
+    only when empty, where the description falls back to the tool
+    name and would otherwise be mistaken for the doc)."""
+    if tool.register not in REGISTERS \
+            or tool.effect not in _EFFECTS \
+            or not isinstance(tool.returns, str) \
+            or not _TYPE_NAME_RE.fullmatch(tool.returns) \
+            or not isinstance(tool.doc, str) \
+            or len(tool.doc) > 100_000:
+        return None
+    param_types = []
+    for p in tool.params:
+        if not isinstance(p.name, str) \
+                or not _PARAM_NAME_RE.fullmatch(p.name) \
+                or not isinstance(p.type, str) \
+                or not _TYPE_NAME_RE.fullmatch(p.type):
+            return None
+        param_types.append(p.type)
+    ext = {"v": _HUM_EXTENSION_VERSION, "register": tool.register,
+           "effect": tool.effect, "returns": tool.returns,
+           "param_types": param_types}
+    if not tool.doc:
+        ext["doc"] = ""
+    try:
+        check_json(ext, max_total_chars=MAX_ENVELOPE_BYTES)
+        json.dumps(ext, allow_nan=False)
+    except (LimitsError, TypeError, ValueError):
+        return None
+    return ext
+
+
+def _apply_hum_extension(tool: ToolDef, ext) -> ToolDef:
+    """Apply a validated extension to an imported tool, fail-closed:
+    any disagreement between the extension and the schema it rode
+    in on (param count, projected param types) is refused
+    ``bad_schema`` -- the extension is data, never authority to
+    silently rewrite the schema."""
+    def bad(msg):
+        return ValidationError(msg, code="bad_schema",
+                               hint="The x-hum/_meta extension must "
+                                    "agree with the tool schema it "
+                                    "accompanies, or be removed.")
+    if not isinstance(ext, dict) \
+            or ext.get("v") != _HUM_EXTENSION_VERSION \
+            or set(ext) - {"v", "register", "effect", "returns",
+                           "doc", "param_types"}:
+        raise bad("malformed hum extension")
+    register, effect = ext.get("register"), ext.get("effect")
+    returns = ext.get("returns")
+    if register not in REGISTERS or effect not in _EFFECTS:
+        raise bad("hum extension register/effect out of vocabulary")
+    if not isinstance(returns, str) \
+            or not _TYPE_NAME_RE.fullmatch(returns):
+        raise bad("hum extension returns out of bounds")
+    doc = ext.get("doc", tool.doc)
+    if not isinstance(doc, str) or len(doc) > 100_000:
+        raise bad("hum extension doc out of bounds")
+    param_types = ext.get("param_types")
+    if not isinstance(param_types, list) \
+            or len(param_types) != len(tool.params):
+        raise bad("hum extension params disagree with schema")
+    params = []
+    for ptype, sp in zip(param_types, tool.params):
+        if not isinstance(ptype, str) \
+                or not _TYPE_NAME_RE.fullmatch(ptype):
+            raise bad("hum extension param type out of bounds")
+        # The schema projection of the exact type must match what
+        # the schema actually declared (JSON types project to
+        # themselves, everything else to "string").
+        projected = ptype if ptype in _JSON_TYPES else "string"
+        if sp.type != projected and not (
+                sp.type == "any" and projected == "string"):
+            raise bad("hum extension param disagrees with schema")
+        params.append(Param(name=sp.name, type=ptype,
+                            required=bool(sp.required),
+                            default=sp.default))
+    tool.register, tool.effect = register, effect
+    tool.returns, tool.doc, tool.params = returns, doc, params
+    tool.layers = suggest_layers(tool)
+    if register == ".san" and "approval" not in tool.layers:
+        # .san is declared + owner-approved by definition, even
+        # when the effect is not a write.
+        tool.layers += ["approval", "least_privilege"]
+    return tool
 
 
 def _param_schema(p: Param) -> dict:
+    # Non-JSON .hum types (any, domain verbiage) project to the
+    # provider-facing "string"; the exact type rides in the
+    # extension when preserved, and import without it re-infers.
     s = {"type": p.type if p.type in _JSON_TYPES else "string"}
     if p.default is not None:
         s["default"] = p.default
     return s
 
 
-def to_json_schema(tool: ToolDef) -> dict:
-    """JSON Schema for a tool's arguments (the common denominator)."""
-    return {"type": "object",
-            "properties": {p.name: _param_schema(p) for p in tool.params},
-            "required": [p.name for p in tool.params if p.required],
-            "additionalProperties": False}
+def to_json_schema(tool: ToolDef, preserve_hum: bool = False) -> dict:
+    """JSON Schema for a tool's arguments (the common denominator).
+
+    With ``preserve_hum=True`` the schema also carries the lossless
+    ``x-hum`` extension (register/effect/returns/doc/exact param
+    types) so ``from_json_schema`` can restore the tool semantics
+    exactly. Default off: provider strict modes may reject unknown
+    schema keywords, so the bare projection stays clean."""
+    schema = {"type": "object",
+              "properties": {p.name: _param_schema(p)
+                             for p in tool.params},
+              "required": [p.name for p in tool.params if p.required],
+              "additionalProperties": False}
+    if preserve_hum:
+        ext = _hum_extension(tool)
+        if ext is not None:
+            schema[HUM_EXTENSION_KEY] = ext
+    return schema
 
 
-def to_openai_tool(tool: ToolDef) -> dict:
+def to_openai_tool(tool: ToolDef, preserve_hum: bool = False) -> dict:
     return {"type": "function",
             "function": {"name": tool.name,
                          "description": tool.doc or tool.name,
-                         "parameters": to_json_schema(tool)}}
+                         "parameters": to_json_schema(
+                             tool, preserve_hum=preserve_hum)}}
 
 
-def to_anthropic_tool(tool: ToolDef) -> dict:
+def to_anthropic_tool(tool: ToolDef,
+                      preserve_hum: bool = False) -> dict:
     return {"name": tool.name,
             "description": tool.doc or tool.name,
-            "input_schema": to_json_schema(tool)}
+            "input_schema": to_json_schema(
+                tool, preserve_hum=preserve_hum)}
 
 
-def to_mcp_tool(tool: ToolDef) -> dict:
-    return {"name": tool.name,
+def to_mcp_tool(tool: ToolDef, preserve_hum: bool = False) -> dict:
+    """MCP tool definition. With ``preserve_hum=True`` the lossless
+    extension rides in ``_meta`` -- the protocol's own extension
+    point, which conforming clients ignore when they do not know
+    the key. Annotations carry the effect class in MCP's own
+    vocabulary: hints for the client, never a substitute for the
+    spine."""
+    spec = {"name": tool.name,
             "description": tool.doc or tool.name,
-            "inputSchema": to_json_schema(tool)}
+            "inputSchema": to_json_schema(tool),
+            "annotations": {
+                "readOnlyHint": tool.effect == "read",
+                "destructiveHint": tool.effect == "write"}}
+    if preserve_hum:
+        ext = _hum_extension(tool)
+        if ext is not None:
+            spec["_meta"] = {MCP_META_HUM_KEY: ext}
+    return spec
 
 
 def _bounded_tools(tools):
@@ -1619,22 +2229,34 @@ def _bounded_tools(tools):
     return tools
 
 
-def to_openai_tools(tools):
-    return [to_openai_tool(t) for t in _bounded_tools(tools)]
+def to_openai_tools(tools, preserve_hum: bool = False):
+    return [to_openai_tool(t, preserve_hum=preserve_hum)
+            for t in _bounded_tools(tools)]
 
 
-def to_anthropic_tools(tools):
-    return [to_anthropic_tool(t) for t in _bounded_tools(tools)]
+def to_anthropic_tools(tools, preserve_hum: bool = False):
+    return [to_anthropic_tool(t, preserve_hum=preserve_hum)
+            for t in _bounded_tools(tools)]
 
 
-def to_mcp_tools(tools):
-    return [to_mcp_tool(t) for t in _bounded_tools(tools)]
+def to_mcp_tools(tools, preserve_hum: bool = False):
+    return [to_mcp_tool(t, preserve_hum=preserve_hum)
+            for t in _bounded_tools(tools)]
 
 
 def from_json_schema(name: str, schema: dict, doc: str = "",
-                     language: str = "hum") -> ToolDef:
-    """Import a JSON Schema (arguments object) as a canonical ToolDef."""
-    if not isinstance(name, str) or len(name) > MAX_TOOL_CHARS \
+                     language: str = "hum",
+                     extension=None) -> ToolDef:
+    """Import a JSON Schema (arguments object) as a canonical ToolDef.
+
+    Without a hum extension (``x-hum`` in the schema, or ``extension``
+    passed by the MCP importer from ``_meta``), register/effect are
+    re-inferred from name/doc and non-JSON param types degrade to
+    the projected schema type. With one, the tool semantics are
+    restored exactly and any extension/schema disagreement fails
+    closed."""
+    if not isinstance(name, str) or not name \
+            or len(name) > MAX_TOOL_CHARS \
             or not isinstance(doc, str) or len(doc) > 100_000:
         raise ValidationError("tool spec out of bounds",
                               code="too_large")
@@ -1648,7 +2270,8 @@ def from_json_schema(name: str, schema: dict, doc: str = "",
         raise ValidationError(str(e), code="too_large") from e
     required_raw = schema.get("required") or []
     if not isinstance(required_raw, (list, tuple)) \
-            or len(required_raw) > MAX_PARAMS_PER_TOOL:
+            or len(required_raw) > MAX_PARAMS_PER_TOOL \
+            or any(not isinstance(r, str) for r in required_raw):
         raise ValidationError("schema required out of bounds",
                               code="bad_schema")
     required = set(required_raw)
@@ -1677,23 +2300,55 @@ def from_json_schema(name: str, schema: dict, doc: str = "",
                    params=params, doc=doc,
                    register=infer_register(effect))
     tool.layers = suggest_layers(tool)
+    ext = extension if extension is not None \
+        else schema.get(HUM_EXTENSION_KEY)
+    if ext is not None:
+        tool = _apply_hum_extension(tool, ext)
     return tool
 
 
+def _spec_name(spec, fn=None):
+    name = (fn or spec).get("name") if isinstance(
+        fn or spec, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ValidationError("tool spec needs a name",
+                              code="bad_schema")
+    return name
+
+
 def from_openai_tool(spec: dict) -> ToolDef:
+    if not isinstance(spec, dict):
+        raise ValidationError("tool spec must be an object",
+                              code="bad_schema")
     fn = spec.get("function", spec)
-    return from_json_schema(fn["name"], fn.get("parameters") or {},
-                            doc=fn.get("description", ""))
+    if not isinstance(fn, dict):
+        raise ValidationError("tool spec must be an object",
+                              code="bad_schema")
+    return from_json_schema(_spec_name(spec, fn),
+                            fn.get("parameters") or {},
+                            doc=fn.get("description", "") or "")
 
 
 def from_anthropic_tool(spec: dict) -> ToolDef:
-    return from_json_schema(spec["name"], spec.get("input_schema") or {},
-                            doc=spec.get("description", ""))
+    if not isinstance(spec, dict):
+        raise ValidationError("tool spec must be an object",
+                              code="bad_schema")
+    return from_json_schema(_spec_name(spec),
+                            spec.get("input_schema") or {},
+                            doc=spec.get("description", "") or "")
 
 
 def from_mcp_tool(spec: dict) -> ToolDef:
-    return from_json_schema(spec["name"], spec.get("inputSchema") or {},
-                            doc=spec.get("description", ""))
+    if not isinstance(spec, dict):
+        raise ValidationError("tool spec must be an object",
+                              code="bad_schema")
+    meta = spec.get("_meta")
+    ext = meta.get(MCP_META_HUM_KEY) if isinstance(meta, dict) \
+        else None
+    return from_json_schema(_spec_name(spec),
+                            spec.get("inputSchema") or {},
+                            doc=spec.get("description", "") or "",
+                            extension=ext)
 
 
 # --------------------------------------------------------------------------
@@ -1724,7 +2379,13 @@ def estimate_tokens(text: str) -> int:
 
 
 def token_report(tools: list) -> dict:
-    """Token cost of the same tool set in each dialect."""
+    """Token cost of the same tool set in each dialect.
+
+    Dialects are measured as exported by default (bare
+    projections; MCP carries its annotations). The ``*_lossless``
+    rows measure the opt-in ``preserve_hum=True`` forms (v3.1), so
+    the cost of carrying register/effect semantics through a
+    provider schema is a measured number, not a guess."""
     tools = _bounded_tools(tools)
     manifest = render_manifest(tools)
     report = {}
@@ -1734,7 +2395,13 @@ def token_report(tools: list) -> dict:
                 {t.name: to_json_schema(t) for t in tools})),
             ("openai", json.dumps(to_openai_tools(tools))),
             ("anthropic", json.dumps(to_anthropic_tools(tools))),
-            ("mcp", json.dumps(to_mcp_tools(tools)))]:
+            ("mcp", json.dumps(to_mcp_tools(tools))),
+            ("openai_lossless", json.dumps(
+                to_openai_tools(tools, preserve_hum=True))),
+            ("anthropic_lossless", json.dumps(
+                to_anthropic_tools(tools, preserve_hum=True))),
+            ("mcp_lossless", json.dumps(
+                to_mcp_tools(tools, preserve_hum=True)))]:
         report[label] = {"chars": len(text),
                          "est_tokens": estimate_tokens(text)}
     base = report["openai"]["est_tokens"] or 1
@@ -2662,6 +3329,18 @@ class BaseStack:
 # machines mark what they know, neighbors adopt what dominates.
 # --------------------------------------------------------------------------
 
+# Shared canonical encoder (v2.9): json.dumps builds a fresh
+# JSONEncoder per call; the encoder object is stateless across
+# encode() calls, so one instance is reused. Output is identical
+# to json.dumps(..., sort_keys=True, separators=(",", ":"),
+# ensure_ascii=False, allow_nan=False) -- pinned by equivalence
+# tests in test_hum_v29.py.
+_CANONICAL_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    allow_nan=False)
+_AUDIT_ENCODER = json.JSONEncoder(sort_keys=True, default=str)
+
+
 def _canonical(env: dict) -> bytes:
     """Strict canonical JSON: no default=str coercion (which let
     b'a' and "b'a'" collide under one signature), string keys only,
@@ -2669,7 +3348,10 @@ def _canonical(env: dict) -> bytes:
     if not isinstance(env, dict):
         raise EnvelopeError("envelope must be a JSON object",
                             code="bad_envelope")
-    body = {k: v for k, v in env.items() if k != "sig"}
+    # No copy when there is no sig to strip: check_json and the
+    # encoder never mutate their input.
+    body = env if "sig" not in env else {
+        k: v for k, v in env.items() if k != "sig"}
     # Iterative bounded walk (v1.7): deep nesting, node floods,
     # huge strings/ints refuse with a structured code instead of
     # RecursionError or an unbounded json.dumps allocation.
@@ -2681,9 +3363,7 @@ def _canonical(env: dict) -> bytes:
     except LimitsError as e:
         raise EnvelopeError(str(e), code=e.code) from e
     try:
-        raw = json.dumps(body, sort_keys=True, separators=(",", ":"),
-                         ensure_ascii=False,
-                         allow_nan=False).encode("utf-8")
+        raw = _CANONICAL_ENCODER.encode(body).encode("utf-8")
     except (ValueError, UnicodeEncodeError, RecursionError) as e:
         raise EnvelopeError(f"envelope not canonicalizable: {e}",
                             code="bad_envelope") from e
@@ -2970,7 +3650,8 @@ class Machine:
                  peer_rate=None, tool_rate=None,
                  circuit_threshold: int = 3,
                  circuit_cooldown: float = 30.0,
-                 encryption=None, require_encryption: bool = False):
+                 encryption=None, require_encryption: bool = False,
+                 observability_exporter=None):
         if not isinstance(name, str) or not name \
                 or len(name) > MAX_NAME_CHARS:
             raise ValidationError("machine name must be a bounded "
@@ -2999,14 +3680,17 @@ class Machine:
         if state_dir:
             os.makedirs(state_dir, exist_ok=True)
         self.hum = Hum(approver=approver, ledger_path=ledger,
-                       json_log=json_log, cache_ttl=cache_ttl)
+                       json_log=json_log, cache_ttl=cache_ttl,
+                       observability_exporter=observability_exporter)
         self.identity = ExternalIdentity()
         self.peers: dict = {}          # name -> directory record (data)
         self.sessions: dict = {}       # peer name -> SessionEndpoint
         self._pending_sessions: dict = {}  # peer name -> initiator
         # endpoint awaiting complete_session_hello
-        self.capabilities = ["sealed-v1", "session-v1", "padding",
-                             "sealed-stream"]
+        self.capabilities = ["sealed-v1", "session-v1", "session-v2",
+                             "padding", "sealed-stream",
+                             "alg-negotiation-v1",
+                             "pq-exchange-v1"]
         self._peer_machines: dict = {}  # name -> live Machine
         self._peer_urls: dict = {}      # name -> base URL
         self.known_definitions: dict = {}  # gossiped ToolDefs (data)
@@ -3235,6 +3919,130 @@ class Machine:
                      "identity_record": r.get("identity_record"),
                      "encryption_record": r.get("encryption_record")}
                     for r in self.directory()]}
+
+    def algorithm_hello(self, hello: dict) -> dict:
+        """Answer a session-hello algorithm negotiation (v2.3).
+
+        ``hello`` is ``{"type": "hum-session-hello", "v": 1,
+        "from": name, "algorithms": <hum-alg-offer>, ...}`` --
+        the offer rides in the session hello exactly as
+        ``hum_algorithms.attach_to_handshake`` binds it, optionally
+        identity-signed (``identity_record`` + ``identity_sig``
+        over the canonical hello, the session-handshake rule).
+        Returns the reply: our offer, the deterministic selection,
+        the transcript hash, and -- when this machine has an
+        identity -- a signed confirmation of that transcript, so
+        the initiator (Python or a compiled Go/Rust client) can
+        recompute the selection in-binary and refuse a downgraded
+        or tampered reply. Negotiation failures raise
+        ``AlgorithmError`` with their stable codes
+        (``below_policy_floor``, ``no_common_algorithm``,
+        ``pq_unavailable``, ...); nothing is selected silently.
+        ``hello["require_pq"]`` raises the floor to the hybrid PQ
+        ids for both required classes."""
+        import hum_algorithms as alg
+        if not isinstance(hello, dict) \
+                or hello.get("type") != "hum-session-hello" \
+                or hello.get("v") != 1:
+            raise ValidationError(
+                "expected a hum-session-hello v1 object",
+                code="bad_session")
+        sender = hello.get("from")
+        if not isinstance(sender, str) or not sender \
+                or len(sender) > MAX_NAME_CHARS \
+                or sender == self.name:
+            raise ValidationError(
+                "algorithm hello sender is missing or is us",
+                code="bad_session")
+        if hello.get("to") not in (None, self.name):
+            raise ValidationError(
+                "algorithm hello is addressed to someone else",
+                code="bad_session")
+        offer = hello.get("algorithms")
+        if not isinstance(offer, dict) \
+                or offer.get("from") != sender:
+            raise ValidationError(
+                "algorithm hello carries no offer from its sender",
+                code="malformed_offer")
+        record = hello.get("identity_record")
+        signature = hello.get("identity_sig")
+        if record is not None or signature is not None:
+            body = {k: v for k, v in hello.items()
+                    if k != "identity_sig"}
+            if not isinstance(record, dict) \
+                    or record.get("name") != sender \
+                    or not MachineIdentity.verify(
+                        record, _canonical(body), signature or ""):
+                raise ValidationError(
+                    "algorithm hello identity signature does not "
+                    "verify", code="bad_confirmation_signature")
+        elif self.require_identity:
+            raise ValidationError(
+                "unsigned algorithm hello at a require_identity "
+                "machine", code="bad_session")
+        policy = alg.PQ_POLICY if hello.get("require_pq") \
+            else alg.DEFAULT_POLICY
+        responder_offer = alg.local_offer(self.name)
+        result = alg.negotiate(offer, responder_offer, policy)
+        reply = {"type": "hum-session-reply", "v": 1,
+                 "from": self.name, "to": sender,
+                 "algorithms": responder_offer,
+                 "selected": dict(result.selected),
+                 "transcript_hash": result.transcript_hash,
+                 "confirmation": None}
+        if self.machine_identity is not None:
+            reply["confirmation"] = alg.make_confirmation(
+                result, self.machine_identity)
+        return reply
+
+    def pq_exchange(self, request: dict) -> dict:
+        """Answer a hybrid PQ exchange (v2.8, POST /hum/pq-exchange).
+
+        The initiator (Python or the compiled Go client, which
+        performs ML-KEM-768 + ML-DSA-65 in-binary) sends a signed
+        ``hum-pq-exchange`` carrying its hybrid KEM share, hybrid
+        signature public material, and the negotiated selection +
+        transcript hash from ``algorithm_hello``. This machine
+        verifies the hybrid signature and the hybrid floor,
+        encapsulates/agrees, combines bound to the transcript,
+        and replies with its ciphertext-form share, a proof over
+        the combined secret, and its own hybrid signature
+        (``hum_algorithms.respond_pq_exchange``). A weaker
+        selection, a bad signature, or a malformed share fails
+        closed with its stable code; no secret crosses the wire.
+
+        Identity: a non-ephemeral initiator Ed25519 record is
+        TOFU-pinned (a changed fingerprint for a pinned name is
+        ``identity_changed``, a revoked one refused); an
+        ephemeral identity is labelled in the signed request and
+        is refused at a ``require_identity`` machine. The ML-DSA
+        component is ephemeral per exchange on both sides."""
+        import hum_algorithms as alg
+        if isinstance(request, dict) \
+                and isinstance(request.get("from"), str):
+            sender = request["from"]
+            signature_public = request.get("signature_public")
+            record = signature_public.get("ed25519_record") \
+                if isinstance(signature_public, dict) else None
+            if request.get("identity_ephemeral") is True:
+                if self.require_identity:
+                    raise ValidationError(
+                        "ephemeral-identity pq exchange at a "
+                        "require_identity machine",
+                        code="bad_session",
+                        hint="Sign the exchange with a long-term "
+                             "Ed25519 identity (--identity-key).")
+            elif isinstance(record, dict) \
+                    and record.get("name") == sender:
+                # TOFU pin / changed-identity / revocation checks,
+                # same rule as signed session hellos. The hybrid
+                # signature itself is verified inside
+                # respond_pq_exchange before anything is derived;
+                # pinning first only records which key must sign.
+                self.trust.pin(record)
+        return alg.respond_pq_exchange(
+            request, self.name,
+            responder_identity=self.machine_identity)
 
     def register_peer(self, peer, url: Optional[str] = None) -> dict:
         """Add a peer to the directory. ``peer`` may be a Machine, a
@@ -3836,7 +4644,8 @@ class Machine:
 
     def start_session_hello(self, peer_name: str,
                             max_messages: int = 100,
-                            max_age: float = 3600) -> dict:
+                            max_age: float = 3600,
+                            negotiation=None) -> dict:
         """Initiator side for transports carrying hellos: returns
         the hello dict to send the peer (signed when we have an
         identity, JSON-safe either way); finish with
@@ -3866,7 +4675,8 @@ class Machine:
             old.close()
         endpoint = SessionEndpoint(self.name, peer_name,
                                    max_messages=max_messages,
-                                   max_age=max_age)
+                                   max_age=max_age,
+                                   negotiation=negotiation)
         try:
             hello = self._sign_session_message(endpoint.start())
         except BaseException:
@@ -3902,7 +4712,8 @@ class Machine:
 
     def accept_session_hello(self, hello: dict,
                              max_messages: int = 100,
-                             max_age: float = 3600) -> dict:
+                             max_age: float = 3600,
+                             negotiation=None) -> dict:
         """Responder side for transports carrying hellos. The
         initiator's identity is verified against our pin (TOFU on
         first handshake) before a session is installed, and an
@@ -3926,7 +4737,8 @@ class Machine:
                      "close_session(peer) before re-establishing.")
         endpoint = SessionEndpoint(self.name, sender,
                                    max_messages=max_messages,
-                                   max_age=max_age)
+                                   max_age=max_age,
+                                   negotiation=negotiation)
         try:
             reply = self._sign_session_message(endpoint.accept(hello))
         except BaseException:
@@ -4005,7 +4817,9 @@ class Machine:
 
     def establish_session(self, peer: "Machine",
                           max_messages: int = 100,
-                          max_age: float = 3600) -> str:
+                          max_age: float = 3600,
+                          negotiation=None,
+                          negotiate_algorithms: bool = False) -> str:
         """Forward-secret session with a peer Machine, run through
         the same signed transport path (start/accept/complete) an
         external carrier would use. Each side with an identity
@@ -4018,21 +4832,47 @@ class Machine:
         no identity and no pin establish unauthenticated, as in
         v0.8; a one-sided identity authenticates that side only
         unless the other side pins or requires it. Returns the
-        negotiated mode: 'session-v1', or 'sealed-v1' fallback
-        when the peer does not advertise sessions."""
+        negotiated mode: 'session-v1' (unnegotiated derivation,
+        explicitly labelled on the endpoint), 'session-v2' when
+        ``negotiation`` (a NegotiationResult / transcript hash /
+        context) is supplied or ``negotiate_algorithms=True``
+        runs algorithm negotiation first and binds the transcript
+        into both sides' key derivation, or 'sealed-v1' fallback
+        when the peer does not advertise sessions.  A negotiated
+        establishment against a peer without session-v2 refuses
+        (``downgrade_stripped``) instead of falling back."""
+        if negotiate_algorithms and negotiation is None:
+            import hum_algorithms as _alg
+            negotiation = _alg.negotiate(
+                _alg.local_offer(self.name),
+                _alg.local_offer(peer.name))
         mode = negotiate_session(self.capabilities,
                                  getattr(peer, "capabilities", []))
-        if mode != "session-v1":
+        if mode == "sealed-v1":
+            if negotiation is not None:
+                raise EncryptionError(
+                    "negotiated session requires session-v2; peer "
+                    "does not advertise sessions",
+                    code="downgrade_stripped")
             return mode
+        if negotiation is not None and mode != "session-v2":
+            raise EncryptionError(
+                "negotiated session requires session-v2; peer "
+                "advertises only session-v1, refusing downgrade",
+                code="downgrade_stripped")
+        mode = "session-v2" if negotiation is not None \
+            else "session-v1"
         # Owner-initiated (re-)establishment replaces any live
         # session on both sides; transport hellos never do.
         self.close_session(peer.name)
         peer.close_session(self.name)
         try:
             hello = self.start_session_hello(
-                peer.name, max_messages=max_messages, max_age=max_age)
+                peer.name, max_messages=max_messages, max_age=max_age,
+                negotiation=negotiation)
             reply = peer.accept_session_hello(
-                hello, max_messages=max_messages, max_age=max_age)
+                hello, max_messages=max_messages, max_age=max_age,
+                negotiation=negotiation)
             self.complete_session_hello(reply)
         except BaseException:
             self.close_session(peer.name)
@@ -4744,6 +5584,14 @@ def serve_machine(machine: "Machine", host: str = "127.0.0.1",
     """Start HTTP transport for a Machine. Returns (server, port).
 
     POST /hum        one envelope in, one reply envelope out.
+    POST /hum/alg-hello  session-hello algorithm negotiation
+                     (Machine.algorithm_hello): offer in, offer +
+                     selection + transcript + signed confirmation
+                     out; the initiator verifies before trusting.
+    POST /hum/pq-exchange  hybrid PQ exchange
+                     (Machine.pq_exchange): signed hybrid KEM
+                     share in, ciphertext share + combined-secret
+                     proof + hybrid signature out (v2.8).
     POST /hum/stream one envelope in, chunked NDJSON reply envelopes
                      out ({"event": "item"|"end"|"error", ...} per line)
                      for .chan channel tools. Items are written as the
@@ -4850,7 +5698,9 @@ def serve_machine(machine: "Machine", host: str = "127.0.0.1",
                 _slots.release()
 
         def _post(self):
-            if self.path not in ("/hum", "/hum/stream"):
+            if self.path not in ("/hum", "/hum/stream",
+                                 "/hum/alg-hello",
+                                 "/hum/pq-exchange"):
                 return self._send({"error": "not found"}, 404)
             lengths = self.headers.get_all("Content-Length") or []
             if len(lengths) > 1:
@@ -4871,12 +5721,24 @@ def serve_machine(machine: "Machine", host: str = "127.0.0.1",
                         {"error": "truncated body",
                          "code": "bad_request"}, 400)
                 env = _json.loads(raw or b"{}")
+                if self.path == "/hum/alg-hello":
+                    return self._send(machine.algorithm_hello(env))
+                if self.path == "/hum/pq-exchange":
+                    return self._send(machine.pq_exchange(env))
                 if self.path == "/hum/stream":
                     return self._stream(env)
                 self._send(machine.receive(env))
             except HumError as e:  # fail closed, tell the truth
                 self._send({"hum": ENVELOPE_VERSION, "from": machine.name,
                             **e.to_dict()}, 400)
+            except IdentityError as e:
+                # Algorithm negotiation failures keep their stable
+                # codes (below_policy_floor, pq_unavailable, ...)
+                # instead of collapsing to internal_error.
+                self._send({"hum": ENVELOPE_VERSION,
+                            "from": machine.name,
+                            "error": str(e)[:1024],
+                            "code": e.code}, 400)
             except (ValueError, RecursionError) as e:
                 self._send({"hum": ENVELOPE_VERSION, "from": machine.name,
                             "error": "malformed envelope JSON",
@@ -5309,6 +6171,84 @@ def remote_handshake(url: str, timeout: float = 15.0, tls_verify=True,
     return record
 
 
+def negotiate_algorithms_remote(url: str, name: str, *,
+                                require_pq: bool = False,
+                                identity=None,
+                                timeout: float = 15.0,
+                                tls_verify=True,
+                                tls_cafile: Optional[str] = None) -> dict:
+    """Session-hello algorithm negotiation with a live machine.
+
+    Sends our offer in a hum-session-hello to POST /hum/alg-hello
+    (identity-signed when ``identity`` is given), then verifies
+    the reply the way the compiled clients do in-binary: the
+    selection is recomputed from both offers under our policy
+    floor, the transcript hash must match, and a signed
+    confirmation, when present, must verify. A downgraded or
+    tampered selection raises ``AlgorithmError``
+    (``downgrade_stripped`` / ``transcript_mismatch`` /
+    ``below_policy_floor``) -- never a silent weaker session.
+    Returns the verified reply dict."""
+    import json as _json
+    import urllib.error
+    import urllib.request
+    import hum_algorithms as alg
+    timeout = _check_timeout(timeout)
+    if not isinstance(url, str) or len(url) > 8192:
+        raise ValidationError("remote url out of bounds",
+                              code="bad_url")
+    offer = alg.local_offer(name)
+    hello = {"type": "hum-session-hello", "v": 1, "from": name,
+             "algorithms": offer, "require_pq": bool(require_pq)}
+    if identity is not None:
+        hello["identity_record"] = identity.public_record()
+        hello["identity_sig"] = identity.sign(_canonical(hello))
+    body = _canonical(hello)
+    ctx = _client_ssl_context(tls_verify, tls_cafile) \
+        if url.lower().startswith("https://") else None
+    request = urllib.request.Request(
+        url.rstrip("/") + "/hum/alg-hello", data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout,
+                                    context=ctx) as resp:
+            data = resp.read(MAX_CANONICAL_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        data = exc.read(MAX_CANONICAL_BYTES + 1)
+    if len(data) > MAX_CANONICAL_BYTES:
+        raise HumError("algorithm reply exceeds size bound",
+                       code="result_too_large")
+    try:
+        reply = _json.loads(data)
+    except (ValueError, RecursionError) as e:
+        raise HumError(f"algorithm reply malformed: {e}",
+                       code="bad_reply") from e
+    if not isinstance(reply, dict):
+        raise HumError("algorithm reply malformed", code="bad_reply")
+    if "error" in reply:
+        raise _error_from_reply(reply)
+    policy = alg.PQ_POLICY if require_pq else alg.DEFAULT_POLICY
+    expected = alg.negotiate(offer, reply.get("algorithms"), policy)
+    if reply.get("selected") != expected.selected \
+            or reply.get("transcript_hash") \
+            != expected.transcript_hash:
+        weaker = any(
+            alg.lookup((reply.get("selected") or {}).get(purpose))
+            is None
+            or alg.lookup(reply["selected"][purpose]).strength
+            < alg.REGISTRY[expected.selected[purpose]].strength
+            for purpose in expected.selected)
+        raise alg.AlgorithmError(
+            "peer selection does not match the offers",
+            code="downgrade_stripped" if weaker
+            else "transcript_mismatch")
+    confirmation = reply.get("confirmation")
+    if confirmation is not None:
+        alg.verify_confirmation(confirmation, expected=expected)
+    return reply
+
+
 # --------------------------------------------------------------------------
 # Loop 12: the White Encyclopedia — auditable forever
 #
@@ -5518,7 +6458,7 @@ def _read_input(path):
 
 
 def main(argv=None) -> int:
-    """hum CLI: manifest / inspect / serve / handshake / call / stream / version."""
+    """hum CLI: manifest / inspect / serve / mcp / handshake / call / stream / version."""
     import argparse
     import sys
     parser = argparse.ArgumentParser(
@@ -5550,7 +6490,22 @@ def main(argv=None) -> int:
     p_srv.add_argument("--secret-env", default=None,
                        help="env var holding the HMAC secret; envelopes "
                        "must then be signed")
+    p_srv.add_argument("--state-dir", default=None,
+                       help="machine state directory (identity, "
+                       "ledger, trust pins persist there)")
 
+    p_mcp = sub.add_parser(
+        "mcp", help="serve a machine as an MCP server (stdio "
+                    "JSON-RPC; tools/list + tools/call through "
+                    "the approval spine)")
+    p_mcp.add_argument("--name", default="machine")
+    p_mcp.add_argument("--base", type=int, default=9)
+    p_mcp.add_argument(
+        "--approve-writes", action="store_true",
+        help="owner approval for .san/write tools: approve every "
+             "write call (default: no approver, writes fail "
+             "closed). The approver is the owner running this "
+             "command; the MCP client cannot grant it.")
     p_hs = sub.add_parser("handshake", help="handshake a remote machine")
     p_hs.add_argument("url")
     p_hs.add_argument("--timeout", type=float, default=15.0)
@@ -5618,6 +6573,35 @@ def main(argv=None) -> int:
     p_h2.add_argument("harness2_args", nargs=argparse.REMAINDER,
                       help="import|improve DIR [--task T] [--approve] "
                            "[--json] (see hum_harness2)")
+    p_bak = sub.add_parser(
+        "backup", help="signed, hash-chained backup of machine "
+        "state (private identity files excluded by design)")
+    p_bak.add_argument("--state-dir", required=True)
+    p_bak.add_argument("--out", required=True,
+                       help="archive file to write")
+    p_bak.add_argument("--tick", type=int, default=0,
+                       help="logical creation tick")
+    p_res = sub.add_parser(
+        "restore", help="restore a verified backup into a state "
+        "directory (a write: requires --yes)")
+    p_res.add_argument("--backup", required=True)
+    p_res.add_argument("--state-dir", required=True)
+    p_res.add_argument("--yes", action="store_true",
+                       help="owner approval for this restore")
+    p_res.add_argument("--force", action="store_true",
+                       help="overwrite a non-empty state directory")
+    p_res.add_argument("--allow-unsigned", action="store_true",
+                       help="accept an unsigned archive")
+    p_dep = sub.add_parser(
+        "deploy", help="render a deployment artifact template "
+        "(dockerfile|systemd|launchd); renders only, deploys "
+        "nothing")
+    p_dep.add_argument("kind",
+                       choices=("dockerfile", "systemd", "launchd"))
+    p_dep.add_argument("--name", default="machine")
+    p_dep.add_argument("--port", type=int, default=8909)
+    sub.add_parser("drills", help="run the chaos drill suite and "
+                   "print measured outcomes as JSON")
     sub.add_parser("version", help="print version")
     args = parser.parse_args(argv)
 
@@ -5745,6 +6729,47 @@ def main(argv=None) -> int:
                                    target=args.target)
             print(out)
             return 0
+        if args.command == "backup":
+            from hum_deploy import create_backup, write_backup
+            # Sign with the persisted identity without starting a
+            # machine (starting one would append to the ledger
+            # being backed up).
+            identity = None
+            if os.path.exists(os.path.join(args.state_dir,
+                                           "identity.json")):
+                from hum_identity import MachineIdentity
+                identity = MachineIdentity.load(args.state_dir)
+            archive = create_backup(args.state_dir,
+                                    identity=identity,
+                                    created_tick=args.tick)
+            write_backup(archive, args.out)
+            print(json.dumps(
+                {"backup": args.out, "machine": archive["machine"],
+                 "entries": [e["name"] for e in archive["entries"]],
+                 "excluded": archive["excluded"],
+                 "head": archive["head"],
+                 "signed": archive["sig"] is not None}, indent=2))
+            return 0
+        if args.command == "restore":
+            from hum_deploy import read_backup, restore_backup
+            archive = read_backup(args.backup)
+            report = restore_backup(
+                archive, args.state_dir,
+                approver=(lambda r: True) if args.yes else None,
+                force=args.force,
+                allow_unsigned=args.allow_unsigned)
+            print(json.dumps(report, indent=2, default=str))
+            return 0
+        if args.command == "deploy":
+            from hum_deploy import render_deploy_artifact
+            print(render_deploy_artifact(args.kind, name=args.name,
+                                         port=args.port), end="")
+            return 0
+        if args.command == "drills":
+            from hum_deploy import run_chaos_drills
+            report = run_chaos_drills()
+            print(json.dumps(report, indent=2))
+            return 0 if report["passed"] else 1
         if args.command in (None, "version"):
             print(f"hum {__version__} (envelope {ENVELOPE_VERSION})")
             return 0
@@ -5777,7 +6802,8 @@ def main(argv=None) -> int:
                     f"env var {args.secret_env} is not set",
                     code="missing_secret")
             machine = Machine(args.name, base=args.base, secret=secret,
-                              require_signature=bool(secret))
+                              require_signature=bool(secret),
+                              state_dir=args.state_dir)
             machine.register_tool(web_fetch)
             server, port = serve_machine(machine, host=args.host,
                                          port=args.port)
@@ -5788,6 +6814,19 @@ def main(argv=None) -> int:
             except KeyboardInterrupt:
                 pass
             return 0
+        if args.command == "mcp":
+            # Import the library module explicitly: under
+            # `python -m hum` this file is __main__, and the MCP
+            # server must share class identity with hum_mcp's
+            # `import hum`.
+            import hum as _hum_module
+            from hum_mcp import serve_mcp_stdio
+            machine = _hum_module.Machine(
+                args.name, base=args.base,
+                approver=(lambda tool, bound: True)
+                if args.approve_writes else None)
+            machine.register_tool(_hum_module.web_fetch)
+            return serve_mcp_stdio(machine)
         if args.command == "handshake":
             print(json.dumps(remote_handshake(args.url, args.timeout),
                              indent=2))

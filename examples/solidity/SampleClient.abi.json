@@ -1,0 +1,557 @@
+[
+  {
+    "inputs": [
+      {
+        "name": "initialOwner",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "caller",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "name": "tool",
+        "type": "string"
+      },
+      {
+        "indexed": false,
+        "name": "register",
+        "type": "string"
+      },
+      {
+        "indexed": false,
+        "name": "argsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "AuditCall",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "requestId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "requester",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "name": "argsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "WriteRequested",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "requestId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "approver",
+        "type": "address"
+      }
+    ],
+    "name": "WriteApproved",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "requestId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "approver",
+        "type": "address"
+      }
+    ],
+    "name": "WriteRejected",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "requestId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "executor",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "name": "argsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "WriteExecuted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "subscriptionId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "subscriber",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "name": "argsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "ChannelSubscribed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "subscriptionId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "name": "caller",
+        "type": "address"
+      }
+    ],
+    "name": "ChannelCancelled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "currentOwner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "pendingOwner",
+        "type": "address"
+      }
+    ],
+    "name": "OwnershipProposed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "name": "previousOwner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "name": "newOwner",
+        "type": "address"
+      }
+    ],
+    "name": "OwnershipTransferred",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "NotOwner",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ZeroOwner",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NotPendingOwner",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "toolId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "CapabilityDenied",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "UnknownWriteRequest",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "WriteNotApproved",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "WriteAlreadyExecuted",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "WriteAlreadyRejected",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "subscriptionId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "UnknownSubscription",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "name": "subscriptionId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "NotSubscriber",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "owner",
+    "outputs": [
+      {
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "pendingOwner",
+    "outputs": [
+      {
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "newPendingOwner",
+        "type": "address"
+      }
+    ],
+    "name": "proposeOwner",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "acceptOwnership",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "approveWrite",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "rejectWrite",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "executeWrite",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "subscriptionId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "cancelSubscription",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "getWriteRequest",
+    "outputs": [
+      {
+        "name": "requester",
+        "type": "address"
+      },
+      {
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "name": "argsHash",
+        "type": "bytes32"
+      },
+      {
+        "name": "approved",
+        "type": "bool"
+      },
+      {
+        "name": "rejected",
+        "type": "bool"
+      },
+      {
+        "name": "executed",
+        "type": "bool"
+      },
+      {
+        "name": "exists",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "subscriptionId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "getSubscription",
+    "outputs": [
+      {
+        "name": "subscriber",
+        "type": "address"
+      },
+      {
+        "name": "toolId",
+        "type": "bytes32"
+      },
+      {
+        "name": "argsHash",
+        "type": "bytes32"
+      },
+      {
+        "name": "active",
+        "type": "bool"
+      },
+      {
+        "name": "exists",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "url",
+        "type": "string"
+      },
+      {
+        "name": "timeout",
+        "type": "string"
+      }
+    ],
+    "name": "fetchUrl",
+    "outputs": [
+      {
+        "name": "",
+        "type": "string"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "query",
+        "type": "string"
+      },
+      {
+        "name": "limit",
+        "type": "int256"
+      }
+    ],
+    "name": "searchNotes",
+    "outputs": [
+      {
+        "name": "",
+        "type": "string"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "title",
+        "type": "string"
+      },
+      {
+        "name": "body",
+        "type": "string"
+      }
+    ],
+    "name": "writeNote",
+    "outputs": [
+      {
+        "name": "requestId",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "topic",
+        "type": "string"
+      }
+    ],
+    "name": "subscribeFeed",
+    "outputs": [
+      {
+        "name": "subscriptionId",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "text",
+        "type": "string"
+      }
+    ],
+    "name": "summarize",
+    "outputs": [
+      {
+        "name": "",
+        "type": "string"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  }
+]

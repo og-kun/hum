@@ -1,0 +1,1 @@
+{"args": {"channel": "ante"}, "base": 9, "from": "machine-a", "hum": "0.2", "identity": 0, "no0nce": "fuzz-nonce-1", "register": ".kun", "tool": "fetch_signal", "ts": 1700000000}
