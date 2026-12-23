@@ -1,0 +1,597 @@
+{
+  "suite": "hum-l3-decision-vectors",
+  "version": "0.1.0",
+  "manifests": {
+    "l3": "agent l3 base 9\nowner approval exact-args single-use\n.chan log_skip(reason: string) -> object { stream skipped }\n.kun get_note(id: string, unlocked: boolean = false) -> object | err(not_found|locked) { read note } [guard unlocked, cap id<=8, on_err log_skip]\n.kun list_notes(limit: integer = 50) -> array { list notes } [cap limit<=100]\n.kun get_mode(mode: string) -> object { read mode } [guard mode in live|draft]\n.san write_note(title: string, body: string, mode: string) -> boolean | err { write note } [guard mode==live, cap title<=10, cap body<=20, on_err log_skip]\n.san move_value(account: string, amount: integer) -> boolean { move value } [guard amount<=state.balance, guard amount>0, cap amount<=1000]\n"
+  },
+  "ordering": [
+    "unknown_tool",
+    "bad_args",
+    "guard_failed",
+    "cap_exceeded",
+    "approval_required",
+    "error/ok"
+  ],
+  "audit": {
+    "hash_chain": true,
+    "args_hashed_not_stored": true,
+    "every_decision_recorded": true
+  },
+  "vectors": [
+    {
+      "id": "read-ok",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": 10
+      },
+      "approved": false,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "read-default",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {},
+      "approved": false,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "unknown-tool",
+      "manifest": "l3",
+      "tool": "delete_all",
+      "args": {},
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "unknown_tool",
+        "audit_event": "refused"
+      },
+      "note": ""
+    },
+    {
+      "id": "bad-type",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": "10"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "bool-as-int",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "unknown-arg",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": 1,
+        "balance": 999
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "missing-arg",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {},
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-truthy-fail",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-truthy-pass",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a",
+        "unlocked": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-before-cap",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "123456789"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "guard precedes cap"
+    },
+    {
+      "id": "cap-after-guard",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "123456789",
+        "unlocked": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "cap_exceeded",
+        "audit_event": "refused"
+      },
+      "note": ""
+    },
+    {
+      "id": "cap-boundary",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": 100
+      },
+      "approved": false,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "cap-over",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": 101
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "cap_exceeded",
+        "audit_event": "refused"
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-in-pass",
+      "manifest": "l3",
+      "tool": "get_mode",
+      "args": {
+        "mode": "draft"
+      },
+      "approved": false,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-in-fail",
+      "manifest": "l3",
+      "tool": "get_mode",
+      "args": {
+        "mode": "archived"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-in-no-coerce",
+      "manifest": "l3",
+      "tool": "get_mode",
+      "args": {
+        "mode": 1
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "write-no-approval",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "t",
+        "body": "b",
+        "mode": "live"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "approval_required",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "write-approved",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "t",
+        "body": "b",
+        "mode": "live"
+      },
+      "approved": true,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": ""
+    },
+    {
+      "id": "guard-before-approval",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "t",
+        "body": "b",
+        "mode": "draft"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "cap-before-approval",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "12345678901",
+        "body": "b",
+        "mode": "live"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "cap_exceeded",
+        "audit_event": "refused"
+      },
+      "note": ""
+    },
+    {
+      "id": "state-guard-pass",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": 50
+      },
+      "approved": true,
+      "expected": {
+        "ok": true,
+        "code": "ok",
+        "audit_event": "allowed"
+      },
+      "note": "",
+      "state": {
+        "balance": 50
+      }
+    },
+    {
+      "id": "state-guard-fail",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": 51
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "",
+      "state": {
+        "balance": 50
+      }
+    },
+    {
+      "id": "state-missing",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": 1
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": ""
+    },
+    {
+      "id": "caller-balance-refused",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": 1,
+        "balance": 999
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "bad_args",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "",
+      "state": {
+        "balance": 0
+      }
+    },
+    {
+      "id": "amount-zero",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": 0
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "",
+      "state": {
+        "balance": 10
+      }
+    },
+    {
+      "id": "amount-negative",
+      "manifest": "l3",
+      "tool": "move_value",
+      "args": {
+        "account": "a",
+        "amount": -1
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "",
+      "state": {
+        "balance": 10
+      }
+    },
+    {
+      "id": "err-declared",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a",
+        "unlocked": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "err:not_found",
+        "audit_event": "error",
+        "ran": true,
+        "on_err": "log_skip"
+      },
+      "note": "",
+      "outcome": {
+        "error": "not_found"
+      }
+    },
+    {
+      "id": "err-declared-2",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a",
+        "unlocked": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "err:locked",
+        "audit_event": "error",
+        "ran": true,
+        "on_err": "log_skip"
+      },
+      "note": "",
+      "outcome": {
+        "error": "locked"
+      }
+    },
+    {
+      "id": "err-undeclared",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a",
+        "unlocked": true
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "undeclared_error",
+        "audit_event": "refused",
+        "ran": true
+      },
+      "note": "",
+      "outcome": {
+        "error": "exploded"
+      }
+    },
+    {
+      "id": "err-no-union",
+      "manifest": "l3",
+      "tool": "list_notes",
+      "args": {
+        "limit": 1
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "undeclared_error",
+        "audit_event": "refused",
+        "ran": true
+      },
+      "note": "",
+      "outcome": {
+        "error": "exploded"
+      }
+    },
+    {
+      "id": "err-bare-any",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "t",
+        "body": "b",
+        "mode": "live"
+      },
+      "approved": true,
+      "expected": {
+        "ok": false,
+        "code": "err:anything",
+        "audit_event": "error",
+        "ran": true,
+        "on_err": "log_skip"
+      },
+      "note": "",
+      "outcome": {
+        "error": "anything"
+      }
+    },
+    {
+      "id": "err-after-approval-gate",
+      "manifest": "l3",
+      "tool": "write_note",
+      "args": {
+        "title": "t",
+        "body": "b",
+        "mode": "live"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "approval_required",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "error path never bypasses approval",
+      "outcome": {
+        "error": "x"
+      }
+    },
+    {
+      "id": "err-after-guard",
+      "manifest": "l3",
+      "tool": "get_note",
+      "args": {
+        "id": "a"
+      },
+      "approved": false,
+      "expected": {
+        "ok": false,
+        "code": "guard_failed",
+        "audit_event": "refused",
+        "ran": false
+      },
+      "note": "",
+      "outcome": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

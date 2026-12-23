@@ -1,0 +1,12 @@
+{
+  "name": "hum-adapters",
+  "private": true,
+  "type": "module",
+  "scripts": { "test:solidity": "node contracts/test_humgate.mjs" },
+  "devDependencies": {
+    "@ethereumjs/util": "^10.0.0",
+    "@ethereumjs/vm": "^10.0.0",
+    "ethers": "^6.0.0",
+    "solc": "0.8.26"
+  }
+}
