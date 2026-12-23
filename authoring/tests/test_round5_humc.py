@@ -25,7 +25,8 @@ class VerbInferenceTests(unittest.TestCase):
                 compile_source(src)
         # Explicit on-record effect still resolves misleading verbiage.
         doc = compile_source(
-            ".kun fetch_delete_x() { fetch } [effect read]\n")
+            "owner approval exact-args\n"
+            ".san fetch_delete_x() { fetch } [effect read]\n")
         self.assertEqual(doc["tools"][0]["effect"], "read")
 
     def test_morphological_lead_verbs(self):
@@ -115,7 +116,11 @@ class ApprovalAndNameTests(unittest.TestCase):
         with self.assertRaises(CompileError):
             compile_source(
                 "owner approval exact-args single-use\n"
-                ".san write_x() { write } [approval each-time]\n")
+                ".san write_x() { write } [approval exact-args]\n")
+        # each-time consumes like single-use: equal rank, allowed.
+        compile_source(
+            "owner approval exact-args single-use\n"
+            ".san write_x() { write } [approval each-time]\n")
         # Stronger than the default is fine.
         doc = compile_source(
             "owner approval each-time\n"
@@ -203,7 +208,7 @@ class CanonicalAndAuditTests(unittest.TestCase):
                 lambda d: d["policy"].__setitem__("write_x", {}),
                 lambda d: d["policy"]["write_x"].__setitem__(
                     "approval", None),
-                lambda d: d["tools"][0].__setitem__("effect", "read")):
+                lambda d: d["tools"][0].__setitem__("register", ".kun")):
             doc = copy.deepcopy(self.doc)
             mutate(doc)
             with self.assertRaises(ValueError):
@@ -295,7 +300,7 @@ class DiffAndSimulateTests(unittest.TestCase):
 
     def test_simulate_refuses_bad_logos_and_on_err(self):
         doc = compile_source(
-            ".chan log_x(r: string) { stream }\n"
+            ".chan log_x(r: string) { stream } [effect channel]\n"
             ".kun get_x() -> object | err(a) { get } [on_err log_x]\n")
         bad = copy.deepcopy(doc)
         bad["policy"]["get_x"]["logos_params"] = ["nope"]
@@ -311,7 +316,7 @@ class DiffAndSimulateTests(unittest.TestCase):
         doc = compile_source(
             "owner boss\nowner approval each-time\n"
             ".san write_x() { write }\n")
-        doc["tools"][0]["effect"] = "read"
+        doc["tools"][0]["register"] = ".kun"
         with self.assertRaises(ValueError):
             OwnerAuthority("boss").issue(doc, "write_x", {}, "boss")
 
@@ -325,7 +330,7 @@ class CliTests(unittest.TestCase):
                         ".san write_x(amount: integer) { write } "
                         "[guard amount<=state.balance]\n")
             return main(["call", path, "write_x",
-                         "--approve-as", "boss",
+                         "--approve-as", "boss", "--transport", "local-asserted", "--audit", "ephemeral", "--state-version", "1",
                          "--args", args_json, "--state", state_json])
 
     def test_cli_duplicate_json_keys_refused(self):

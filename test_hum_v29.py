@@ -175,7 +175,7 @@ class TestOptimisationEquivalence(unittest.TestCase):
             lead = words[0] if words else ""
             expected = ("write" if lead in hum.WRITE_VERBS else
                         "channel" if lead in hum.CHANNEL_VERBS else
-                        "read")
+                        "read" if lead in hum.READ_VERBS else "write")  # unknown gated, round 7
             self.assertEqual(hum.infer_effect(name), expected)
 
     def test_audit_entry_hash_reference(self):

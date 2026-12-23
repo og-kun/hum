@@ -2,6 +2,6 @@
 agent field-notes base 9
 owner approval exact-args single-use
 
-.chan log_skip(reason: string) -> object { stream skipped work }
+.chan log_skip(reason: string) -> object { stream skipped work } [effect channel]
 .kun get_note(id: string) -> object | err(not_found|locked) { read one note } [cap id<=64, on_err log_skip]
 .san write_note(title: string, body: string) -> boolean | err { write a note } [cap body<=65536, on_err log_skip]

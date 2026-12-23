@@ -33,7 +33,8 @@ def run(path=ROOT / "conformance" / "l3-decisions.json"):
         ok, code, _msg = humc.simulate_call(
             manifest, vec["tool"], vec["args"], audit,
             approval=grant, authority=authority,
-            outcome=vec.get("outcome"), state=vec.get("state"))
+            outcome=vec.get("outcome"), state=vec.get("state") or {},
+            state_version=1)  # harness-asserted snapshot, round 7
         exp = vec["expected"]
         got = {"ok": ok, "code": code}
         if len(audit.entries) != 1:
@@ -44,9 +45,8 @@ def run(path=ROOT / "conformance" / "l3-decisions.json"):
         if "ran" in exp: got["ran"] = detail.get("ran")
         if "on_err" in exp: got["on_err"] = detail.get("on_err")
         # audit invariants: hash chain genesis + args hashed not stored
-        blob = humc._canon_json({k: entry[k] for k in ("seq", "event", "tool", "detail", "prev")}).encode()
-        if hashlib.sha256(blob).hexdigest() != entry["hash"]:
-            failures.append((vec["id"], "audit hash mismatch")); continue
+        if not audit.verify():
+            failures.append((vec["id"], "audit HMAC chain mismatch")); continue
         if entry["prev"] != "0" * 64:
             failures.append((vec["id"], "audit prev not genesis")); continue
         if any(isinstance(v, (dict, list)) for v in detail.values()):

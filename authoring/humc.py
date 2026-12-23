@@ -52,9 +52,11 @@ import unicodedata
 from fractions import Fraction
 
 REGISTERS = (".san", ".kun", ".chan", ".hum")
-REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
+REGISTER_EFFECT = {".kun": "read", ".chan": "channel"}  # .san: any effect, approval-gated
 EFFECTS = ("read", "write", "channel")
-APPROVAL_MODES = ("exact-args single-use", "exact-args", "each-time")
+APPROVAL_MODES = ("exact-args single-use", "each-time", "exact-args")
+APPROVAL_RANK = {"exact-args single-use": 3, "each-time": 3,
+                 "exact-args": 2}
 KNOWN_TYPES = {"string", "integer", "number", "boolean", "array",
                "object", "any"}
 
@@ -198,7 +200,8 @@ def infer_effect(name, doc=""):
     table verb in the doc (get_x { delete everything } is not a
     read). A weaker lead verb never masks a stronger one; the
     author resolves misleading verbiage with [effect ...] on the
-    record. Unlisted verbiage still defaults to read."""
+    record. Unlisted verbiage is "unknown", never read: unknown
+    must not equal ungated (round 7)."""
     words = _name_words(name)
     effects = set()
     if words:
@@ -218,7 +221,7 @@ def infer_effect(name, doc=""):
     for effect in ("write", "channel", "read"):
         if effect in effects:
             return effect
-    return "read"
+    return "unknown"
 
 
 _ERR_CODE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -810,11 +813,13 @@ def _parse_guard(clause, line_no, param_types):
 
 
 def _parse_clauses(raw, line_no, param_types):
-    """Return (effect_override, approval_mode, caps, guards, on_err)."""
+    """Return (effect_override, approval, caps, guards, on_err,
+    stateless)."""
     effect_override, approval, caps, guards, on_err = \
         None, None, [], [], None
+    stateless = False
     if raw is None:
-        return effect_override, approval, caps, guards, on_err
+        return effect_override, approval, caps, guards, on_err, stateless
     if not raw.strip() or any(not c.strip() for c in raw.split(",")):
         raise CompileError(line_no, "empty clause segment "
                            "([] and trailing/double commas are "
@@ -889,6 +894,10 @@ def _parse_clauses(raw, line_no, param_types):
                         f"fit type {param_types[m.group('param')]}")
             caps.append({"kind": "allowlist", "param": m.group("param"),
                          "values": vals})
+        elif clause == "stateless":
+            if stateless:
+                raise CompileError(line_no, "duplicate stateless clause")
+            stateless = True
         elif clause.startswith("guard ") or clause == "guard":
             guards.append(_parse_guard(clause, line_no, param_types))
         elif clause.startswith("on_err "):
@@ -904,7 +913,7 @@ def _parse_clauses(raw, line_no, param_types):
             raise CompileError(line_no, f"unknown clause: {clause!r} "
                                "(known: effect, approval, cap, guard, "
                                "on_err)")
-    return effect_override, approval, caps, guards, on_err
+    return effect_override, approval, caps, guards, on_err, stateless
 
 
 def _layers(effect, guards=()):
@@ -1027,7 +1036,7 @@ def compile_source(text):
         seen.add(_name_key(name))
         params = _parse_params(m.group("params"), line_no)
         doc = (m.group("doc") or "").strip()
-        override, approval, caps, guards, on_err = _parse_clauses(
+        override, approval, caps, guards, on_err, stateless = _parse_clauses(
             m.group("clauses"), line_no, {p["name"]: p["type"] for p in params})
         returns, error_codes = _parse_returns(m.group("returns"),
                                               line_no)
@@ -1039,27 +1048,42 @@ def compile_source(text):
         if on_err == name:
             raise CompileError(line_no, "on_err may not route to itself")
 
-        # Register declares the effect; inference must not contradict.
-        declared = REGISTER_EFFECT.get(reg)
+        # Register declares posture. .kun=read, .chan=channel;
+        # .san = approval-gated, ANY effect (round-7 ruling, aligned
+        # with Ruby/Solidity): a sensitive read/channel is authored
+        # .san + [effect read|channel] + approval, never ungated.
+        # .hum composes and declares its effect.
+        inferred = infer_effect(name, doc)
+        lead = lead_verb(name)
         if reg == ".hum":
             if override is None:
                 raise CompileError(
                     line_no, f".hum tool {name} composes others; declare "
                     "its effect: [effect read|write|channel]")
             declared = override
-        elif override is not None and override != declared:
-            raise CompileError(
-                line_no, f"register {reg} means effect {declared}, but "
-                f"clause says {override} — fix the register, not the "
-                "clause")
-        lead = lead_verb(name)
+        elif reg == ".san":
+            declared = override if override is not None else "write"
+        else:
+            declared = REGISTER_EFFECT[reg]
+            if override is not None and override != declared:
+                raise CompileError(
+                    line_no, f"register {reg} means effect {declared}, but "
+                    f"clause says {override} — fix the register, not the "
+                    "clause")
         if lead in AMBIGUOUS_VERBS and override is None:
             raise CompileError(
                 line_no, f"ambiguous lead verb {lead!r}: its effect "
                 "depends on the body, so inference will not guess. "
                 f"Declare [effect {declared}] on the record. "
                 f"Verb table — {_verb_table_text()}")
-        inferred = infer_effect(name, doc)
+        if lead not in VERB_EFFECT and override is None:
+            raise CompileError(
+                line_no, f"unlisted lead verb {lead!r}: unknown is not "
+                "read. Declare [effect "
+                f"{declared}] on the record if {declared} is honest, "
+                "or rename with a listed verb. "
+                f"Verb table — {_verb_table_text()}")
+        _strength = {"read": 0, "channel": 1, "write": 2, "unknown": 2}
         if inferred != declared and override is None:
             raise CompileError(
                 line_no, f"register/effect mismatch: {reg} declares "
@@ -1069,13 +1093,28 @@ def compile_source(text):
                 "Rename the tool, fix the register, or declare "
                 f"[effect {declared}] if the verbiage misleads. "
                 f"Verb table — {_verb_table_text()}")
+        if inferred != "unknown" and \
+                _strength.get(inferred, 2) > _strength[declared] \
+                and reg != ".san":
+            # Known-verb downgrade (delete_* as read/channel): an
+            # [effect ...] clause alone no longer ungates it. The
+            # honest shape is .san + [effect ...] + approval.
+            raise CompileError(
+                line_no, f"{name} reads as {inferred} but {reg} would "
+                f"run it ungated as {declared}; author it .san with "
+                f"[effect {declared}, approval ...] so the downgrade "
+                "is gated and on the record, or rename it")
         effect = declared
+        if stateless and any(g.get("source") == "state" or g.get("state")
+                             for g in guards):
+            raise CompileError(line_no, f"{name} declares [stateless] "
+                               "but guards on state.* — contradiction")
 
-        if effect == "write":
+        if effect == "write" or reg == ".san":
             if approval is not None and default_approval is not None \
-                    and APPROVAL_MODES.index(approval) > \
-                    APPROVAL_MODES.index(default_approval):
-                # APPROVAL_MODES is strongest-first. The owner
+                    and APPROVAL_RANK[approval] < \
+                    APPROVAL_RANK[default_approval]:
+                # Rank matches enforcement (each-time consumes). The owner
                 # default is a floor: a per-tool clause weaker than
                 # it is a silent downgrade, same as a weaker second
                 # approval clause.
@@ -1088,13 +1127,13 @@ def compile_source(text):
             approval = approval or default_approval
             if approval is None:
                 raise CompileError(
-                    line_no, f".san tool {name} has no approval binding; "
+                    line_no, f"{reg} tool {name} has no approval binding; "
                     "add [approval exact-args single-use] or an "
                     "'owner approval ...' default — writes fail closed")
         elif approval is not None:
             raise CompileError(
                 line_no, f"{name} is a {effect} tool; approval clauses "
-                "belong on .san writes only")
+                "belong on .san / write tools only")
 
         tools.append({
             "name": name,
@@ -1105,7 +1144,7 @@ def compile_source(text):
             "returns": "number" if returns == "logos" else returns,
             "doc": doc,
             "rhythm": {},
-            "layers": _layers(effect, guards),
+            "layers": _layers("write" if reg == ".san" else effect, guards) + (["channel_log"] if reg == ".san" and effect == "channel" else []),
         })
         logos_params = [p["name"] for p in params if p["type"] == "logos"]
         for p in params:
@@ -1118,6 +1157,10 @@ def compile_source(text):
         # error path declared; on_err null means no routing. Nothing
         # is left for an adapter to guess or default differently.
         entry = {
+            "stateless": stateless,
+            "effect_override": (
+                {"declared": declared, "inferred": inferred,
+                 "lead_verb": lead} if override is not None else None),
             "approval": approval,
             "caps": caps,
             "guards": guards,
@@ -1148,6 +1191,13 @@ def compile_source(text):
                 f"{dest['effect']} tool; errors route to .chan "
                 "channel tools only — an error must never trigger "
                 "an unapproved write")
+        _ov = policy[target].get("effect_override")
+        if _ov and _ov.get("inferred") in ("write", "unknown"):
+            raise CompileError(
+                line_no, f"on_err target {target} carries a "
+                f"{_ov.get('inferred')}->channel effect override; "
+                "error routing needs an ungated channel with no "
+                "downgrade on the record")
     return {
         "hum": "0.2",
         "agent": agent,
@@ -1206,7 +1256,7 @@ def canonical_tools_json(doc):
         pol = doc["policy"][tool["name"]]
         if not isinstance(pol, dict) or set(pol) != {
                 "approval", "caps", "guards", "logos_params",
-                "errors"}:
+                "errors", "effect_override", "stateless"}:
             raise ValueError(
                 f"refusing canonical projection: {tool['name']} "
                 "policy entry incomplete (approval/caps/guards/"
@@ -1373,8 +1423,7 @@ def _caps_weaker(old_caps, new_caps):
                for o in old_caps)
 
 
-_APPROVAL_RANK = {"exact-args single-use": 3, "exact-args": 2,
-                  "each-time": 1}
+_APPROVAL_RANK = APPROVAL_RANK  # each-time consumes like single-use
 # Type widening lattice: a higher rank accepts strictly more
 # values. Incomparable types (string vs boolean...) changing at
 # all is widening for review purposes; `any` accepts everything.
@@ -1622,6 +1671,11 @@ def diff_manifests(old, new):
                     f"{sorted(old_logos - new_logos)} "
                     "(exact rational -> float-accepting)")
                 escalated = True
+            if np_.get("effect_override") != op.get("effect_override") \
+                    and np_.get("effect_override"):
+                details.append(f"~ {name}: effect override "
+                               f"{np_['effect_override']}")
+                escalated = True
             if _errors_wider(op.get("errors"), np_.get("errors")):
                 details.append(f"~ {name}: error path widened")
                 escalated = True
@@ -1652,44 +1706,84 @@ def diff_manifests(old, new):
 
 
 class AuditLog:
-    """Hash-chained JSONL audit, same discipline as the products:
-    every decision lands, args hashed, never the content.
-    Thread-safe: seq/prev/hash/append are one locked step, so
-    concurrent decisions cannot fork the chain or reuse a seq."""
+    """HMAC-chained audit (round 7): keyed, exact-shape, anchored
+    verify. Default key is ephemeral per-instance (in-process
+    verify; file-only forgery fails). Supply key= (>=16 bytes) +
+    log_id= for durable/cross-process verification. Entries are
+    copies on read; verify(entries) without expected_head/len
+    refuses external entries (truncation must not verify)."""
 
-    def __init__(self):
-        self.entries = []
+    def __init__(self, key=None, log_id=None):
+        if key is None:
+            key = secrets.token_bytes(32)
+            self._ephemeral = True
+        else:
+            if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
+                raise ValueError("audit key must be >=16 bytes")
+            key = bytes(key); self._ephemeral = False
+        self._key = key
+        self._log_id = log_id or secrets.token_hex(8)
+        self._entries = []
         self._prev = "0" * 64
         self._lock = threading.Lock()
 
+    @property
+    def entries(self):
+        with self._lock:
+            return [dict(e) for e in self._entries]
+
+    @property
+    def log_id(self):
+        return self._log_id
+
+    def _mac(self, entry):
+        msg = b".hum/auditlog/v1\x00" + self._log_id.encode() + b"\x00" \
+            + _canon_json(entry).encode()
+        return hmac.new(self._key, msg, hashlib.sha256).hexdigest()
+
     def record(self, event, tool, detail):
         with self._lock:
-            entry = {"seq": len(self.entries), "event": event,
+            entry = {"seq": len(self._entries), "event": event,
                      "tool": tool, "detail": detail,
                      "prev": self._prev}
-            blob = _canon_json(entry).encode()
-            entry["hash"] = hashlib.sha256(blob).hexdigest()
+            entry["hash"] = self._mac(entry)
             self._prev = entry["hash"]
-            self.entries.append(entry)
-            return entry
+            self._entries.append(entry)
+            return dict(entry)
 
-    def verify(self):
+    def export(self):
         with self._lock:
-            entries = list(self.entries)
+            return ([dict(e) for e in self._entries],
+                    self._prev, len(self._entries))
+
+    def verify(self, entries=None, expected_head=None,
+               expected_len=None):
+        if entries is None:
+            entries, head, n = self.export()
+            expected_head = head if expected_head is None else expected_head
+            expected_len = n if expected_len is None else expected_len
+        elif expected_head is None or expected_len is None:
+            return False  # unanchored external log: truncation risk
+        if not isinstance(entries, list) or len(entries) != expected_len:
+            return False
         prev = "0" * 64
         for i, entry in enumerate(entries):
-            if entry.get("seq") != i or entry.get("prev") != prev:
+            if not isinstance(entry, dict) or set(entry) != {
+                    "seq", "event", "tool", "detail", "prev", "hash"}:
+                return False
+            if type(entry["seq"]) is not int or entry["seq"] != i \
+                    or entry["prev"] != prev:
                 return False
             body = {k: v for k, v in entry.items() if k != "hash"}
             try:
-                digest = hashlib.sha256(
-                    _canon_json(body).encode()).hexdigest()
-            except ValueError:
+                digest = self._mac(body)
+            except (ValueError, TypeError):
                 return False
-            if digest != entry.get("hash"):
+            if not isinstance(entry["hash"], str) or \
+                    not hmac.compare_digest(digest, entry["hash"]):
                 return False
             prev = entry["hash"]
-        return True
+        return prev == expected_head
 
 
 _GUARD_OPS = ("==", "!=", "<", "<=", ">", ">=", "in", "truthy")
@@ -2128,7 +2222,7 @@ class OwnerAuthority:
                 f"{REGISTER_EFFECT[tool['register']]}, not "
                 f"{tool['effect']} — downgrade refused")
         if set(pol) != {"approval", "caps", "guards",
-                        "logos_params", "errors"}:
+                        "logos_params", "errors", "effect_override", "stateless"}:
             raise ValueError(f"{tool_name} policy entry incomplete "
                              "— fail closed")
         mode = pol.get("approval")
@@ -2166,61 +2260,62 @@ class OwnerAuthority:
             self._mac(tool_name, args_hash, mode, approver, nonce,
                       expires, manifest_hash), manifest_hash)
 
+    def _claims(self, grant):
+        """Snapshot grant fields ONCE, exact types only: subclass
+        properties re-read at MAC/expiry/replay stages must not
+        present different values (round-7 audit)."""
+        if type(grant) is not ApprovalGrant:
+            return None
+        try:
+            vals = (grant.tool, grant.args_hash, grant.mode,
+                    grant.approver, grant.nonce, grant.expires_ns,
+                    grant.mac, grant.manifest_hash)
+        except Exception:
+            return None
+        if not all(type(x) is str for x in
+                   vals[:5] + vals[6:]) or type(vals[5]) is not int:
+            return None
+        return vals
+
     def verify(self, grant, tool_name, args_hash, mode,
                manifest_hash=None):
-        """(ok, reason) WITHOUT consuming: peek for two-phase flows
-        that must check guards before spending a single-use grant.
-        A replayed nonce already fails the peek."""
-        if not isinstance(grant, ApprovalGrant):
-            return False, "not_a_grant"
-        # Tampered field types refuse before any comparison that
-        # could crash (compare_digest on non-ASCII) or alias.
-        if not all(isinstance(x, str) for x in (
-                grant.tool, grant.args_hash, grant.mode,
-                grant.approver, grant.nonce, grant.mac,
-                grant.manifest_hash)) \
-                or isinstance(grant.expires_ns, bool) \
-                or not isinstance(grant.expires_ns, int):
+        c = self._claims(grant)
+        if c is None:
             return False, "forged"
-        if grant.tool != tool_name or grant.mode != mode:
+        tool, ah, gmode, approver, nonce, expires, mac, mh = c
+        if tool != tool_name or gmode != mode:
             return False, "mode_or_tool_mismatch"
-        if grant.args_hash != args_hash:
+        if ah != args_hash:
             return False, "args_mismatch"
-        if manifest_hash is not None \
-                and grant.manifest_hash != manifest_hash:
+        if manifest_hash is not None and mh != manifest_hash:
             return False, "manifest_mismatch"
-        # No approver==owner check: the HMAC below proves THIS
-        # authority minted the grant, which only happens after the
-        # owner-or-delegate authentication in issue(). Requiring
-        # owner here would break authenticated delegates.
-        expect = self._mac(grant.tool, grant.args_hash, grant.mode,
-                           grant.approver, grant.nonce,
-                           grant.expires_ns, grant.manifest_hash)
-        if not hmac.compare_digest(expect, grant.mac):
+        expect = self._mac(tool, ah, gmode, approver, nonce,
+                           expires, mh)
+        if not hmac.compare_digest(expect, mac):
             return False, "forged"
         now = self._now()
-        if now is None or now >= grant.expires_ns:
+        if now is None or now >= expires:
             return False, "expired"
         if mode in ("exact-args single-use", "each-time"):
             with self._lock:
-                if grant.nonce in self._used_nonces:
+                if nonce in self._used_nonces:
                     return False, "replayed"
         return True, "ok"
 
     def consume(self, grant, tool_name, args_hash, mode,
                 manifest_hash=None):
-        """Verify AND spend the nonce (single-use modes). The
-        spend is atomic: of two racing consumers exactly one wins.
-        exact-args grants are reusable until expiry."""
+        c = self._claims(grant)
+        if c is None:
+            return False, "forged"
         ok, reason = self.verify(grant, tool_name, args_hash, mode,
                                  manifest_hash=manifest_hash)
         if not ok:
             return False, reason
         if mode in ("exact-args single-use", "each-time"):
             with self._lock:
-                if grant.nonce in self._used_nonces:
+                if c[4] in self._used_nonces:
                     return False, "replayed"
-                self._used_nonces.add(grant.nonce)
+                self._used_nonces.add(c[4])
         return True, "ok"
 
     def verify_and_consume(self, grant, tool_name, args_hash, mode,
@@ -2238,6 +2333,21 @@ def _approval_required(tool, pol):
     if tool.get("effect") == "write" or tool.get("register") == ".san":
         return True
     return isinstance(pol, dict) and pol.get("approval") is not None
+
+def _state_dependent(tool, pol):
+    """State-dependent = not declared [stateless] and (non-read
+    effect, .san register, or an approval binding) — the gate's
+    definition (hum_toctou._state_dependent_write), so simulate
+    rehearses the same snapshot requirement execution enforces.
+    A write with no state guard still depends on the state it
+    mutates; [stateless] is the on-record exemption."""
+    if isinstance(pol, dict) and pol.get("stateless") is True:
+        return False
+    if not isinstance(tool, dict):
+        return True
+    return tool.get("effect") != "read" \
+        or tool.get("register") == ".san" \
+        or (isinstance(pol, dict) and pol.get("approval") is not None)
 
 def _args_hash(normalized_args):
     """Exact-args hash, type-tagged: {1:"a"} != {"1":"a"},
@@ -2295,20 +2405,33 @@ def _cap_shape_error(cap, param_names):
 
 def simulate_call(doc, tool_name, args, audit, approval=None,
                   authority=None,
-                  outcome=None, state=None, rate_state=None,
-                  now=None):
+                  outcome=None, state=None, state_version=None,
+                  rate_state=None, now=None):
     """Simulate one envelope against a compiled manifest.
 
     Returns (ok, code, message). Registered tools only; argument
     types validated before guards/caps/approval; caps enforced
     fail-closed. Nothing executes. Approval is derived from the
-    compiled policy: a write — or any tool carrying an approval
-    binding — needs an ApprovalGrant minted by an OwnerAuthority
-    for these exact args under the policy's mode. When an
-    authority is configured there is NO approver-string fallback:
-    approval=True / "owner" / any caller assertion is refused.
+    compiled policy: a .san tool of ANY effect, a write, or any
+    tool carrying an approval binding needs an ApprovalGrant
+    minted by an OwnerAuthority for these exact args under the
+    policy's mode. When an authority is configured there is NO
+    approver-string fallback: approval=True / "owner" / any caller
+    assertion is refused.
     `state` is authoritative harness state for `state.*` guards —
     resolved by the harness, never taken from caller args.
+    Snapshot requirement (round-7, gate-aligned): a
+    state-dependent tool (not [stateless], and non-read / .san /
+    approval-bound) must carry a snapshot — `state` as a dict
+    plus `state_version` as an exact int >= 0 — or the call
+    refuses `stale_snapshot` before guards/caps/approval, so no
+    grant is spent and no rate slot reserved on a snapshot-less
+    rehearsal of a double-spend. Ungated reads/channels and
+    [stateless] tools need no snapshot; a malformed
+    state_version refuses for every tool. The version here is
+    harness-asserted (simulation binds it to the state content
+    hash in audit); execution authenticity is the gate's
+    store-issued Snapshot, not this rehearsal.
     `outcome={"error": code}` simulates the tool body returning a
     structured error: declared codes return as `err:<code>` (the
     tool ran; on_err routing is audited), undeclared codes are
@@ -2366,7 +2489,7 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
                       "guards/caps/approval must not be dropped")
     pol = policy[tool_name]
     if set(pol) != {"approval", "caps", "guards", "logos_params",
-                    "errors"}:
+                    "errors", "effect_override", "stateless"}:
         # Complete defaults are the contract: a missing field is
         # dropped guards/caps/logos/errors, not a default to guess.
         return refuse("bad_policy",
@@ -2447,6 +2570,38 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
                           f"{tool_name} declares a malformed cap "
                           f"({shape}) — refused fail-closed",
                           {"reason": "malformed_cap: " + shape})
+    # Snapshot requirement, before guards/caps/approval: a
+    # state-dependent tool rehearsed without a versioned state
+    # snapshot is exactly the double-spend shape the gate refuses
+    # at execution, so simulation refuses it too — and refuses
+    # before spending a grant or reserving a rate slot.
+    if not isinstance(pol["stateless"], bool):
+        return refuse("bad_policy",
+                      f"{tool_name} stateless must be a boolean — "
+                      "a truthy non-bool must not waive the snapshot")
+    state_hash = None
+    if state_version is not None and (
+            type(state_version) is not int or state_version < 0):
+        return refuse("stale_snapshot",
+                      f"{tool_name} state_version must be an exact "
+                      "int >= 0 — refused fail-closed",
+                      {"reason": "bad_state_version"})
+    if _state_dependent(tool, pol):
+        if not isinstance(state, dict) or state_version is None:
+            return refuse(
+                "stale_snapshot",
+                f"{tool_name} is state-dependent; simulate with a "
+                "snapshot (state={...} and state_version=N), or "
+                "declare [stateless] on the record — unversioned "
+                "state-dependent writes refuse",
+                {"reason": "snapshot_required"})
+        try:
+            state_hash = _args_hash(state)[:16]
+        except ValueError:
+            return refuse("stale_snapshot",
+                          f"{tool_name} snapshot state is not exact "
+                          "finite data — refused fail-closed",
+                          {"reason": "snapshot_not_exact"})
     # Guards run before caps and before any approval consumption:
     # a guard failure never spends a single-use grant.
     for guard in guards:
@@ -2553,6 +2708,9 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
                           "`| err(code|code)` — fail-closed",
                           {"error": code, "ran": True})
         detail = {"code": code, "args_sha256": args_hash, "ran": True}
+        if state_hash is not None:
+            detail["state_version"] = state_version
+            detail["state_sha256"] = state_hash
         if declared.get("on_err") is not None:
             detail["on_err"] = declared["on_err"]
         audit.record("error", tool_name, detail)
@@ -2561,9 +2719,14 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
         return False, f"err:{code}", (
             f"{tool_name} returned structured error {code}{routed} "
             "(simulation; nothing executed)")
-    audit.record("allowed", tool_name,
-                 {"effect": tool["effect"], "args_sha256": args_hash,
-                  "guards_passed": len(guards)})
+    allowed = {"effect": tool["effect"], "args_sha256": args_hash,
+               "guards_passed": len(guards)}
+    if state_hash is not None:
+        # Bind the rehearsal to the exact snapshot it approved
+        # against: version + content hash, never the state itself.
+        allowed["state_version"] = state_version
+        allowed["state_sha256"] = state_hash
+    audit.record("allowed", tool_name, allowed)
     return True, "ok", f"{tool_name} would run (simulation; nothing executed)"
 
 
@@ -2608,7 +2771,12 @@ def main(argv=None):
         print("       humc.py call FILE.hum TOOL [--approve-as OWNER_ID]")
         print("              [--args JSON]  owner grant minted by authority")
         print("              [--error CODE]  simulate a structured error")
-        print("              [--state JSON]  authoritative harness state")
+        print("              [--state JSON --state-version N]  snapshot")
+        print("              --transport local-asserted  (with --approve-as)")
+        print("              --rate ephemeral  (tool declares a calls cap)")
+        print("              --audit ephemeral | --audit-key-env VAR")
+        print("              defaults are explicit: omission refuses,")
+        print("              never silently asserted/ephemeral")
         print("       humc.py verbs   print the verb->effect table")
         return 2
     cmd, rest = argv[0], argv[1:]
@@ -2618,8 +2786,11 @@ def main(argv=None):
                 return _cli_error("verbs takes no arguments")
             for effect, verbs in verb_table().items():
                 print(f"{effect}: {', '.join(verbs)}")
-            print("ambiguous lead verbs must declare [effect ...]; "
-                  "unlisted verbs infer from the doc, default read")
+            print("ambiguous/unlisted lead verbs must declare "
+                  "[effect ...]; unknown is not read — a weaker "
+                  "lead never masks a stronger verb, and the "
+                  "honest downgrade shape is .san + [effect ...] "
+                  "+ approval")
             return 0
         if cmd == "compile":
             paths, flags = _parse_cli(rest, set(), {"--tools-only"})
@@ -2658,9 +2829,20 @@ def main(argv=None):
             # the policy must DECLARE an owner and it must match —
             # with no owner in policy there is nobody to approve as,
             # and self-approval by naming yourself is refused.
+            # Explicit defaults (round-7): transport/rate/audit
+            # omission no longer silently selects asserted identity,
+            # a fresh rate counter, or an ephemeral audit key.
+            # --approve-as requires --transport local-asserted (the
+            # CLI has no authenticated transport; naming the
+            # assertion is the point), a calls-capped tool requires
+            # --rate ephemeral (the counter resets every invocation
+            # and cannot enforce the cap across calls), and every
+            # call requires --audit ephemeral or --audit-key-env
+            # VAR (key from the environment, never argv).
             paths, flags = _parse_cli(
                 rest, {"--approve-as", "--args", "--error",
-                       "--state"}, set())
+                       "--state", "--state-version", "--transport",
+                       "--rate", "--audit", "--audit-key-env"}, set())
             if len(paths) != 2:
                 return _cli_error("call needs FILE.hum and TOOL")
             approve_as = flags.get("--approve-as")
@@ -2691,8 +2873,71 @@ def main(argv=None):
                 return _cli_error("--state must be a JSON object")
             outcome = {"error": flags["--error"]} \
                 if "--error" in flags else None
+            state_version = None
+            if "--state-version" in flags:
+                raw_version = flags["--state-version"]
+                if not re.fullmatch(r"\d{1,19}", raw_version):
+                    return _cli_error(
+                        "--state-version must be an exact int >= 0")
+                state_version = int(raw_version)
+            transport = flags.get("--transport")
+            if transport is not None and transport != "local-asserted":
+                return _cli_error(
+                    "--transport: only local-asserted is supported "
+                    "by this CLI (no authenticated transport); "
+                    f"refusing {transport!r} rather than guessing")
+            if approve_as is not None and transport is None:
+                print("REFUSED [approval_required] --approve-as "
+                      "asserts an identity; declare it explicitly "
+                      "with --transport local-asserted — omission "
+                      "no longer selects asserted identity")
+                return 1
+            rate = flags.get("--rate")
+            if rate is not None and rate != "ephemeral":
+                return _cli_error(
+                    "--rate: only ephemeral is supported by this "
+                    f"CLI; refusing {rate!r} rather than guessing "
+                    "a durable counter it does not have")
+            audit_mode = flags.get("--audit")
+            audit_key_env = flags.get("--audit-key-env")
+            if audit_mode is not None and audit_mode != "ephemeral":
+                return _cli_error(
+                    "--audit: only ephemeral, or --audit-key-env "
+                    f"VAR for a keyed log; refusing {audit_mode!r}")
+            if audit_mode is not None and audit_key_env is not None:
+                return _cli_error(
+                    "--audit ephemeral and --audit-key-env are "
+                    "mutually exclusive — declare one audit mode")
+            if audit_mode is None and audit_key_env is None:
+                return _cli_error(
+                    "declare the audit default explicitly: "
+                    "--audit ephemeral (key dies with this process; "
+                    "printed entries cannot verify later) or "
+                    "--audit-key-env VAR (durable keyed log)")
             doc = compile_source(open(paths[0]).read())
-            audit = AuditLog()
+            pol = doc.get("policy", {}).get(paths[1])
+            if isinstance(pol, dict) and any(
+                    isinstance(c, dict) and c.get("kind") == "calls"
+                    for c in pol.get("caps") or []) \
+                    and rate is None:
+                print("REFUSED [cap_exceeded] tool declares a "
+                      "calls cap; declare --rate ephemeral to "
+                      "acknowledge the counter resets every CLI "
+                      "invocation and cannot enforce the cap "
+                      "across calls — omission no longer selects "
+                      "a fresh counter silently")
+                return 1
+            if audit_key_env is not None:
+                import os
+                audit_key = os.environ.get(audit_key_env, "")
+                if len(audit_key.encode()) < 16:
+                    return _cli_error(
+                        f"--audit-key-env {audit_key_env}: env var "
+                        "missing or key < 16 bytes — refusing an "
+                        "unkeyed audit log")
+                audit = AuditLog(key=audit_key.encode())
+            else:
+                audit = AuditLog()
             authority = grant = None
             if approve_as is not None:
                 if not doc.get("owner"):
@@ -2714,8 +2959,18 @@ def main(argv=None):
             ok, code, msg = simulate_call(
                 doc, paths[1], args, audit, approval=grant,
                 authority=authority, outcome=outcome, state=state,
-                rate_state=RateCounter())
+                state_version=state_version,
+                # No silent fresh counter: a counter exists only
+                # when --rate ephemeral was declared. A calls cap
+                # without one was refused above; simulate_call
+                # also fails closed on a missing counter.
+                rate_state=RateCounter() if rate is not None else None)
             print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
+            print("defaults: transport="
+                  f"{transport or 'none'} rate={rate or 'none'} "
+                  "audit="
+                  f"{'keyed:' + audit_key_env if audit_key_env else 'ephemeral'} "
+                  f"audit_log_id={audit.log_id}")
             for e in audit.entries:
                 print("audit:", _canon_json(e))
             return 0 if ok else 1

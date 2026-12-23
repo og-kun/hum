@@ -8,11 +8,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import humc
 from hum_error_registry import MonotonicClock
-from hum_toctou import TwoPhaseGate, LockManager
+from hum_toctou import TwoPhaseGate, LockManager, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
 
 DOC = humc.compile_source(
     "owner alice\nowner approval exact-args single-use\n"
-    ".san move(amount: integer) -> boolean { move }\n")
+    ".san move(amount: integer) -> boolean { move } [stateless]\n")
 AUTH = humc.OwnerAuthority("alice")
 
 def check(tool, args, state):

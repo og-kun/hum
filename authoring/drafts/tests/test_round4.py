@@ -19,13 +19,23 @@ import hum_decimal as D
 import humc
 import policy_translation as PT
 from hum_error_registry import Deadline, MonotonicClock, code_for_id, lookup
-from hum_toctou import Audit, LockManager, TwoPhaseGate
+from hum_toctou import Audit, LockManager, TwoPhaseGate, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
+def _sim(*a, **kw):
+    kw.setdefault('state', {})
+    kw.setdefault('state_version', 1)
+    return humc.simulate_call(*a, **kw)
 
 SRC = """
 agent test base logos
 owner alice
 owner approval exact-args single-use
-.chan log_skip(reason: string) -> object { stream }
+.chan log_skip(reason: string) -> object { stream } [effect channel]
 .kun get_x(v: logos = 0.1@3) -> number { read } [guard v<0.2@3, cap v<=0.5]
 .san move_value(amount: integer) -> boolean | err { move } [guard amount<=state.quota, cap amount<=1000, on_err log_skip]
 """
@@ -73,7 +83,7 @@ class AuthorityOnlyGrants(unittest.TestCase):
             ("alice", "delegate-bob"))
         grant = auth.issue(d, "move_value", {"amount": 5},
                            "delegate-bob")
-        ok, code, _ = humc.simulate_call(
+        ok, code, _ = _sim(
             d, "move_value", {"amount": 5}, humc.AuditLog(),
             approval=grant, authority=auth, state={"quota": 9})
         self.assertEqual((ok, code), (True, "ok"))
@@ -84,12 +94,12 @@ class AuthorityOnlyGrants(unittest.TestCase):
         d = doc()
         d["policy"]["get_x"]["approval"] = "each-time"
         auth = humc.OwnerAuthority("alice")
-        ok, code, _ = humc.simulate_call(d, "get_x", {"v": 0},
+        ok, code, _ = _sim(d, "get_x", {"v": 0},
                                          humc.AuditLog(),
                                          authority=auth)
         self.assertEqual((ok, code), (False, "approval_required"))
         grant = auth.issue(d, "get_x", {"v": 0}, "alice")
-        ok, code, _ = humc.simulate_call(
+        ok, code, _ = _sim(
             d, "get_x", {"v": 0}, humc.AuditLog(), approval=grant,
             authority=auth)
         self.assertEqual((ok, code), (True, "ok"))
@@ -122,7 +132,7 @@ class ExactArgsCanon(unittest.TestCase):
         circ["self"] = circ
         for bad in (circ, {"v": {1, 2}}, {"v": b"bytes"},
                     {"v": object()}):
-            ok, code, _ = humc.simulate_call(
+            ok, code, _ = _sim(
                 d, "get_x", bad, humc.AuditLog())
             self.assertEqual((ok, code), (False, "bad_args"))
         gate = TwoPhaseGate(lambda t, a, s: None,
@@ -140,27 +150,25 @@ class DowngradeRefusal(unittest.TestCase):
     def test_unknown_and_duplicate_effect_tool(self):
         d = doc()
         d["tools"][1]["effect"] = "admin"
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": 0}, humc.AuditLog())[1], "bad_policy")
         d = doc()
         d["tools"].append(dict(d["tools"][1]))  # duplicate get_x
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": 0}, humc.AuditLog())[1], "bad_policy")
         d = doc()
-        d["tools"][2]["effect"] = "read"  # .san downgrade
-        self.assertEqual(humc.simulate_call(
+        d["tools"][2]["effect"] = "read"  # .san read: gated, not bad
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 1}, humc.AuditLog(),
-            state={"quota": 9})[1], "bad_policy")
-        with self.assertRaises(ValueError):
-            TwoPhaseGate(lambda t, a, s: None, policy=d)
+            state={"quota": 9})[1], "approval_required")
         with self.assertRaises(ValueError):
             TwoPhaseGate(lambda t, a, s: None,
                          policy={"w": {"effect": "bogus",
                                        "approval": "each-time"}})
         with self.assertRaises(ValueError):
             TwoPhaseGate(lambda t, a, s: None,
-                         policy={"w": {"register": ".san",
-                                       "effect": "read",
+                         policy={"w": {"register": ".kun",
+                                       "effect": "write",
                                        "approval": "each-time"}})
 
 
@@ -249,11 +257,11 @@ class SameSnapshotReentrancy(unittest.TestCase):
                                       lambda: 1, state_version=1), (True, 1))
         # humc simulate: guard failure does not consume either.
         grant2 = auth.issue(d, "move_value", {"amount": 1}, "alice")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 1}, humc.AuditLog(),
             approval=grant2, authority=auth,
             state={"quota": 0})[1], "guard_failed")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 1}, humc.AuditLog(),
             approval=grant2, authority=auth,
             state={"quota": 9})[1], "ok")
@@ -286,7 +294,7 @@ class CompileDuplicatesAndDefaults(unittest.TestCase):
         p = d["tools"][1]["params"][0]
         for bad_default in (float("nan"), "text", 100):
             p["default"] = bad_default
-            ok, code, _ = humc.simulate_call(d, "get_x", {},
+            ok, code, _ = _sim(d, "get_x", {},
                                              humc.AuditLog())
             self.assertFalse(ok, bad_default)
             self.assertIn(code, ("bad_args", "cap_exceeded",
@@ -298,7 +306,7 @@ class CompileDuplicatesAndDefaults(unittest.TestCase):
         d = humc.compile_source(src)
         # w required here; make it optional-without-default by hand.
         d["tools"][0]["params"][1]["required"] = False
-        ok, code, _ = humc.simulate_call(d, "get_x", {"v": 1},
+        ok, code, _ = _sim(d, "get_x", {"v": 1},
                                          humc.AuditLog())
         self.assertEqual((ok, code), (False, "cap_exceeded"))
 
@@ -359,7 +367,7 @@ class PolicyTranslationStrict(unittest.TestCase):
         mutations = [
             lambda d: d["tools"].append(dict(d["tools"][1])),
             lambda d: d["tools"][1].update(effect="bogus"),
-            lambda d: d["tools"][2].update(effect="read"),
+            lambda d: d["tools"][2].update(register=".kun"),
             lambda d: d["policy"].pop("get_x"),
             lambda d: d["policy"].update(extra={}),
             lambda d: d["tools"][1]["params"][0].update(type="bogus"),
@@ -454,18 +462,18 @@ class MalformedGuardCapRateLock(unittest.TestCase):
     def test_malformed_guard_cap_structured(self):
         d = doc()
         d["policy"]["get_x"]["guards"] = [{"param": "v", "op": "<"}]
-        ok, code, _ = humc.simulate_call(d, "get_x", {"v": 0},
+        ok, code, _ = _sim(d, "get_x", {"v": 0},
                                          humc.AuditLog())
         self.assertEqual((ok, code), (False, "guard_failed"))
         d = doc()
         d["policy"]["get_x"]["caps"] = [{"kind": "allowlist",
                                          "param": "v"}]
-        ok, code, _ = humc.simulate_call(d, "get_x", {"v": 0},
+        ok, code, _ = _sim(d, "get_x", {"v": 0},
                                          humc.AuditLog())
         self.assertEqual((ok, code), (False, "cap_exceeded"))
         d = doc()
         d["policy"]["get_x"]["guards"] = "nope"
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": 0}, humc.AuditLog())[1], "bad_policy")
 
     def test_rate_clock_rewind_refused(self):

@@ -109,7 +109,7 @@ One line tells a reviewer exactly what new power the change grants.
 And simulate a call nobody approved:
 
 ```sh
-python3 humc.py call notes-v2.hum write_note --args '{"title":"t","body":"b"}'
+python3 humc.py call notes-v2.hum write_note --args '{"title":"t","body":"b"}' --audit ephemeral --state '{}' --state-version 1
 ```
 
 ```

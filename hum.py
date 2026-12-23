@@ -16,8 +16,10 @@ Registers (operationalised meanings):
                                         over harness, recursively
 
 Safety spine: Hum manifests are data, never code. Only registered,
-allowlisted callables run. Mutating effects require approval. Every call
-is audit-logged. Fail closed. Kill switch: HUM_KILL_SWITCH=1.
+allowlisted callables run. .san tools (any effect) and mutating
+effects require approval; unknown verbiage infers gated, never
+an ungated read. Every call is audit-logged. Fail closed.
+Kill switch: HUM_KILL_SWITCH=1.
 """
 from __future__ import annotations
 
@@ -153,14 +155,32 @@ def _safe_code(exc) -> str:
     return code
 
 
+# Verb tables mirror authoring/humc.py VERB_EFFECT (round-7 ruling):
+# the same verbiage must not infer a weaker effect here than in the
+# compiler. Root-only synonyms (load/order/emit/notify/announce) stay.
 READ_VERBS = {"get", "fetch", "read", "list", "show", "find", "search",
-              "check", "inspect", "load", "query", "view", "describe"}
+              "check", "inspect", "load", "query", "view", "describe",
+              "status", "download"}
 WRITE_VERBS = {"write", "save", "create", "update", "delete", "remove",
-               "send", "post", "publish", "deploy", "execute", "run",
-               "set", "move", "upload", "pay", "order", "cancel"}
+               "send", "post", "publish", "deploy", "execute",
+               "set", "move", "upload", "pay", "order", "cancel",
+               "add", "put", "mint", "rotate", "revoke", "erase",
+               "destroy", "drop", "truncate", "edit", "modify",
+               "transfer", "grant", "approve", "authorize", "charge",
+               "refund", "withdraw", "deposit", "reset", "disable",
+               "enable", "import", "copy", "rename", "lock", "unlock",
+               "sign", "issue", "commit", "push", "merge", "register",
+               "install"}
 CHANNEL_VERBS = {"listen", "watch", "receive", "subscribe", "stream",
                  "relay", "nurture", "hold", "await", "on",
                  "broadcast", "emit", "notify", "announce"}
+# Lead verbs whose effect depends on the body (humc AMBIGUOUS_VERBS).
+# The compiler makes the author declare [effect ...]; root inference
+# has no declaration to consult, so ambiguous-only verbiage fails
+# closed as a write (approval-gated), never as an ungated read.
+AMBIGUOUS_VERBS = {"sync", "refresh", "process", "handle", "manage",
+                   "run", "apply", "resolve", "prepare", "open",
+                   "close", "start", "stop"}
 
 
 class HumError(Exception):
@@ -269,24 +289,81 @@ _TYPE_NAME_RE = re.compile(r"[\w.\[\]]+")
 _TOOL_NAME_RE = re.compile(r"[\w.-]+")
 
 
+_IRREGULAR_VERBS = {"sent": "send", "written": "write",
+                    "wrote": "write", "paid": "pay", "ran": "run"}
+_VERB_EFFECT = {**{v: "write" for v in WRITE_VERBS},
+                **{v: "channel" for v in CHANNEL_VERBS},
+                **{v: "read" for v in READ_VERBS},
+                **{v: "ambiguous" for v in AMBIGUOUS_VERBS}}
+
+
+def _verb_base(word: str) -> str:
+    """Base form of a name verb (mirrors humc._verb_base):
+    publishes/deleting/writes/sent must not slip past the table by
+    morphology. Only suffix forms landing on a table verb count."""
+    if word in _VERB_EFFECT:
+        return word
+    if word in _IRREGULAR_VERBS:
+        return _IRREGULAR_VERBS[word]
+    candidates = []
+    if word.endswith("ies") and len(word) > 3:
+        candidates.append(word[:-3] + "y")
+    if word.endswith("es"):
+        candidates += [word[:-2], word[:-1]]
+    elif word.endswith("s"):
+        candidates.append(word[:-1])
+    for suffix in ("ing", "ed"):
+        if word.endswith(suffix) and len(word) > len(suffix) + 1:
+            stem = word[:-len(suffix)]
+            candidates += [stem, stem + "e"]
+            if len(stem) > 1 and stem[-1] == stem[-2]:
+                candidates += [stem[:-1], stem[:-1] + "e"]
+    if word.endswith("d"):
+        candidates.append(word[:-1])
+    for cand in candidates:
+        if cand in _VERB_EFFECT:
+            return cand
+    return word
+
+
 def infer_effect(name: str, doc: str = "") -> str:
-    """Infer read/write/channel from the verbs in the original verbiage."""
-    # split snake_case and camelCase verbiage alike
+    """Infer read/write/channel from the verbs in the verbiage.
+
+    Strongest effect stated anywhere wins (round-7, mirroring
+    humc.infer_effect): lead verb, any name word (morphology
+    normalized — ``get_deleted_items`` / ``fetch_delete`` are not
+    reads), or any exact doc verb. A weaker lead never masks a
+    stronger one. Unlisted or ambiguous-only verbiage is NOT read:
+    unknown must not equal ungated, and root inference has no
+    [effect ...] declaration to consult, so it fails closed as
+    "write" — .san, approval-gated — until the author declares an
+    effect explicitly (ToolDef / compiler clause)."""
+    effects = _stated_effects(name, doc)
+    for effect in ("write", "channel", "read"):
+        if effect in effects:
+            return effect
+    return "write"  # unknown/ambiguous: gated, never ungated read
+
+
+def _stated_effects(name, doc="") -> set:
+    """Effects the verbiage actually states (empty = unknown or
+    ambiguous-only). Name words morphology-normalized; doc words
+    are prose, exact table verbs only ("list updates" is a read)."""
+    if not isinstance(name, str):
+        return set()
+    if not isinstance(doc, str):
+        doc = ""
     spaced = _CAMEL_SPLIT_RE.sub(" ", name)
-    words = _WORD_RE.findall((spaced + " " + doc).lower())
-    # name verbs weigh most: check the leading verb first
-    lead = words[0] if words else ""
-    if lead in WRITE_VERBS:
-        return "write"
-    if lead in CHANNEL_VERBS:
-        return "channel"
-    if lead in READ_VERBS:
-        return "read"
-    if any(w in WRITE_VERBS for w in words):
-        return "write"
-    if any(w in CHANNEL_VERBS for w in words):
-        return "channel"
-    return "read"
+    effects = set()
+    for w in _WORD_RE.findall(spaced.lower()):
+        effect = _VERB_EFFECT.get(_verb_base(w))
+        if effect and effect != "ambiguous":
+            effects.add(effect)
+    for w in _WORD_RE.findall(doc.lower()):
+        effect = _VERB_EFFECT.get(w)
+        if effect and effect != "ambiguous":
+            effects.add(effect)
+    return effects
 
 
 def infer_register(effect: str, rhythm: Optional[dict] = None) -> str:
@@ -344,10 +421,20 @@ def analyze_rhythm(source: str) -> dict:
                          for n in ast.walk(tree))}
 
 
+def _approval_required(tool: ToolDef) -> bool:
+    """Approval is derived from register/effect, never from the
+    layers list a caller happened to supply (round-7): .san is
+    approval-gated for ANY effect (a sensitive read/channel is
+    .san + approval, never ungated), a write is gated in any
+    register, and an out-of-vocabulary effect fails closed."""
+    return tool.register == ".san" or tool.effect == "write" \
+        or tool.effect not in ("read", "channel")
+
+
 def suggest_layers(tool: ToolDef) -> list:
     """Harness layers the pattern of the code itself asks for."""
     layers = ["audit"]
-    if tool.effect == "write":
+    if _approval_required(tool):
         layers += ["approval", "least_privilege"]
     if tool.rhythm.get("recursive") or tool.rhythm.get("loops", 0) > 2:
         layers += ["recursion_budget", "timeout"]
@@ -1050,6 +1137,22 @@ class Hum:
                 or len(tool.params) > MAX_PARAMS_PER_TOOL:
             raise ValidationError("tool definition out of bounds",
                                   code="too_large")
+        # Register/effect are vocabulary, not free text: an unknown
+        # register or effect must not register as an ungated tool
+        # whose posture nobody can derive (round-7, fail closed).
+        if tool.register not in REGISTERS \
+                or tool.effect not in ("read", "write", "channel") \
+                or not isinstance(tool.rhythm, dict) \
+                or not isinstance(tool.layers, (list, tuple)) \
+                or not all(isinstance(x, str) for x in tool.layers):
+            raise ValidationError(
+                "tool register/effect out of vocabulary",
+                code="bad_tool")
+        # Layers are derived, never caller-asserted: a hand-built
+        # .san/write ToolDef with layers=[] registers gated, and
+        # the stored layers say so. Caller extras are preserved.
+        derived = suggest_layers(tool)
+        tool.layers = list(dict.fromkeys(derived + list(tool.layers)))
         if tool.name not in self.tools \
                 and len(self.tools) >= MAX_TOOLS:
             raise ValidationError("tool registry full",
@@ -1408,14 +1511,14 @@ class Hum:
                         "tool": name}
             self._check_capability(tool, bound)
             self._audit_preflight()
-            if "approval" in tool.layers:
+            if _approval_required(tool):
                 if not self._approve(tool, bound):
                     self._record("approval_denied", name, bound)
                     raise ApprovalRequired(
                         f"{name} is a {tool.effect} tool; approval required",
-                        hint="This is a write tool. It needs owner approval; "
-                             "do not retry without it. Prefer a read tool "
-                             "if one can answer the question.")
+                        hint="Approval-gated (.san/write) tool. It needs owner "
+                             "approval; do not retry without it. Prefer an ungated "
+                             "read tool if one can answer the question.")
             if self._depth >= self.recursion_budget:
                 raise HumError("hum recursion budget exceeded")
             cache_key = None
@@ -1589,12 +1692,12 @@ class Hum:
                     "status": "held for owner review", "tool": name}
         self._check_capability(tool, bound)
         self._audit_preflight()
-        if "approval" in tool.layers and not self._approve(tool, bound):
+        if _approval_required(tool) and not self._approve(tool, bound):
             self._record("approval_denied", name, bound)
             raise ApprovalRequired(
                 f"{name} is a {tool.effect} tool; approval required",
-                hint="Write tool needs owner approval; do not retry "
-                     "without it.")
+                hint="Approval-gated (.san/write) tool needs owner "
+                     "approval; do not retry without it.")
         cache_key = None
         if self.cache_ttl and tool.effect == "read":
             cache_key = (name, json.dumps(bound, sort_keys=True,
@@ -1665,16 +1768,33 @@ class Hum:
         """Register an async-generator (or sync-generator) channel tool.
 
         Channel tools stream items instead of returning one value; the
-        register is .chan unless the tool is a write, in which case it
-        stays .san and the approval spine applies before the first item
-        flows. Consume with astream()."""
+        register is .chan unless the tool is .san or a write, in which
+        case it stays .san and the approval spine applies before the
+        first item flows — a .san channel is approval-gated for any
+        effect (round-7), never re-registered ungated as .chan.
+        Registering as a channel IS an effect declaration (the
+        compiler's [effect channel] on the record): inferred
+        unknown/ambiguous-only verbiage resolves to channel here,
+        but a stated write verb is never downgraded by it, and an
+        explicitly supplied ToolDef is never rewritten.
+        Consume with astream()."""
+        inferred = tool is None
         tool = tool or from_python(fn)
         self._check_tool_bounds(tool)
-        if tool.effect == "read":
+        if inferred and tool.effect == "write" \
+                and not _stated_effects(tool.name, tool.doc):
+            # Declaration resolves unknown verbiage; the inferred
+            # .san was inference's fail-closed placeholder, not an
+            # author's .san choice.
             tool.effect = "channel"
-        if tool.effect == "channel":
             tool.register = ".chan"
-        tool.layers = suggest_layers(tool)
+            tool.layers = suggest_layers(tool)
+        elif tool.effect == "read":
+            tool.effect = "channel"
+        if tool.effect == "channel" and tool.register != ".san":
+            tool.register = ".chan"
+        tool.layers = list(dict.fromkeys(
+            suggest_layers(tool) + list(tool.layers)))
         if "channel_log" not in tool.layers:
             tool.layers.append("channel_log")
         self.tools[tool.name] = tool
@@ -1701,7 +1821,7 @@ class Hum:
         """Stream items from a channel tool as an async iterator.
 
         Same spine as acall: kill switch, strict binding, sentinel,
-        approval for writes, audit. A bounded queue between producer
+        approval for .san/write tools, audit. A bounded queue between producer
         and consumer gives backpressure — a fast producer blocks when
         the consumer falls behind instead of buffering unboundedly.
         ``timeout`` is an idle timeout: no item within that many
@@ -1733,12 +1853,12 @@ class Hum:
             return
         self._check_capability(tool, bound)
         self._audit_preflight()
-        if "approval" in tool.layers and not self._approve(tool, bound):
+        if _approval_required(tool) and not self._approve(tool, bound):
             self._record("approval_denied", name, bound)
             raise ApprovalRequired(
                 f"{name} is a {tool.effect} tool; approval required",
-                hint="Write tool needs owner approval; do not retry "
-                     "without it.")
+                hint="Approval-gated (.san/write) tool needs owner "
+                     "approval; do not retry without it.")
         queue: asyncio.Queue = asyncio.Queue(maxsize=queue_size)
         _END = object()
 
@@ -5154,13 +5274,14 @@ class Machine:
         # unsigned envelope previously re-executed a write tool.
         # Signed envelopes are replay-checked in _verify_incoming,
         # session-sealed by seq, sealed by recipient; unsigned
-        # *reads* keep legacy replay behaviour, but an unsigned
-        # write carrying nonce+ts is exactly-once within the
+        # *ungated reads* keep legacy replay behaviour, but an
+        # unsigned approval-gated (.san any effect, or write) call
+        # carrying nonce+ts is exactly-once within the
         # replay window. (An attacker can mint a fresh nonce --
         # unsigned is not authority; signed/session/capability
         # paths remain the authority-bearing ones.)
         tooldef = self.hum.tools[tool]
-        if tooldef.effect == "write" \
+        if _approval_required(tooldef) \
                 and not env.get("sig") and not env.get("origin_sig") \
                 and not env.get("sealed") \
                 and not env.get("session_sealed") \

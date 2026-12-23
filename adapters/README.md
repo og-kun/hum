@@ -11,8 +11,8 @@ Decision order is identical in Python (authoring simulator), Ruby,
 and Solidity:
 
 ```
-unknown_tool -> bad_args -> guard_failed -> cap_exceeded ->
-approval_required -> err:<code> / undeclared_error -> ok
+unknown_tool -> bad_args -> stale_snapshot -> guard_failed ->
+cap_exceeded -> approval_required -> err:<code> / undeclared_error -> ok
 ```
 
 A guard only narrows. It never replaces owner approval.
@@ -28,12 +28,26 @@ to the declared `on_err` channel in the audit record, and keeps a
 hash-chained audit log (args hashed, never content).
 
 ```ruby
-gate = Hum::Gate.from_json(File.read("policy.json"))
+authority = Hum::OwnerAuthority.new("owner")
+gate = Hum::Gate.new(JSON.parse(File.read("policy.json")), authority: authority)
+grant = gate.issue_approval("move_value", { "account" => "a", "amount" => 50 }, "owner")
+snap = gate.issue_snapshot({ "balance" => 100 })
 ok, code, result = gate.call("move_value",
   { "account" => "a", "amount" => 50 },
-  approval: grant, authority: authority, state: { "balance" => 100 }) { |args| do_move(args) }
+  approval: grant, state_version: snap) { |args| do_move(args) }
 # raise Hum::Error, :locked inside the block for a structured error
 ```
+
+State-dependent calls (non-read effect, `.san`, or an approval
+binding — unless the policy declares `stateless`) require a
+store-issued `Hum::Snapshot`: `gate.issue_snapshot(state)` binds
+the state content under HMAC, guards read the bound state, and the
+snapshot is consumed once domain-wide across every tool/gate
+sharing the store (mirroring Python `hum_toctou.SnapshotStore`).
+Caller-minted integer versions refuse; the explicit legacy mode is
+`allow_asserted_state_version: true` at gate construction. Policy
+entries may carry `stateless` / `effect_override` (compiler
+output); `stateless` with a state guard is malformed.
 
 The block runs only after every check passes.
 
@@ -48,11 +62,24 @@ undeclared errors fail closed. Values are typed structs: numbers
 are `int256`, decimals are exact coeff+scale (`K_DECIMAL`, cross-scale
 comparison, no float), strings are `keccak256` hash + length.
 `argsHash` is derived on-chain from `(toolId, caller, values)` —
-never caller-supplied — and approval binds that caller. Authoritative
+never caller-supplied — and approval binds that caller AND the
+state version it was issued for (`approve` binds the current
+`stateVersion`, `approveAtStateVersion` a named one; a state
+update kills approvals bound to the old snapshot, stateless tools
+included). State-dependent tools (non-read / `.san` / approval
+binding, unless registered `stateless` in the header — committed
+into `policyHash`) enter only via `gateWithStateVersion`, which
+requires exact-current and consumes the version single-use
+domain-wide across tools; versioned reads verify without
+consuming. Authoritative
 state is trusted-only: the owner-designated `stateProvider` writes it
 to storage (`updateState`); `gate()` takes no state from the caller.
-Rate (`calls`) caps are enforced on-chain (window + count, counted
-when admitted past caps, pre-approval); unknown cap kinds revert at
+Rate (`calls`) caps are enforced on-chain as PER-CALLER budgets
+(per tool/cap/`msg.sender`, counted when admitted past caps,
+pre-approval, refunded on approval refusal) so one caller cannot
+exhaust another's budget — a deliberate divergence from the
+global Python/Ruby counters, which have no caller identity;
+per-address is not per-human. Unknown cap kinds revert at
 registration instead of being ignored. `policyHash` is computed
 on-chain from the registered structs (`computePolicyHash`) and
 registration reverts unless the supplied hash matches, so the hash
@@ -69,18 +96,26 @@ errors / one-write / allowlist policies. `tools/make_vectors.py`
 regenerates them and asserts every expected code against the Python
 simulator, so the vectors cannot drift from Python silently.
 
-- Ruby: `ruby ruby/test_hum.rb` → 28/28 + block/audit checks.
-  (Verified under Ruby 3.3 WASM; native CI still to be wired.)
+- Ruby: `ruby ruby/test_hum.rb` → 28/28 conformance + block/audit/
+  rate/round-3..7 checks (snapshot CAS, mutable keys, stateless).
+  (Verified under Ruby 3.3 WASM, thread test sequentialized in the
+  WASM runner only; native CI still to be wired.)
 - Solidity: `npm i` (in `adapters/contracts/`) then `node test_humgate.mjs` →
-  compiles with solc 0.8.26 (viaIR) and runs 133 checks on a
+  compiles with solc 0.8.26 (viaIR) and runs 154 checks on a
   local EVM covering the same decision classes, incl. approval
-  single-use and audit sequence. Local only; nothing deployed.
+  single-use + state-version binding, domain consumption,
+  per-caller rate budgets, and audit sequence. Local only;
+  nothing deployed.
 
 ## Honest limits
 
 - Rate caps counted in Python, Ruby, and Solidity (sliding window,
-  independent per cap, refunded on approval refusal); Python/Ruby
-  counters are in-memory, restart persistence is harness duty.
+  independent per cap, refunded on approval refusal); Solidity
+  budgets are per-caller, Python/Ruby global per tool. Python/Ruby
+  counters and Ruby snapshot consumption are in-memory: restart /
+  cross-process persistence is harness duty (a restarted Ruby
+  store resurrects spent snapshots unless the harness persists
+  consumption or rotates the store key).
 - Solidity enforces hash+length metadata for string/array/object
   values: a trusted integrator must derive Values from actual args;
   the contract alone cannot see off-chain content.

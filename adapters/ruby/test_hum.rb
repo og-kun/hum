@@ -19,9 +19,10 @@ data["cases"].each do |c|
       grant = nil
     end
   end
+  snap = gate.snapshot_store.issue(c["state"] || {})
   ok, code, _msg = gate.call(c["tool"], c["args"], approval: grant,
                              outcome_error: c["outcome_error"], state: c["state"],
-                             state_version: 1)
+                             state_version: snap)
   unless ok == c["expected_ok"] && code == c["expected_code"] && gate.audit.valid_chain?
     failures << "#{c['name']}: got [#{ok}, #{code}], want [#{c['expected_ok']}, #{c['expected_code']}]"
   end
@@ -31,16 +32,18 @@ doc = data["docs"]["errors"]
 authority = Hum::OwnerAuthority.new(doc["owner"] || "owner")
 gate = Hum::Gate.new(doc, authority: authority)
 ran = false
-ok, code, = gate.call("write_note", { "title" => "t", "body" => "b" }) { ran = true }
+snap = -> { gate.snapshot_store.issue({}) }
+ok, code, = gate.call("write_note", { "title" => "t", "body" => "b" },
+                      state_version: snap.call) { ran = true }
 failures << "block ran without approval" if ran || ok || code != "approval_required"
 # Caller boolean is not an approval.
 ok, code, = gate.call("write_note", { "title" => "t", "body" => "b" },
-                      approval: true) { ran = true }
+                      approval: true, state_version: snap.call) { ran = true }
 failures << "boolean approval accepted" if ran || ok || code != "approval_required"
 grant = gate.issue_approval("write_note", { "title" => "t", "body" => "b" },
                             authority.owner_id)
 ok, code, = gate.call("write_note", { "title" => "t", "body" => "b" },
-                      approval: grant) {
+                      approval: grant, state_version: snap.call) {
   raise Hum::Error, :disk_full
 }
 failures << "block error not routed: #{code}" if ok || code != "err:disk_full"
@@ -74,7 +77,8 @@ doc = {"tools" => [{"name" => "write_note", "register" => ".san", "effect" => "w
  {"name" => "pick", "register" => ".kun", "effect" => "read",
   "params" => [{"name" => "mode", "type" => "string", "required" => true, "default" => nil}],
   "returns" => "object", "doc" => "pick", "rhythm" => {}, "layers" => []}],
- "policy" => {"write_note" => {"approval" => "exact-args single-use",
+ "policy" => {"write_note" => {"stateless" => true,
+   "approval" => "exact-args single-use",
    "caps" => [{"kind" => "calls", "max" => 2, "per" => "hour"},
               {"kind" => "calls", "max" => 3, "per" => "day"}]},
   "pick" => {"guards" => [{"param" => "mode", "op" => "!=", "value" => 1}]}}}
@@ -193,8 +197,10 @@ check.call("canon decimal vs rational", canon.call(BigDecimal("1.5")) != canon.c
 doc = { "owner" => "owner",
         "tools" => [mk_tool.call("pay", "write", [mk_param.call("amount", "decimal")]).merge("register" => ".san"),
                     mk_tool.call("tag", "write", [mk_param.call("v", "any")]).merge("register" => ".san")],
-        "policy" => { "pay" => { "approval" => "exact-args single-use" },
-                      "tag" => { "approval" => "exact-args single-use" } } }
+        "policy" => { "pay" => { "stateless" => true,
+                                 "approval" => "exact-args single-use" },
+                      "tag" => { "stateless" => true,
+                                 "approval" => "exact-args single-use" } } }
 authority = Hum::OwnerAuthority.new("owner")
 g = Hum::Gate.new(doc, authority: authority)
 grant = g.issue_approval("pay", { "amount" => "1.50" }, "owner")
@@ -354,7 +360,8 @@ check.call("has_default false ignores default", ok && !seen.key?("limit"))
 # the Gate accepts: same complete_defaults, same manifest hash.
 raw = { "owner" => "owner",
         "tools" => [mk_tool.call("write_note", "write", [mk_param.call("body", "string")]).merge("register" => ".san")],
-        "policy" => { "write_note" => { "approval" => "exact-args single-use" } } }
+        "policy" => { "write_note" => { "stateless" => true,
+                                        "approval" => "exact-args single-use" } } }
 authority = Hum::OwnerAuthority.new("owner")
 g = Hum::Gate.new(raw, authority: authority)
 grant = authority.issue(raw, "write_note", { "body" => "b" }, "owner", { "body" => "b" })
@@ -384,7 +391,8 @@ check5 = ->(name, cond) { r5 << name unless cond }
 # Approval binding on a read tool gates it (was: silently ignored).
 doc = { "owner" => "owner",
         "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
-        "policy" => { "peek" => { "approval" => "exact-args single-use" } } }
+        "policy" => { "peek" => { "stateless" => true,
+                                  "approval" => "exact-args single-use" } } }
 authority = Hum::OwnerAuthority.new("owner")
 g = Hum::Gate.new(doc, authority: authority)
 check5.call("binding-on-read requires grant",
@@ -410,7 +418,8 @@ end
 doc = { "owner" => "owner",
         "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])
                            .merge("register" => ".san")],
-        "policy" => { "peek" => { "approval" => "exact-args single-use" } } }
+        "policy" => { "peek" => { "stateless" => true,
+                                  "approval" => "exact-args single-use" } } }
 g = Hum::Gate.new(doc, authority: authority)
 check5.call("san read requires grant",
             g.call("peek", { "x" => "a" })[1] == "approval_required")
@@ -473,7 +482,8 @@ end
 # Delegate grant: verify callback authenticates a non-owner approver.
 doc = { "owner" => "owner",
         "tools" => [mk_tool.call("write_note", "write", [mk_param.call("body", "string")])],
-        "policy" => { "write_note" => { "approval" => "exact-args single-use" } } }
+        "policy" => { "write_note" => { "stateless" => true,
+                                        "approval" => "exact-args single-use" } } }
 delegate_authority = Hum::OwnerAuthority.new(
   "owner", verify: ->(approver, _tool, _args) { approver == "delegate" })
 g = Hum::Gate.new(doc, authority: delegate_authority)
@@ -535,16 +545,22 @@ else
   exit 1
 end
 
-# Round 6: state-dependent writes require a fresh state_version;
-# one snapshot version spends at most once (100 -> 40 -> never -20).
+# Round 6/7: state-dependent calls need a store-issued snapshot;
+# one snapshot spends once domain-wide (100 -> 40 -> never -20).
 r6 = []
 check6 = ->(name, cond) { r6 << name unless cond }
 doc = { "tools" => [mk_tool.call("move_value", "write",
+                                 [mk_param.call("amount", "integer")]),
+                    mk_tool.call("move_other", "write",
                                  [mk_param.call("amount", "integer")])],
         "policy" => { "move_value" => {
-          "approval" => "exact-args single-use",
-          "guards" => [{ "param" => "amount", "op" => "<=",
-                         "state" => "balance" }] } } }
+                        "approval" => "exact-args single-use",
+                        "guards" => [{ "param" => "amount", "op" => "<=",
+                                       "state" => "balance" }] },
+                      "move_other" => {
+                        "approval" => "exact-args single-use",
+                        "guards" => [{ "param" => "amount", "op" => "<=",
+                                       "state" => "balance" }] } } }
 auth6 = Hum::OwnerAuthority.new("owner")
 g = Hum::Gate.new(doc, authority: auth6)
 balance = 100
@@ -556,20 +572,219 @@ grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
 ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
                    state: { "balance" => balance },
                    state_version: 1) { balance -= 60 }
-check6.call("versioned state write", ok && balance == 40)
+check6.call("caller-minted integer version", !ok && code == "stale_snapshot" && balance == 100)
+snap = g.issue_snapshot({ "balance" => balance })
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state_version: snap) { balance -= 60 }
+check6.call("snapshot state write (bound state, none passed)",
+            ok && balance == 40)
 grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
 ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
                    state: { "balance" => 100 },
-                   state_version: 1) { balance -= 60 }
-check6.call("same version replay", !ok && code == "stale_snapshot" && balance == 40)
+                   state_version: snap) { balance -= 60 }
+check6.call("same snapshot replay", !ok && code == "stale_snapshot" && balance == 40)
+# Domain consumption: the spent snapshot is spent for other tools too.
+grant = g.issue_approval("move_other", { "amount" => 10 }, "owner")
+ok, code, = g.call("move_other", { "amount" => 10 }, approval: grant,
+                   state_version: snap) { balance -= 10 }
+check6.call("domain consumption across tools",
+            !ok && code == "stale_snapshot" && balance == 40)
+# Lied-about state cannot ride a snapshot bound to other content.
+snap2 = g.issue_snapshot({ "balance" => balance })
 grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
 ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
-                   state: { "balance" => balance },
-                   state_version: 2) { balance -= 60 }
-check6.call("fresh version guard", !ok && code == "guard_failed" && balance == 40)
+                   state: { "balance" => 100 },
+                   state_version: snap2) { balance -= 60 }
+check6.call("lied-about state vs snapshot",
+            !ok && code == "stale_snapshot" && balance == 40)
+# Fresh snapshot, honest state: guard decides (60 > 40).
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state_version: snap2) { balance -= 60 }
+check6.call("fresh snapshot guard", !ok && code == "guard_failed" && balance == 40)
+# Guard refusal did not consume snap2: a fitting call still spends it.
+grant = g.issue_approval("move_value", { "amount" => 40 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 40 }, approval: grant,
+                   state_version: snap2) { balance -= 40 }
+check6.call("snapshot survives guard refusal", ok && balance == 0)
 if r6.empty?
-  puts "ruby round6: state-version mandatory + single-use ok"
+  puts "ruby round6/7: snapshot mandatory + domain CAS ok"
 else
   r6.each { |f| puts "FAIL #{f}" }
+  exit 1
+end
+
+# Round 7: SnapshotStore units, mutable keys, stateless/effect_override,
+# legacy asserted mode, snapshot age, read non-consumption.
+r7 = []
+check7 = ->(name, cond) { r7 << name unless cond }
+
+store = Hum::SnapshotStore.new
+snap = store.issue({ "balance" => 100 })
+check7.call("store verify", store.verify(snap, { "balance" => 100 }))
+check7.call("store verify wrong state", !store.verify(snap, { "balance" => 99 }))
+check7.call("store cas once", store.cas(snap) && !store.cas(snap) && store.consumed?(snap))
+forged = Hum::Snapshot.new(store.store_id, 99,
+                           Hum::SnapshotStore.state_hash({ "balance" => 100 }),
+                           0, { "balance" => 100 }, "0" * 64)
+check7.call("forged snapshot", !store.verify(forged) && !store.cas(forged))
+other = Hum::SnapshotStore.new
+check7.call("foreign store snapshot", !other.verify(snap) && !other.cas(snap))
+check7.call("snapshot frozen", snap.frozen? && snap.state.frozen? &&
+            snap.store_id.frozen?)
+begin
+  store.issue({ "x" => Float::NAN })
+  check7.call("non-finite snapshot state", false)
+rescue ArgumentError
+  check7.call("non-finite snapshot state", true)
+end
+begin
+  store.issue({ [1, 2] => "mutable array key" })
+  check7.call("mutable array key refused", false)
+rescue ArgumentError
+  check7.call("mutable array key refused", true)
+end
+begin
+  Hum::SnapshotStore.new(key: "short")
+  check7.call("short store key", false)
+rescue ArgumentError
+  check7.call("short store key", true)
+end
+
+# Mutable string key: mutating the caller's key/state after issue
+# cannot rewrite the bound state or orphan the snapshot.
+key = +"balance"
+caller_state = { key => 100 }
+snap = store.issue(caller_state)
+key.replace("evil")
+caller_state["balance"] = 0
+check7.call("mutable key bound state intact",
+            snap.state == { "balance" => 100 } &&
+            store.verify(snap, { "balance" => 100 }))
+
+# Two gates sharing one store share the consumption domain.
+shared = Hum::SnapshotStore.new
+g_a = Hum::Gate.new(doc, authority: auth6, snapshot_store: shared)
+g_b = Hum::Gate.new(doc, authority: auth6, snapshot_store: shared)
+snap = shared.issue({ "balance" => 50 })
+grant = g_a.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("shared store first spend",
+            g_a.call("move_value", { "amount" => 10 }, approval: grant,
+                     state_version: snap)[0])
+grant = g_b.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("shared store second gate stale",
+            g_b.call("move_value", { "amount" => 10 }, approval: grant,
+                     state_version: snap)[1] == "stale_snapshot")
+
+# Read with a snapshot verifies but does not consume it.
+read_doc = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")]),
+                         mk_tool.call("move_value", "write",
+                                      [mk_param.call("amount", "integer")])],
+             "policy" => { "peek" => {},
+                           "move_value" => {
+                             "approval" => "exact-args single-use",
+                             "guards" => [{ "param" => "amount", "op" => "<=",
+                                            "state" => "balance" }] } } }
+g = Hum::Gate.new(read_doc, authority: auth6)
+snap = g.issue_snapshot({ "balance" => 50 })
+check7.call("read with snapshot", g.call("peek", { "x" => "a" },
+                                         state_version: snap)[0])
+check7.call("read again same snapshot", g.call("peek", { "x" => "a" },
+                                               state_version: snap)[0])
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("write spends snapshot after reads",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state_version: snap)[0])
+# A forged snapshot presented to a read still refuses stale.
+check7.call("read forged snapshot stale",
+            g.call("peek", { "x" => "a" }, state_version: forged)[1] ==
+              "stale_snapshot")
+
+# Channel (non-read) without stateless needs a snapshot; with
+# stateless + effect_override on record it runs plain.
+chan_doc = { "tools" => [mk_tool.call("log_skip", "channel",
+                                      [mk_param.call("reason", "string")])],
+             "policy" => { "log_skip" => {} } }
+g = Hum::Gate.new(chan_doc)
+check7.call("channel needs snapshot",
+            g.call("log_skip", { "reason" => "r" })[1] == "stale_snapshot")
+check7.call("channel with snapshot",
+            g.call("log_skip", { "reason" => "r" },
+                   state_version: g.issue_snapshot({}))[0])
+chan_doc["policy"]["log_skip"] = {
+  "stateless" => true,
+  "effect_override" => { "declared" => "channel",
+                         "inferred" => "channel", "lead_verb" => "log" } }
+check7.call("stateless channel + effect_override plain",
+            Hum::Gate.new(chan_doc).call("log_skip", { "reason" => "r" })[0])
+chan_doc["policy"]["log_skip"]["stateless"] = "yes"
+check7.call("stateless non-boolean malformed",
+            Hum::Gate.new(chan_doc).call("log_skip", { "reason" => "r" })[1] ==
+              "malformed_policy")
+chan_doc["policy"]["log_skip"] = {
+  "stateless" => true,
+  "guards" => [{ "param" => "reason", "op" => "==", "state" => "mode" }] }
+check7.call("stateless with state guard malformed",
+            Hum::Gate.new(chan_doc).call("log_skip", { "reason" => "r" })[1] ==
+              "malformed_policy")
+
+# Legacy asserted mode is explicit and domain-wide per gate.
+g = Hum::Gate.new(doc, authority: auth6,
+                  allow_asserted_state_version: true)
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("asserted version ok",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state: { "balance" => 50 }, state_version: 5)[0])
+grant = g.issue_approval("move_other", { "amount" => 10 }, "owner")
+check7.call("asserted version spent across tools",
+            g.call("move_other", { "amount" => 10 }, approval: grant,
+                   state: { "balance" => 50 }, state_version: 5)[1] ==
+              "stale_snapshot")
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("asserted older version stale",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state: { "balance" => 50 }, state_version: 4)[1] ==
+              "stale_snapshot")
+
+# Snapshot age bound on the store clock; future observed refuses.
+clock_box = [1_000_000_000]
+timed = Hum::SnapshotStore.new(clock_ns: -> { clock_box[0] })
+g = Hum::Gate.new(doc, authority: auth6, snapshot_store: timed,
+                  max_snapshot_age_ns: 1_000_000)
+snap = timed.issue({ "balance" => 50 })
+clock_box[0] += 2_000_000
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("snapshot too old",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state_version: snap)[1] == "stale_snapshot")
+snap = timed.issue({ "balance" => 50 },
+                   observed_ns: clock_box[0] + 5_000_000)
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("snapshot from future",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state_version: snap)[1] == "stale_snapshot")
+snap = timed.issue({ "balance" => 50 })
+grant = g.issue_approval("move_value", { "amount" => 10 }, "owner")
+check7.call("snapshot within age",
+            g.call("move_value", { "amount" => 10 }, approval: grant,
+                   state_version: snap)[0])
+
+# Mutable tool-name string cannot orphan a rate counter.
+rate_doc7 = { "tools" => [mk_tool.call("ping", "read", [])],
+              "policy" => { "ping" => { "caps" => [
+                { "kind" => "calls", "max" => 1, "per" => "hour" }] } } }
+g = Hum::Gate.new(rate_doc7, clock: -> { 0.0 })
+name = +"ping"
+check7.call("rate first by mutable name", g.call(name, {})[0])
+name.replace("pong")
+check7.call("rate counter survives name mutation",
+            g.rate_count("ping", "hour") == 1 &&
+            g.call("ping", {})[1] == "cap_exceeded")
+
+if r7.empty?
+  puts "ruby round7: snapshot store/mutable-key/stateless/age ok"
+else
+  r7.each { |f| puts "FAIL #{f}" }
   exit 1
 end

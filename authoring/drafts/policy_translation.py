@@ -40,7 +40,7 @@ from fractions import Fraction
 CAP_KINDS = ("max", "allowlist", "calls")
 GUARD_OPS = ("==", "!=", "<", "<=", ">", ">=", "in", "truthy")
 EFFECTS = ("read", "write", "channel")
-APPROVAL_MODES = ("exact-args single-use", "exact-args", "each-time")
+APPROVAL_MODES = ("exact-args single-use", "each-time", "exact-args")
 # Solidity codes (HumGate.sol): keep in lockstep, tested both sides.
 EFFECT_CODE = {"read": 0, "write": 1, "channel": 2}
 APPROVAL_CODE = {None: 0, "each-time": 1, "exact-args": 2,
@@ -56,7 +56,7 @@ REGISTER_CODE = {".san": 0, ".kun": 1, ".chan": 2, ".hum": 3}
 class Refuse(ValueError): pass
 
 REGISTERS = (".san", ".kun", ".chan", ".hum")
-REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
+REGISTER_EFFECT = {".kun": "read", ".chan": "channel"}  # .san: any effect, approval-gated
 PARAM_TYPES = ("string", "integer", "number", "boolean", "array",
                "object", "any", "logos", "decimal")
 LAYERS = ("audit", "guard", "approval", "least_privilege", "channel_log")
@@ -326,14 +326,17 @@ def _translate_one(doc, tool_name):
              f"bad default_approval {default_approval!r}")
     pol = doc["policy"][tool_name]
     _check_keys(pol, {"approval", "caps", "guards", "logos_params",
-                      "errors"}, f"policy {tool_name}")
+                      "errors", "effect_override", "stateless"},
+                f"policy {tool_name}")
+    _require(pol.get("stateless") in (None, True, False),
+             "stateless must be boolean")
     approval = pol.get("approval")
     if approval is not None and approval not in APPROVAL_MODES:
         raise Refuse(f"unknown approval mode {approval!r}")
     approval_required = (effect == "write" or register == ".san")
     # Owner default_approval is a floor (humc semantics): it fills
     # a missing binding and no tool may be weaker than it.
-    _strength = {None: 0, "each-time": 1, "exact-args": 2,
+    _strength = {None: 0, "exact-args": 2, "each-time": 3,
                  "exact-args single-use": 3}
     if approval is None and default_approval is not None \
             and approval_required:
@@ -586,6 +589,8 @@ def _translate_one(doc, tool_name):
         "guards": guards,
         "caps": caps,
         "errors": errors,
+        "stateless": pol.get("stateless") is True,
+        "effect_override": pol.get("effect_override"),
     }
 
 def translate(doc, tool_name):
@@ -739,7 +744,8 @@ def _sol_policy_hash(header, params, guards, caps, error_codes):
         _abi_word(header["maxStateAgeBlocks"]),
         _abi_word(header["hasErrors"]), _abi_word(header["anyError"]),
         _abi_bytes32(header["onErr"]),
-        _abi_bytes32(header["translationHash"]))))
+        _abi_bytes32(header["translationHash"]),
+        _abi_word(header.get("stateless") is True))))
     for p in params:
         h = keccak256(h + b"".join((
             _abi_bytes32(p["nameHash"]), _abi_word(p["typeKind"]),
@@ -884,6 +890,7 @@ def translate_solidity(doc, tool_name, state_index=None,
         "anyError": st["errors"]["declared"] and not st["errors"]["codes"],
         "onErr": ("0x" + keccak256(st["errors"]["on_err"].encode()).hex()
                   if st["errors"]["on_err"] else "0x" + "00" * 32),
+        "stateless": st.get("stateless") is True,
         "translationHash": "0x" + hashlib.sha256(
             b".hum/solidity-translation/v2\x00" + _canon({
                 "struct": st,

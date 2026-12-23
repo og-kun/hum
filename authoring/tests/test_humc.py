@@ -27,6 +27,8 @@ def simulate_call(doc, tool, args, audit, approval=None, **kw):
         kw.setdefault("authority", auth)
     elif approval is False:
         approval = None
+    kw.setdefault("state", {})
+    kw.setdefault("state_version", 1)
     return _simulate_call(doc, tool, args, audit, approval=approval, **kw)
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples")
@@ -438,7 +440,7 @@ class ErrorUnionTests(unittest.TestCase):
     def test_on_err_without_union_is_error(self):
         with self.assertRaises(CompileError):
             compile_source(
-                ".chan log_skip(r: string) { stream skips }\n"
+                ".chan log_skip(r: string) { stream skips } [effect channel]\n"
                 ".kun get_x() -> object { get x } [on_err log_skip]\n")
 
     def test_malformed_unions_rejected(self):
@@ -455,7 +457,7 @@ class ErrorUnionTests(unittest.TestCase):
     def test_forward_reference_on_err(self):
         doc = compile_source(
             ".kun get_x() -> object | err { get x } [on_err log_skip]\n"
-            ".chan log_skip(r: string) { stream skips }\n")
+            ".chan log_skip(r: string) { stream skips } [effect channel]\n")
         self.assertEqual(doc["policy"]["get_x"]["errors"]["on_err"],
                          "log_skip")
 
@@ -546,7 +548,7 @@ class GuardRegressionTests(unittest.TestCase):
                 ".san write_x(body: string) { write } [cap body<=200]\n",
                 "owner approval exact-args single-use\n"
                 ".san write_x(body: string) { write }\n",
-                "owner approval each-time\n"
+                "owner approval exact-args\n"
                 ".san write_x(body: string) { write } [cap body<=100]\n"):
             _, _, esc = diff_manifests(old, compile_source(src))
             self.assertTrue(esc)

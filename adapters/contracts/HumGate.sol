@@ -15,27 +15,45 @@
 // every other tool must register mode 0. The register is an explicit
 // registered field (registerKind), committed into policyHash.
 // argsHash is DERIVED on-chain from (toolId, caller, values) — never
-// caller-supplied — and approval binds that caller and expires after
-// a bounded number of blocks (block.number is monotonic; wall time
-// cannot extend it). Single-use modes consume the approval.
+// caller-supplied — and approval binds that caller AND the state
+// version it was issued for (round 7): approve() binds the current
+// stateVersion, approveAtStateVersion() a named one; a state update
+// therefore kills approvals issued against the old snapshot, for
+// stateless tools too. Expiry is a bounded number of blocks
+// (block.number is monotonic; wall time cannot extend it).
+// Single-use modes consume the approval.
 // stateValues are trusted-only: written by the owner-designated
 // stateProvider into storage, never passed by the requesting caller;
 // a tool may bound state staleness in blocks (maxStateAgeBlocks —
 // if set and state was never written, the call refuses
 // stale_snapshot rather than treating "never" as fresh) and
-// A state-dependent WRITE (write effect whose guards read state,
-// or with maxStateAgeBlocks) may ONLY enter through the versioned
-// entry points: plain gate()/gateWithErrorCode() refuse it
+// A state-dependent call — non-read effect, .san register, or an
+// approval binding, unless the registered policy declares
+// stateless (the compiler's
+// [stateless] clause; stateless + state guards/age reverts as a
+// contradiction) — may ONLY enter through the versioned entry
+// points: plain gate()/gateWithErrorCode() refuse it
 // stale_snapshot, so two approved deductions against one balance
 // cannot both run unversioned. gateWithStateVersion requires the
-// prepared version to be EXACTLY
-// the current stateVersion (older and newer both refuse) and
-// consumes that (tool, version) pair single-use once a call actually
-// runs (allowed / declared err / undeclared_error); refusals before
-// the tool runs (guard/cap/approval) do not consume it, so an
-// approval retry against the same snapshot still works. Rate
-// (calls) caps are enforced per cap with independent O(1) ring
-// counters (see RateState), refunded on approval refusal; unknown
+// prepared version to be EXACTLY the current stateVersion (older
+// and newer both refuse) and consumes that version single-use
+// DOMAIN-WIDE (this contract is the domain, mirroring Python
+// SnapshotStore store_id / Ruby SnapshotStore: one snapshot spends
+// once across every tool, not once per tool) once a
+// state-dependent call actually runs (allowed / declared err /
+// undeclared_error); refusals before the tool runs (guard/cap/
+// approval) do not consume it, so an approval retry against the
+// same snapshot still works, and a versioned READ verifies
+// exact-current without consuming or being blocked by a spent
+// version. After a spend, the stateProvider must updateState
+// (even with identical content) to issue the next version. Rate
+// (calls) caps are PER-CALLER budgets (round 7): independent O(1)
+// ring counters per (tool, cap, msg.sender), so one caller cannot
+// exhaust another's budget — a deliberate divergence from the
+// global Python/Ruby counters, which have no caller identity;
+// per-address is not per-human (Sybil addresses get fresh
+// budgets, at their own gas cost). Refunded on approval refusal;
+// unknown
 // cap kinds revert at registration. Struct defaults are
 // complete and canonical: unused Value fields must be zero (den=1),
 // a param without a default must carry the canonical missing value,
@@ -182,6 +200,9 @@ contract HumGate {
         bool anyError;
         bytes32 onErr;
         bytes32 translationHash;
+        bool stateless; // [stateless] clause: no snapshot required;
+                        // committed into policyHash. Appended last
+                        // so existing header field order is stable.
     }
 
     struct Tool {
@@ -200,26 +221,34 @@ contract HumGate {
         bytes32 onErr;        // tool id hash to route to, or 0
         bytes32 translationHash; // policy_translation.py hash, bound
                                  // into policyHash at registration
-        RateState[] rate;     // parallel to caps; only kind-2 entries used
+        bool stateless;
     }
 
     address public owner;
     mapping(bytes32 => Tool) internal tools;
     mapping(bytes32 => uint256) public approvalExpiryBlock;
-    // keccak(tool,caller,argsHash) -> last block the approval is valid
+    // keccak(tool,caller,argsHash,stateVersion) -> last block the
+    // approval is valid. The version in the key IS the binding: an
+    // approval minted at version N is simply not found at N+1.
     address public stateProvider; // trusted-only state writer
     Value[] internal storedState;
     uint256 public stateVersion;
     uint256 public stateBlock; // block.number of last updateState
-    // keccak(toolId, stateVersion) -> consumed by a call that ran
-    // against exactly that prepared version (single-use per
-    // tool/version; a different tool may still use the version).
-    mapping(bytes32 => bool) public stateVersionConsumed;
+    // stateVersion -> consumed domain-wide by a state-dependent
+    // call that ran against exactly that version. Keyed by the
+    // version alone: this contract is one snapshot domain.
+    mapping(uint256 => bool) public stateVersionConsumed;
+    // keccak(toolId, capIndex, caller) -> that caller's rate ring.
+    // Storage grows per distinct caller (bounded ring per budget);
+    // the caller pays the gas for their own budget.
+    mapping(bytes32 => RateState) internal rateByCaller;
     uint256 public auditSeq;
     bytes32 public auditHead;
 
     event ToolRegistered(bytes32 indexed tool, bytes32 policyHash);
     event Approved(bytes32 indexed tool, bytes32 argsHash);
+    event ApprovedAtStateVersion(bytes32 indexed tool, bytes32 argsHash,
+                                 uint256 stateVersion);
     // Audit equivalence: same fields/order as Python/Ruby adapters
     // (seq,event,tool,code,args_sha256,prev); head = sha256 over the
     // canonical packed encoding below. Semantic equivalence is the
@@ -294,6 +323,13 @@ contract HumGate {
         for (uint256 i = 0; i < errorCodes.length; i++)
             require(errorCodes[i] != bytes32(0),
                     "error code hash must be nonzero");
+        if (h.stateless) {
+            require(h.maxStateAgeBlocks == 0,
+                    "stateless tool cannot bound state age");
+            for (uint256 i = 0; i < guards.length; i++)
+                require(!guards[i].sourceState && guards[i].rhsKind != 1,
+                        "stateless tool cannot guard on state");
+        }
         require(h.translationHash != bytes32(0),
                 "translationHash required: structs must be bound to "
                 "the policy translation proof");
@@ -340,7 +376,7 @@ contract HumGate {
             t.errorCodes.push(errorCodes[i]);
         t.onErr = h.onErr;
         t.translationHash = h.translationHash;
-        for (uint256 i = 0; i < caps.length; i++) t.rate.push();
+        t.stateless = h.stateless;
         emit ToolRegistered(h.toolId, h.policyHash);
     }
 
@@ -476,12 +512,31 @@ contract HumGate {
         return keccak256(abi.encode(toolId, caller, values));
     }
 
-    /// Owner approves one exact call by one exact caller. The policy
-    /// approvalMode decides single-use vs reusable; expiry is a
-    /// bounded block count (monotonic), never wall time. Owner
-    /// obtains argsHash from deriveArgsHash(tool, caller, values).
+    /// Owner approves one exact call by one exact caller, bound to
+    /// the CURRENT stateVersion. The policy approvalMode decides
+    /// single-use vs reusable; expiry is a bounded block count
+    /// (monotonic), never wall time. Owner obtains argsHash from
+    /// deriveArgsHash(tool, caller, values).
     function approve(bytes32 toolId, bytes32 argsHash, address caller,
                      uint256 ttlBlocks) external onlyOwner {
+        _approve(toolId, argsHash, caller, ttlBlocks, stateVersion);
+        emit Approved(toolId, argsHash);
+    }
+
+    /// Approve bound to a NAMED state version (e.g. pre-approving
+    /// the next snapshot the provider is about to issue). The
+    /// approval is usable only while stateVersion equals it.
+    function approveAtStateVersion(bytes32 toolId, bytes32 argsHash,
+                     address caller, uint256 ttlBlocks,
+                     uint256 boundStateVersion) external onlyOwner {
+        _approve(toolId, argsHash, caller, ttlBlocks, boundStateVersion);
+        emit ApprovedAtStateVersion(toolId, argsHash, boundStateVersion);
+    }
+
+    function _approve(bytes32 toolId, bytes32 argsHash, address caller,
+                      uint256 ttlBlocks, uint256 boundStateVersion)
+        internal
+    {
         require(tools[toolId].exists, "unknown tool");
         require(tools[toolId].approvalMode != APPROVAL_NONE,
                 "tool needs no approval");
@@ -489,9 +544,15 @@ contract HumGate {
                 "bad approval target");
         require(ttlBlocks > 0 && ttlBlocks <= MAX_APPROVAL_TTL_BLOCKS,
                 "approval ttl bounds");
-        approvalExpiryBlock[keccak256(abi.encode(toolId, caller, argsHash))]
+        approvalExpiryBlock[keccak256(abi.encode(
+            toolId, caller, argsHash, boundStateVersion))]
             = block.number + ttlBlocks;
-        emit Approved(toolId, argsHash);
+    }
+
+    /// Approval key for a call executing at the current version.
+    function approvalKey(bytes32 toolId, address caller,
+                         bytes32 argsHash) public view returns (bytes32) {
+        return keccak256(abi.encode(toolId, caller, argsHash, stateVersion));
     }
 
     function setStateProvider(address provider) external onlyOwner {
@@ -602,7 +663,7 @@ contract HumGate {
                                  hdr.registerKind, hdr.approvalMode,
                                  hdr.maxStateAgeBlocks, hdr.hasErrors,
                                  hdr.anyError, hdr.onErr,
-                                 hdr.translationHash));
+                                 hdr.translationHash, hdr.stateless));
         for (uint256 i = 0; i < params.length; i++) {
             h = keccak256(abi.encode(h, params[i].nameHash,
                 params[i].typeKind, params[i].required, params[i].hasDefault));
@@ -809,10 +870,17 @@ contract HumGate {
         return false;
     }
 
-    function _refundRate(Tool storage t, uint256[] memory reserved,
+    function _rateKey(bytes32 toolId, uint256 capIndex, address caller)
+        internal pure returns (bytes32)
+    {
+        return keccak256(abi.encode(toolId, capIndex, caller));
+    }
+
+    function _refundRate(bytes32 toolId, uint256[] memory reserved,
                          uint256 reservedCount) internal {
         for (uint256 i = 0; i < reservedCount; i++) {
-            RateState storage r = t.rate[reserved[i]];
+            RateState storage r =
+                rateByCaller[_rateKey(toolId, reserved[i], msg.sender)];
             if (r.count > 0) r.count--; // drop the newest hit
         }
     }
@@ -858,8 +926,9 @@ contract HumGate {
     }
 
     /// Gate with a prepared state version: the prepared version must
-    /// be EXACTLY the current stateVersion and unconsumed for this
-    /// tool, or the call refuses stale_snapshot (see header).
+    /// be EXACTLY the current stateVersion and (for state-dependent
+    /// tools) unconsumed domain-wide, or the call refuses
+    /// stale_snapshot (see header).
     function gateWithStateVersion(
         bytes32 toolId,
         Value[] calldata values,
@@ -895,13 +964,15 @@ contract HumGate {
                      preparedStateVersion, true);
     }
 
+    /// Python round-7 definition exactly: non-read effect, .san
+    /// register, or an approval binding, unless stateless. A read
+    /// with state guards / an age bound is NOT state-dependent:
+    /// it reads current storage, spends nothing, and the age
+    /// bound refuses stale state on every entry point.
     function _stateDependent(Tool storage t) internal view returns (bool) {
-        if (t.maxStateAgeBlocks > 0) return true;
-        for (uint256 i = 0; i < t.guards.length; i++) {
-            if (t.guards[i].sourceState || t.guards[i].rhsKind == 1)
-                return true;
-        }
-        return false;
+        if (t.stateless) return false;
+        return t.effect != EFFECT_READ || t.registerKind == REGISTER_SAN
+            || t.approvalMode != APPROVAL_NONE;
     }
 
     function _gate(
@@ -957,19 +1028,19 @@ contract HumGate {
         }
         // Stale snapshot, after type validation: prepared version
         // must be EXACTLY current (older = superseded, newer =
-        // never existed) and unconsumed for this tool; a declared
+        // never existed) and unconsumed domain-wide; a declared
         // maxStateAgeBlocks refuses never-written state outright.
-        bytes32 versionKey = keccak256(abi.encode(toolId, stateVersion));
-        if (!checkStateVersion && _stateDependent(t)
-                && (t.effect != EFFECT_READ
-                    || t.approvalMode != APPROVAL_NONE
-                    || t.maxStateAgeBlocks > 0)) {
+        bool stateDependent = _stateDependent(t);
+        if (!checkStateVersion && stateDependent) {
             _audit(toolId, "stale_snapshot", argsHash);
             return (false, "stale_snapshot");
         }
+        // Exact-current for every versioned call; domain consumption
+        // blocks only state-dependent calls (a read spends nothing).
         if (checkStateVersion
                 && (preparedStateVersion != stateVersion
-                    || stateVersionConsumed[versionKey])) {
+                    || (stateDependent
+                        && stateVersionConsumed[stateVersion]))) {
             _audit(toolId, "stale_snapshot", argsHash);
             return (false, "stale_snapshot");
         }
@@ -994,8 +1065,8 @@ contract HumGate {
         for (uint256 i = 0; i < t.caps.length; i++) {
             Cap storage c = t.caps[i];
             if (c.kind == 2) { // calls-rate cap, sliding window ring
-                if (!_reserveRate(t.rate[i], c)) {
-                    _refundRate(t, reserved, reservedCount);
+                if (!_reserveRate(rateByCaller[_rateKey(toolId, i, msg.sender)], c)) {
+                    _refundRate(toolId, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
@@ -1003,7 +1074,7 @@ contract HumGate {
                 continue;
             }
             if (c.paramIdx >= args.length) {
-                _refundRate(t, reserved, reservedCount);
+                _refundRate(toolId, reserved, reservedCount);
                 _audit(toolId, "cap_exceeded", argsHash);
                 return (false, "cap_exceeded");
             }
@@ -1013,7 +1084,7 @@ contract HumGate {
                 // optional capped param (no default) is not a way
                 // around the bound. Refund any rate slot reserved
                 // earlier in this loop.
-                _refundRate(t, reserved, reservedCount);
+                _refundRate(toolId, reserved, reservedCount);
                 _audit(toolId, "cap_exceeded", argsHash);
                 return (false, "cap_exceeded");
             }
@@ -1027,7 +1098,7 @@ contract HumGate {
                             c.scale, 1);
                 int256 cmp = _numericCmp(v, capVal);
                 if (cmp == 2 || cmp > 0) {
-                    _refundRate(t, reserved, reservedCount);
+                    _refundRate(toolId, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
@@ -1037,13 +1108,13 @@ contract HumGate {
                 // no meaning — refuse, never compare raw max.
                 if ((v.kind != K_STRING && v.kind != K_ARRAY)
                         || c.scale != 0 || c.den != 1) {
-                    _refundRate(t, reserved, reservedCount);
+                    _refundRate(toolId, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
                 if (v.length > uint256(type(int256).max)
                         || int256(v.length) > c.max) {
-                    _refundRate(t, reserved, reservedCount);
+                    _refundRate(toolId, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
@@ -1052,7 +1123,7 @@ contract HumGate {
                 for (uint256 j = 0; j < c.values.length; j++)
                     if (_strictEq(v, c.values[j])) found = true;
                 if (!found) {
-                    _refundRate(t, reserved, reservedCount);
+                    _refundRate(toolId, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
@@ -1061,10 +1132,10 @@ contract HumGate {
         // Approval iff the policy bound a mode (write or .san, any
         // effect — registration enforces the equivalence).
         if (t.approvalMode != APPROVAL_NONE) {
-            bytes32 key = keccak256(abi.encode(toolId, msg.sender, argsHash));
+            bytes32 key = approvalKey(toolId, msg.sender, argsHash);
             uint256 expiry = approvalExpiryBlock[key];
             if (expiry == 0 || block.number > expiry) {
-                _refundRate(t, reserved, reservedCount);
+                _refundRate(toolId, reserved, reservedCount);
                 _audit(toolId, "approval_required", argsHash);
                 return (false, "approval_required");
             }
@@ -1080,8 +1151,9 @@ contract HumGate {
                     if (t.errorCodes[i] == outcomeError) declared = true;
             }
             // The tool ran: consume the prepared state version
-            // single-use for this tool (declared or not).
-            if (checkStateVersion) stateVersionConsumed[versionKey] = true;
+            // single-use domain-wide (declared or not).
+            if (checkStateVersion && stateDependent)
+                stateVersionConsumed[stateVersion] = true;
             if (!declared) {
                 _auditErr(toolId, "undeclared_error", argsHash,
                           outcomeError);
@@ -1094,7 +1166,8 @@ contract HumGate {
                 emit ErrorRouted(toolId, t.onErr, outcomeError);
             return (false, errCode);
         }
-        if (checkStateVersion) stateVersionConsumed[versionKey] = true;
+        if (checkStateVersion && stateDependent)
+            stateVersionConsumed[stateVersion] = true;
         _audit(toolId, "allowed", argsHash);
         return (true, "ok");
     }

@@ -2,8 +2,15 @@
 # .hum runtime adapter for Ruby — enforces a compiled .hum policy
 # (tools + policy JSON from humc.py) with the same decision order as
 # the Python authoring simulator:
-#   unknown_tool -> malformed_policy -> bad_args -> guard_failed ->
-#   cap_exceeded -> approval_required -> err:<code>/undeclared_error -> ok
+#   unknown_tool -> malformed_policy -> bad_args -> stale_snapshot ->
+#   guard_failed -> cap_exceeded -> approval_required ->
+#   err:<code>/undeclared_error -> ok
+# Round 7: state-dependent calls (non-read effect, .san register, or
+# an approval binding — unless the policy declares stateless) need a
+# store-issued Snapshot, content-bound by HMAC and consumed once per
+# store domain across tools, mirroring Python hum_toctou
+# SnapshotStore. Caller-minted integer versions refuse unless the
+# gate was explicitly built allow_asserted_state_version: true.
 # A guard only narrows; it never replaces owner approval.
 # Malformed policy, malformed guards/caps and uncanonicalizable args
 # all refuse fail-closed as structured [false, code, message] results;
@@ -174,6 +181,202 @@ module Hum
     end
   end
 
+  # Store-issued, content-bound snapshot capability (round 7,
+  # mirroring Python hum_toctou Snapshot). Frozen, and its strings
+  # and bound state are frozen copies: mutating the caller's state
+  # hash, its keys, or this object's fields after issue cannot
+  # rewrite what the MAC binds. Constructing one by hand is
+  # harmless — without the store key the MAC cannot verify.
+  class Snapshot
+    attr_reader :store_id, :version, :state_hash, :observed_ns,
+                :state, :mac
+    def initialize(store_id, version, state_hash, observed_ns, state, mac)
+      @store_id = store_id.is_a?(String) ? store_id.dup.freeze : store_id
+      @version = version
+      @state_hash = state_hash.is_a?(String) ? state_hash.dup.freeze : state_hash
+      @observed_ns = observed_ns
+      @state = state
+      @mac = mac.is_a?(String) ? mac.dup.freeze : mac
+      freeze
+    end
+  end
+
+  # Authoritative store issuing CAS snapshots. issue(state) binds
+  # (store_id, version, state_hash, observed_ns) under HMAC;
+  # cas(snapshot) atomically consumes that version ONCE, across
+  # every tool and gate sharing this store (domain = store_id) —
+  # two deductions against one balance cannot both spend it, even
+  # through different tools. Caller-minted integers and lied-about
+  # state cannot verify. In-process reference: a cross-process
+  # store must persist consumed versions durably, or a restart
+  # resurrects spent snapshots.
+  class SnapshotStore
+    attr_reader :store_id
+
+    # key: >= 16 bytes (String); clock_ns: monotonic ns callable.
+    def initialize(key: nil, store_id: nil, clock_ns: nil)
+      key = SecureRandom.random_bytes(32) if key.nil?
+      unless key.is_a?(String) && key.bytesize >= 16
+        raise ArgumentError, "snapshot store key must be >=16 bytes"
+      end
+      sid = store_id.nil? ? SecureRandom.hex(8) : store_id
+      unless sid.is_a?(String) && !sid.empty?
+        raise ArgumentError, "store_id must be a non-empty string"
+      end
+      if !clock_ns.nil? && !clock_ns.respond_to?(:call)
+        raise ArgumentError, "clock_ns must be callable"
+      end
+      @key = key.dup.freeze
+      @store_id = sid.dup.freeze
+      @clock_ns = clock_ns ||
+        -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
+      @version = 0
+      @consumed = {} # Integer version => true (immutable keys only)
+      @mutex = Mutex.new
+    end
+
+    def now_ns
+      v = @clock_ns.call
+      v.is_a?(Integer) && v >= 0 ? v : nil
+    rescue StandardError
+      nil
+    end
+
+    def self.state_hash(state)
+      Digest::SHA256.hexdigest(AuditLog.canonical(state))
+    end
+
+    # Exact, finite, acyclic deep copy with frozen string keys and
+    # frozen containers — the mutable-key alignment: a hash keyed
+    # by a caller string (or worse, an array) whose content later
+    # mutates must not change the bound state's identity or make
+    # lookups miss. Exact classes only, so a String subclass with
+    # lying bytesize/unpack cannot spoof the canonical form.
+    # Raises ArgumentError on anything else.
+    def self.exact_copy(obj, seen = {}, depth = 0)
+      raise ArgumentError, "snapshot state nested too deeply" if depth > AuditLog::MAX_DEPTH
+      case obj
+      when nil, true, false then obj
+      when Integer
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == Integer
+        raise ArgumentError, "snapshot integer too large" if obj.bit_length > AuditLog::MAX_BITS
+        obj
+      when Rational
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == Rational
+        if obj.numerator.bit_length > AuditLog::MAX_BITS ||
+           obj.denominator.bit_length > AuditLog::MAX_BITS
+          raise ArgumentError, "snapshot rational too large"
+        end
+        obj
+      when Float
+        raise ArgumentError, "snapshot state must be exact/finite" unless obj.class == Float && obj.finite?
+        obj
+      when BigDecimal
+        unless obj.class == BigDecimal && obj.finite? && obj.exponent.abs <= 10_000
+          raise ArgumentError, "snapshot state must be exact/finite"
+        end
+        obj.dup.freeze
+      when String
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == String
+        obj.dup.freeze
+      when Symbol
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == Symbol
+        obj
+      when Array
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == Array
+        raise ArgumentError, "circular snapshot state" if seen.key?(obj.object_id)
+        seen[obj.object_id] = true
+        begin
+          obj.map { |v| exact_copy(v, seen, depth + 1) }.freeze
+        ensure
+          seen.delete(obj.object_id)
+        end
+      when Hash
+        raise ArgumentError, "snapshot state must be exact" unless obj.class == Hash
+        raise ArgumentError, "circular snapshot state" if seen.key?(obj.object_id)
+        seen[obj.object_id] = true
+        begin
+          out = {}
+          obj.each do |k, v|
+            key =
+              case k
+              when String
+                raise ArgumentError, "snapshot key must be exact" unless k.class == String
+                k.dup.freeze
+              when Symbol, Integer, true, false, nil then k
+              else
+                raise ArgumentError, "snapshot keys must be scalar (mutable keys refused)"
+              end
+            raise ArgumentError, "duplicate snapshot key" if out.key?(key)
+            out[key] = exact_copy(v, seen, depth + 1)
+          end
+          out.freeze
+        ensure
+          seen.delete(obj.object_id)
+        end
+      else
+        raise ArgumentError, "snapshot state must be exact/finite data"
+      end
+    end
+
+    def mac(version, state_hash, observed_ns)
+      msg = AuditLog.canonical([@store_id, version, state_hash, observed_ns])
+      OpenSSL::HMAC.hexdigest("SHA256", @key, ".hum/snapshot/v1\x00" + msg)
+    end
+
+    def issue(state, observed_ns: nil)
+      copy = self.class.exact_copy(state)
+      observed = observed_ns.nil? ? now_ns : observed_ns
+      unless observed.is_a?(Integer) && observed >= 0
+        raise ArgumentError, "observed_ns must be Integer >= 0"
+      end
+      version = @mutex.synchronize { @version += 1 }
+      sh = self.class.state_hash(copy)
+      Snapshot.new(@store_id, version, sh, observed, copy,
+                   mac(version, sh, observed))
+    end
+
+    # MAC + (when state is given) content binding. Fields are
+    # snapshotted into locals first, as with ApprovalGrant.
+    def verify(snap, state = nil)
+      return false unless snap.is_a?(Snapshot) && snap.class == Snapshot
+      sid = snap.store_id
+      version = snap.version
+      sh = snap.state_hash
+      observed = snap.observed_ns
+      given_mac = snap.mac
+      unless sid.is_a?(String) && sid == @store_id &&
+             version.is_a?(Integer) && version > 0 &&
+             sh.is_a?(String) && observed.is_a?(Integer) && observed >= 0 &&
+             given_mac.is_a?(String)
+        return false
+      end
+      expect = mac(version, sh, observed)
+      return false unless given_mac.length == expect.length &&
+        OpenSSL.fixed_length_secure_compare(expect, given_mac)
+      return true if state.nil?
+      begin
+        self.class.state_hash(self.class.exact_copy(state)) == sh
+      rescue StandardError
+        false
+      end
+    end
+
+    def consumed?(snap)
+      verify(snap) && @mutex.synchronize { @consumed.key?(snap.version) }
+    end
+
+    # Atomic single-use consumption, domain-wide for this store.
+    def cas(snap)
+      return false unless verify(snap)
+      @mutex.synchronize do
+        return false if @consumed.key?(snap.version)
+        @consumed[snap.version] = true
+        true
+      end
+    end
+  end
+
   # Owner approval grant, minted only by OwnerAuthority. Bound to
   # (tool, exact normalized args hash, policy approval mode, approver,
   # monotonic expiry, single-use nonce), HMAC'd with a per-authority
@@ -195,11 +398,11 @@ module Hum
       raise ArgumentError, "ttl_ns must be positive Integer" unless ttl_ns.is_a?(Integer) && ttl_ns > 0
       raise ArgumentError, "clock_ns must be callable" if !clock_ns.nil? && !clock_ns.respond_to?(:call)
       raise ArgumentError, "verify must be callable" if !verify.nil? && !verify.respond_to?(:call)
-      @owner_id = owner_id
+      @owner_id = owner_id.dup.freeze
       @ttl_ns = ttl_ns
       @clock_ns = clock_ns || -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
       @verify = verify
-      @secret = SecureRandom.random_bytes(32)
+      @secret = SecureRandom.random_bytes(32).freeze
       @used_nonces = {}
       @mutex = Mutex.new
     end
@@ -268,9 +471,13 @@ module Hum
         end
       raise ArgumentError, "authority clock did not return Integer ns" unless now_ns.is_a?(Integer)
       expires = now_ns + @ttl_ns
-      ApprovalGrant.new(tool_name, ah, mode, approver, nonce, expires,
+      # String fields frozen copies: mutating the caller's tool /
+      # approver strings after minting cannot retarget the grant.
+      ApprovalGrant.new(tool_name.dup.freeze, ah.freeze, mode.dup.freeze,
+                        approver.dup.freeze, nonce.freeze, expires,
                         mac(tool_name, ah, mode, approver, nonce, expires,
-                            manifest_hash), manifest_hash)
+                            manifest_hash).freeze,
+                        manifest_hash.dup.freeze)
     end
 
     # Returns [ok, reason]; consumes nonce for single-use modes.
@@ -285,14 +492,18 @@ module Hum
     def verify_and_consume(grant, tool_name, args_hash, mode,
                            manifest_hash = nil)
       return [false, "not_a_grant"] unless grant.is_a?(ApprovalGrant)
-      g_tool = grant.tool
-      g_args_hash = grant.args_hash
-      g_mode = grant.mode
-      g_approver = grant.approver
-      g_nonce = grant.nonce
+      # Dup+freeze string locals too: a racing in-place mutation
+      # (String#<< / #replace) of a grant field must not change
+      # what was verified or the nonce key that gets consumed.
+      snap_str = ->(v) { v.is_a?(String) ? v.dup.freeze : v }
+      g_tool = snap_str.call(grant.tool)
+      g_args_hash = snap_str.call(grant.args_hash)
+      g_mode = snap_str.call(grant.mode)
+      g_approver = snap_str.call(grant.approver)
+      g_nonce = snap_str.call(grant.nonce)
       g_expires_ns = grant.expires_ns
-      g_mac = grant.mac
-      g_manifest_hash = grant.manifest_hash
+      g_mac = snap_str.call(grant.mac)
+      g_manifest_hash = snap_str.call(grant.manifest_hash)
       unless g_tool.is_a?(String) && g_args_hash.is_a?(String) &&
              g_mode.is_a?(String) && g_approver.is_a?(String) &&
              !g_approver.empty? && g_nonce.is_a?(String) &&
@@ -331,7 +542,7 @@ module Hum
   end
 
   class Gate
-    attr_reader :audit
+    attr_reader :audit, :snapshot_store
 
     EFFECTS = %w[read write channel].freeze
     REGISTERS = %w[.san .kun .chan .hum].freeze
@@ -340,7 +551,8 @@ module Hum
     # which requires owner approval whatever its effect (a .san
     # read/channel is gated exactly like a write, never ungated).
     REGISTER_EFFECT = { ".kun" => "read", ".chan" => "channel" }.freeze
-    POLICY_FIELDS = %w[approval caps guards logos_params errors].freeze
+    POLICY_FIELDS = %w[approval caps guards logos_params errors
+                       stateless effect_override].freeze
     ERROR_FIELDS = %w[codes on_err].freeze
     GUARD_FIELDS = %w[param source op value state other_param values].freeze
     CAP_FIELDS = %w[kind param max per values].freeze
@@ -358,12 +570,32 @@ module Hum
     # the ONLY rate clock: a caller-supplied time on call() is
     # ignored, never trusted. Rate state lives in the Gate: one
     # Gate = one counter domain, one counter per calls-cap.
-    def initialize(doc, audit: AuditLog.new, clock: nil, authority: nil)
+    # snapshot_store: the CAS domain for state-dependent calls
+    # (default: a fresh store per gate; share one across gates /
+    # tools that spend the same state). allow_asserted_state_version
+    # is the explicit legacy mode: caller-asserted integer versions
+    # (or none) instead of store-issued snapshots — naming it is
+    # the point, omission no longer selects it. max_snapshot_age_ns
+    # bounds snapshot age on the store's monotonic ns clock.
+    def initialize(doc, audit: AuditLog.new, clock: nil, authority: nil,
+                   snapshot_store: nil,
+                   allow_asserted_state_version: false,
+                   max_snapshot_age_ns: nil)
       raise ArgumentError, "policy block missing — refusing" unless doc.is_a?(Hash) && doc.key?("policy")
       raise ArgumentError, "audit must respond to record" unless audit.respond_to?(:record)
       raise ArgumentError, "clock must be callable" if !clock.nil? && !clock.respond_to?(:call)
       unless authority.nil? || authority.is_a?(OwnerAuthority)
         raise ArgumentError, "authority must be an OwnerAuthority"
+      end
+      unless snapshot_store.nil? || snapshot_store.is_a?(SnapshotStore)
+        raise ArgumentError, "snapshot_store must be a SnapshotStore"
+      end
+      unless [true, false].include?(allow_asserted_state_version)
+        raise ArgumentError, "allow_asserted_state_version must be boolean"
+      end
+      unless max_snapshot_age_ns.nil? ||
+             (max_snapshot_age_ns.is_a?(Integer) && max_snapshot_age_ns >= 0)
+        raise ArgumentError, "max_snapshot_age_ns must be Integer >= 0 or nil"
       end
       # A stripped doc must not silently ungate: every tool needs
       # its policy entry and every param its type in the ORIGINAL
@@ -400,10 +632,14 @@ module Hum
       # window, even same max) each keep an independent counter.
       @rate_hits = Hash.new { |h, k| h[k] = [] }
       @rate_mutex = Mutex.new
-      # Consumed authoritative state versions (round 6): a
-      # state-dependent write executes at most once per snapshot
-      # version, so two deductions cannot both spend one balance.
-      @consumed_state_versions = {}
+      @snapshot_store = snapshot_store || SnapshotStore.new
+      @allow_asserted_state_version = allow_asserted_state_version
+      @max_snapshot_age_ns = max_snapshot_age_ns
+      # Legacy asserted mode only: highest committed integer
+      # version for THIS gate (domain = gate, not per tool — a
+      # version spent by one tool is spent for every tool, and
+      # older-or-equal versions refuse, mirroring Python).
+      @asserted_last_committed = nil
       @state_version_mutex = Mutex.new
     end
 
@@ -436,6 +672,10 @@ module Hum
             pol["guards"] = [] unless pol.key?("guards")
             pol["logos_params"] = [] unless pol.key?("logos_params")
             pol["errors"] = nil unless pol.key?("errors")
+            # Absent stateless = state-dependent (fail-closed);
+            # absent effect_override = no override on record.
+            pol["stateless"] = false unless pol.key?("stateless")
+            pol["effect_override"] = nil unless pol.key?("effect_override")
             if pol["errors"].is_a?(Hash)
               pol["errors"]["codes"] = [] unless pol["errors"].key?("codes")
               pol["errors"]["on_err"] = nil unless pol["errors"].key?("on_err")
@@ -492,6 +732,12 @@ module Hum
       @authority.issue(@doc, tool_name, args, approver, normalized)
     end
 
+    # Harness helper: issue a snapshot of authoritative state from
+    # this gate's store, to pass as state_version: on call().
+    def issue_snapshot(state, observed_ns: nil)
+      @snapshot_store.issue(state, observed_ns: observed_ns)
+    end
+
     # Current count for a window (max over that window's per-cap
     # counters). The optional time argument is accepted for
     # compatibility and ignored: only the constructor clock counts.
@@ -522,6 +768,13 @@ module Hum
     # a block this is a pure gate decision (outcome_error simulates
     # the tool body's error).
     #
+    # state_version: a Snapshot from this gate's snapshot_store
+    # (required for state-dependent calls; see header), or — only
+    # in explicit allow_asserted_state_version legacy mode — an
+    # Integer / nil caller assertion. state: authoritative harness
+    # state; with a Snapshot it must content-match the bound state
+    # (or be omitted, and the bound state is used for guards).
+    #
     # now: is accepted for compatibility and deliberately IGNORED —
     # rate windows run on the constructor's monotonic clock only, so
     # a caller cannot move time to escape or trigger a cap.
@@ -548,6 +801,9 @@ module Hum
 
     def call_inner(tool_name, args, approval, outcome_error, state,
                    state_version, &block)
+      # Frozen copy: the caller's mutable tool-name string must not
+      # retarget rate/consumption keys mid-call.
+      tool_name = tool_name.dup.freeze if tool_name.is_a?(String)
       tool, lookup_problem = find_tool(tool_name)
       args_hash = safe_args_hash(args)
       if lookup_problem
@@ -592,35 +848,66 @@ module Hum
               "bad arg #{param}: expected #{expected}, got #{got}"
         return [false, "bad_args", msg]
       end
-      # One authoritative state snapshot for every guard: a harness
-      # thread mutating the state hash mid-call must not let guards
-      # each see a different state. Uncopyable state fails closed
-      # (state guards then cannot hold).
-      state =
-        if state.is_a?(Hash)
-          begin
-            Marshal.load(Marshal.dump(state))
-          rescue StandardError
-            nil
-          end
-        else
-          state
-        end
-      state_dependent_write =
+      # State-dependent (Python round-7 definition): any non-read
+      # effect, .san register, or approval binding, unless the
+      # policy declares stateless. Such a call needs a store-issued
+      # Snapshot whose bound content is the state guards see; a
+      # caller-minted integer is not a snapshot.
+      state_dependent =
+        pol["stateless"] != true &&
         (tool["effect"] != "read" || tool["register"] == ".san" ||
-         !pol["approval"].nil?) &&
-        pol["guards"].any? { |g| g.is_a?(Hash) &&
-          (g["source"] == "state" || !g["state"].nil?) }
-      if state_dependent_write &&
-         (!state_version.is_a?(Integer) || state_version < 0 ||
-          @state_version_mutex.synchronize {
-            @consumed_state_versions.key?([tool_name, state_version]) })
+         !pol["approval"].nil?)
+      snap = state_version.is_a?(Snapshot) ? state_version : nil
+      stale = false
+      if snap
+        # Verify even for reads/stateless tools when a snapshot is
+        # presented (Python prepare does); consumption below is
+        # state-dependent only, so a read cannot spend a snapshot.
+        stale = !@snapshot_store.verify(snap, state)
+        if !stale && !@max_snapshot_age_ns.nil?
+          now_ns = @snapshot_store.now_ns
+          stale = now_ns.nil? || snap.observed_ns > now_ns ||
+                  now_ns - snap.observed_ns > @max_snapshot_age_ns
+        end
+        stale ||= state_dependent && @snapshot_store.consumed?(snap)
+        # Bound state is authoritative for every guard: one frozen
+        # snapshot, never a hash a racing thread can mutate.
+        state = snap.state unless stale
+      elsif state_dependent
+        asserted_ok = @allow_asserted_state_version &&
+          (state_version.nil? ||
+           (state_version.is_a?(Integer) && state_version >= 0))
+        if asserted_ok && state_version.is_a?(Integer)
+          asserted_ok = @state_version_mutex.synchronize do
+            @asserted_last_committed.nil? ||
+              state_version > @asserted_last_committed
+          end
+        end
+        stale = !asserted_ok
+      end
+      if stale
         @audit.record("refused", tool_name,
                       { "code" => "stale_snapshot",
                         "args_sha256" => args_hash, "ran" => false })
         return [false, "stale_snapshot",
-                "#{tool_name} is a state-dependent write and needs " \
-                "a fresh authoritative state_version — not run"]
+                "#{tool_name} needs a fresh store-issued snapshot " \
+                "of authoritative state — not run"]
+      end
+      unless snap
+        # One authoritative state copy for every guard: a harness
+        # thread mutating the state hash mid-call must not let
+        # guards each see a different state. Uncopyable state
+        # fails closed (state guards then cannot hold).
+        state =
+          if state.is_a?(Hash)
+            begin
+              Marshal.load(Marshal.dump(state))
+            rescue StandardError
+              nil
+            end
+          else
+            state
+          end
       end
       pol["guards"].each do |guard|
         next if guard_holds?(guard, normalized, state)
@@ -736,7 +1023,8 @@ module Hum
         @rate_mutex.synchronize do
           calls_caps.each do |cap_index, cap|
             window = RATE_WINDOWS[cap["per"]]
-            hits = @rate_hits[[tool_name, cap_index, cap["per"]]]
+            hits = @rate_hits[[tool_name, cap_index,
+                               cap["per"].is_a?(String) ? cap["per"].dup.freeze : cap["per"]].freeze]
             hits.reject! { |t| t <= rate_now - window } if window
             if window.nil? || !cap["max"].is_a?(Integer) || cap["max"] < 0 ||
                hits.length >= cap["max"]
@@ -746,7 +1034,9 @@ module Hum
           end
           unless violated
             calls_caps.each do |cap_index, cap|
-              key = [tool_name, cap_index, cap["per"]]
+              # Frozen key with frozen strings: mutable-key
+              # mutation must not orphan a rate counter.
+              key = [tool_name, cap_index, cap["per"].dup.freeze].freeze
               @rate_hits[key] << rate_now
               reserved_keys << key
             end
@@ -790,22 +1080,34 @@ module Hum
         return [false, "approval_required",
                 "#{tool_name} requires owner approval (#{mode}) — not run (#{auth_reason})"]
       end
-      if state_dependent_write
-        fresh = @state_version_mutex.synchronize do
-          if @consumed_state_versions.key?([tool_name, state_version])
-            false
+      if state_dependent
+        # CAS before the block runs, domain-wide in the store: a
+        # racing call (any tool sharing the store) spending the
+        # same snapshot loses here, approval already consumed or
+        # not — the snapshot, not the grant, is the spend guard.
+        fresh =
+          if snap
+            @snapshot_store.cas(snap)
+          elsif state_version.is_a?(Integer)
+            @state_version_mutex.synchronize do
+              if !@asserted_last_committed.nil? &&
+                 state_version <= @asserted_last_committed
+                false
+              else
+                @asserted_last_committed = state_version
+                true
+              end
+            end
           else
-            @consumed_state_versions[[tool_name, state_version]] = true
-            true
+            true # explicit legacy mode, no version asserted
           end
-        end
         unless fresh
           refund_rate(reserved_keys, rate_now)
           @audit.record("refused", tool_name,
                         { "code" => "stale_snapshot",
                           "args_sha256" => args_hash, "ran" => false })
           return [false, "stale_snapshot",
-                  "#{tool_name} state_version already consumed — not run"]
+                  "#{tool_name} snapshot already consumed — not run"]
         end
       end
       if block
@@ -916,6 +1218,20 @@ module Hum
       end
       approval = pol["approval"]
       return "approval_not_string" unless approval.nil? || approval.is_a?(String)
+      stateless = pol["stateless"]
+      unless [true, false].include?(stateless)
+        return "stateless_not_boolean"
+      end
+      override = pol["effect_override"]
+      unless override.nil?
+        return "effect_override_malformed" unless override.is_a?(Hash) &&
+          override.keys.sort == %w[declared inferred lead_verb] &&
+          override.values.all? { |v| v.nil? || v.is_a?(String) }
+      end
+      if stateless && pol["guards"].any? { |g| g.is_a?(Hash) &&
+          (g["source"] == "state" || g.key?("state")) }
+        return "stateless_with_state_guard"
+      end
       nil
     end
 

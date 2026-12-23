@@ -16,13 +16,19 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 import humc
 import policy_translation as PT
 from hum_error_registry import MonotonicClock
-from hum_toctou import Audit, DurableRateCounter, LockManager, TwoPhaseGate
+from hum_toctou import Audit, DurableRateCounter, LockManager, TwoPhaseGate, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
 
 SRC = """
 agent test base logos
 owner alice
 owner approval exact-args single-use
-.chan log_skip(reason: string) -> object { stream }
+.chan log_skip(reason: string) -> object { stream } [effect channel]
 .kun get_x(v: integer = 1) -> number { read }
 .san move_value(amount: integer) -> boolean { move } [guard amount<=state.quota]
 """
@@ -390,11 +396,12 @@ class DurableRate(unittest.TestCase):
             rc2 = self.counter(path, wall)
             self.assertIsNotNone(rc2.reserve("t", self.CAPS, 0.0))
             self.assertEqual(rc2.count("t", "hour", 0.0), 2)
-            # Refund persists too.
+            # Bare refund after restart (no pending receipt) is
+            # refused: it must not resurrect quota.
             rc2.refund("t", 0.0, self.CAPS)
             rc3 = self.counter(path, wall)
-            self.assertEqual(rc3.count("t", "hour", 0.0), 1)
-            self.assertIsNone(rc3.reserve("t", self.CAPS, 0.0))
+            self.assertEqual(rc3.count("t", "hour", 0.0), 2)
+            self.assertIsNotNone(rc3.reserve("t", self.CAPS, 0.0))
             # Window expiry by wall clock.
             wall[0] += 3601
             self.assertIsNone(rc3.reserve("t", self.CAPS, 10.0))

@@ -144,30 +144,30 @@ class RunTest(unittest.TestCase):
 class HumIntegrationTest(unittest.TestCase):
     def test_shell_tool_sandboxed(self):
         h = Hum(sandbox="auto")
-        h.register_shell("echo_tool", "echo hello-{who}")
-        self.assertEqual(h.call("echo_tool", {"who": "world"}),
+        h.register_shell("get_echo", "echo hello-{who}")
+        self.assertEqual(h.call("get_echo", {"who": "world"}),
                          "hello-world")
 
     def test_sandboxed_python_tool(self):
         h = Hum()
         h.register_sandboxed_python(
-            "add_nums",
-            "def add_nums(a, b=1):\n    return a + b\n",
+            "get_sum",
+            "def get_sum(a, b=1):\n    return a + b\n",
             sandbox="auto")
-        self.assertEqual(h.call("add_nums", {"a": 2, "b": 3}), 5)
+        self.assertEqual(h.call("get_sum", {"a": 2, "b": 3}), 5)
 
     def test_sandboxed_command_tool(self):
         h = Hum()
         h.register_sandboxed_command(
-            "echo_cmd", ["echo", "hi-{who}"], sandbox="auto")
-        self.assertEqual(h.call("echo_cmd", {"who": "there"}),
+            "get_echo_cmd", ["echo", "hi-{who}"], sandbox="auto")
+        self.assertEqual(h.call("get_echo_cmd", {"who": "there"}),
                          "hi-there")
 
     def test_default_unsandboxed_unchanged(self):
         h = Hum()
         self.assertEqual(h.sandbox.mode, "off")
-        h.register_shell("echo_tool", "echo plain-{who}")
-        self.assertEqual(h.call("echo_tool", {"who": "x"}),
+        h.register_shell("get_echo", "echo plain-{who}")
+        self.assertEqual(h.call("get_echo", {"who": "x"}),
                          "plain-x")
 
 

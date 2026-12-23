@@ -16,13 +16,23 @@ import hum_frame as F
 import humc
 import policy_translation as PT
 from hum_error_registry import Deadline, MonotonicClock
-from hum_toctou import LockManager, TwoPhaseGate
+from hum_toctou import LockManager, TwoPhaseGate, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
+def _sim(*a, **kw):
+    kw.setdefault('state', {})
+    kw.setdefault('state_version', 1)
+    return humc.simulate_call(*a, **kw)
 
 SRC = """
 agent test base logos
 owner alice
 owner approval exact-args single-use
-.chan log_skip(reason: string) -> object { stream }
+.chan log_skip(reason: string) -> object { stream } [effect channel]
 .kun get_x(v: logos = 0.1@3) -> number { read } [guard v<0.2@3, cap v<=0.5]
 .san move_value(amount: integer) -> boolean | err { move } [guard amount<=state.quota, cap amount<=1000, on_err log_skip]
 """
@@ -37,13 +47,13 @@ class AuthFromPolicy(unittest.TestCase):
         d, auth = doc(), humc.OwnerAuthority("alice")
         args = {"amount": 10}
         for bad in (True, "yes", {"approved": True}):
-            ok, code, _ = humc.simulate_call(
+            ok, code, _ = _sim(
                 d, "move_value", args, humc.AuditLog(), approval=bad,
                 authority=auth, state={"quota": 100})
             self.assertEqual((ok, code), (False, "approval_required"))
         grant = auth.issue(d, "move_value", args, "alice")
         grant.args_hash = "0" * 64  # tamper after minting
-        ok, code, _ = humc.simulate_call(
+        ok, code, _ = _sim(
             d, "move_value", args, humc.AuditLog(), approval=grant,
             authority=auth, state={"quota": 100})
         self.assertEqual(code, "approval_required")
@@ -55,20 +65,20 @@ class AuthFromPolicy(unittest.TestCase):
                                    clock_ns=lambda: now[0])
         grant = auth.issue(d, "move_value", {"amount": 10}, "alice")
         # different args
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 11}, humc.AuditLog(),
             approval=grant, authority=auth,
             state={"quota": 100})[1], "approval_required")
         # manifest changed under the grant (cap weakened)
         d2 = doc()
         d2["policy"]["move_value"]["caps"][0]["max"] = 9999
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d2, "move_value", {"amount": 10}, humc.AuditLog(),
             approval=grant, authority=auth,
             state={"quota": 100})[1], "approval_required")
         # monotonic expiry
         now[0] = 1000
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 10}, humc.AuditLog(),
             approval=grant, authority=auth,
             state={"quota": 100})[1], "approval_required")
@@ -98,7 +108,7 @@ class AuthFromPolicy(unittest.TestCase):
         d = doc()
         d["policy"]["move_value"]["approval"] = None
         auth = humc.OwnerAuthority("alice")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", {"amount": 1}, humc.AuditLog(),
             authority=auth, state={"quota": 9})[1], "approval_required")
 
@@ -243,7 +253,7 @@ class NaNRefused(unittest.TestCase):
         auth = humc.OwnerAuthority("alice")
         args = {"amount": 10}
         grant = auth.issue(d, "move_value", args, "alice")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "move_value", args, humc.AuditLog(), approval=grant,
             authority=auth, state={"quota": float("nan")})[1],
             "guard_failed")
@@ -258,12 +268,12 @@ class NaNRefused(unittest.TestCase):
 
     def test_nan_args_caps_decimal_binary(self):
         d = doc()
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": float("nan")}, humc.AuditLog())[1],
             "bad_args")
         d2 = doc()
         d2["policy"]["get_x"]["caps"][0]["max"] = float("nan")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d2, "get_x", {"v": 0}, humc.AuditLog())[1], "cap_exceeded")
         with self.assertRaises(B.Refuse):
             D.parse_literal(float("nan"))
@@ -286,16 +296,16 @@ class ExactLogos(unittest.TestCase):
     def test_guard_boundary_exact(self):
         d = doc()
         # 1/3 < 2/3 passes; exactly 2/3 fails the strict guard.
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": {"base": 3, "digits": "0.1"}},
             humc.AuditLog())[1], "ok")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": {"$rational": [2, 3]}},
             humc.AuditLog())[1], "guard_failed")
         # Float logos input refused; default fills exact 1/3.
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {"v": 0.25}, humc.AuditLog())[1], "bad_args")
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             d, "get_x", {}, humc.AuditLog())[1], "ok")
 
 

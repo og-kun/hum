@@ -43,8 +43,10 @@ const SAN=0, KUN=1, CHAN=2;
 const vm = await createVM();
 const owner = new Address(hexToBytes("0x1111111111111111111111111111111111111111"));
 const agent = new Address(hexToBytes("0x2222222222222222222222222222222222222222"));
+const agent2 = new Address(hexToBytes("0x3333333333333333333333333333333333333333"));
 await vm.stateManager.putAccount(owner, undefined);
 await vm.stateManager.putAccount(agent, undefined);
+await vm.stateManager.putAccount(agent2, undefined);
 let contract, lastLogs = [];
 // Explicit block context so age/rate/approval expiry are testable;
 // tests only ever move it forward.
@@ -95,17 +97,25 @@ await call(null, null, owner, true);
 // Full registerTool args with the REAL on-chain policyHash.
 async function regArgs(tool, effect, params, guards, caps, hasErr, anyErr,
                        codes, onErr, approvalMode, maxStateAgeBlocks = 0,
-                       registerKind) {
+                       registerKind, stateless) {
   if (registerKind === undefined)
     registerKind = effect === 1 ? SAN : effect === 2 ? CHAN : KUN;
   // Auth from policy: write or .san defaults to exact-args single-use.
   if (approvalMode === undefined)
     approvalMode = (effect === 1 || registerKind === SAN) ? 3 : 0;
+  // Tools here declare [stateless] unless they read state (state
+  // guard / age bound), mirroring the compiler clause; explicit
+  // stateless=false tests cover the snapshot-required path.
+  if (stateless === undefined)
+    stateless = maxStateAgeBlocks === 0 &&
+      !guards.some(g => g[1] || g[3] === 1);
   const translationHash = H("translation:" + tool);
   // ToolHeader: [toolId,effect,registerKind,approvalMode,
-  // maxStateAgeBlocks,policyHash,hasErrors,anyError,onErr,translationHash]
+  // maxStateAgeBlocks,policyHash,hasErrors,anyError,onErr,
+  // translationHash,stateless]
   const header = [H(tool),effect,registerKind,approvalMode,
-    maxStateAgeBlocks,ethers.ZeroHash,hasErr,anyErr,onErr,translationHash];
+    maxStateAgeBlocks,ethers.ZeroHash,hasErr,anyErr,onErr,translationHash,
+    stateless];
   header[5] = (await call("computePolicyHash",
     [header,params,guards,caps,codes]))[0];
   return [header,params,guards,caps,codes];
@@ -283,6 +293,9 @@ await expect("decimal-exact-eq","price",[V.dec(15,1)],null,"ok");
 await expect("decimal-over-guard","price",[V.dec(151,2)],null,"guard_failed");
 await expect("decimal-rate-second","price",[V.dec(1,0)],null,"ok");
 await expect("decimal-rate-third","price",[V.dec(1,0)],null,"cap_exceeded");
+// per-caller budget: agent exhausted price, agent2 has its own
+await expect("rate-per-caller-other-ok","price",[V.dec(1,0)],null,"ok",agent2);
+await expect("rate-per-caller-still-capped","price",[V.dec(1,0)],null,"cap_exceeded");
 await expect("decimal-cap-over","price2",[V.dec(201,2)],null,"cap_exceeded");
 await expect("decimal-cap-eq","price2",[V.dec(20,1)],null,"ok");
 // != type compat: numeric x != string literal fails closed; string x != live ok
@@ -346,12 +359,12 @@ await expect("rational-eq-third","logos_tool",[V.rat(1,3)],null,"ok");
 await expect("rational-half-cap-eq","logos_tool",[V.rat(1,2)],null,"ok");
 await expect("rational-den-zero","logos_tool",[V.rat(1,0)],null,"bad_args");
 await expect("rational-cap-over","logos_tool",[V.rat(2,3)],null,"cap_exceeded");
-// stale snapshot: exact-current, single-use per tool/version
+// stale snapshot: exact-current; reads verify but never consume
 await expectVersion("stale-old-version","stale_tool",[V.str("a")],0,"stale_snapshot");
 await expectVersion("stale-future-version","stale_tool",[V.str("a")],999,"stale_snapshot");
 await expectVersion("stale-exact-current","stale_tool",[V.str("a")],2,"ok");
-await expectVersion("stale-replay-consumed","stale_tool",[V.str("a")],2,"stale_snapshot");
-await expectVersion("stale-other-tool-same-version","stale_tool2",[V.str("a")],2,"ok");
+await expectVersion("stale-read-does-not-consume","stale_tool",[V.str("a")],2,"ok");
+await expectVersion("stale-other-read-same-version","stale_tool2",[V.str("a")],2,"ok");
 await expectVersion("stale-bad-type-first","stale_tool3",[V.num(1)],999,"bad_args");
 await expectVersion("stale-not-consumed-by-bad-args","stale_tool3",[V.str("a")],2,"ok");
 // guard/approval refusals do not consume the prepared version
@@ -361,10 +374,37 @@ await expectVersion("stale-approval-refusal","move_value",vals,2,"approval_requi
 await approveFor("move_value",vals);
 await expectVersion("stale-retry-after-approval","move_value",vals,2,"ok");
 await expectVersion("stale-consumed-after-run","move_value",vals,2,"stale_snapshot");
-// advancing state: yesterday's version is stale, current works
+// domain consumption: version 2 is spent for EVERY tool, not just
+// move_value — a second state-dependent tool cannot spend it too
+await register("move_value2",1,[P("amount",1,true)],
+  [[0,false,3,1,0,V.missing,[]]],[],false,false,[],ethers.ZeroHash);
+await approveFor("move_value2",[V.num(10)]);
+await expectVersion("domain-consumed-other-tool","move_value2",
+  [V.num(10)],2,"stale_snapshot");
+// ...but a versioned read still verifies exact-current at v2
+await expectVersion("domain-read-after-spend","stale_tool",[V.str("a")],2,"ok");
+// approval bound to state version: approve at v2, provider bumps
+// to v3, the approval is dead even though args/caller/TTL are fine
 await call("updateState",[[V.num(100)]]); // stateVersion = 3
+await expectVersion("approval-died-with-version","move_value2",
+  [V.num(10)],3,"approval_required");
+await approveFor("move_value2",[V.num(10)]); // bound to v3 now
+await expectVersion("approval-rebound-current","move_value2",
+  [V.num(10)],3,"ok");
+// approveAtStateVersion: pre-approve v4; unusable at v3, live at v4
+{ const ah = (await call("deriveArgsHash",
+    [H("move_value"),agent.toString(),vals]))[0];
+  await call("approveAtStateVersion",[H("move_value"),ah,agent.toString(),100,4]);
+  await expectVersion("approval-future-version-not-yet","move_value",
+    vals,3,"stale_snapshot"); // v3 already spent domain-wide
+  await call("updateState",[[V.num(100)]]); // stateVersion = 4
+  await expectVersion("approval-future-version-live","move_value",vals,4,"ok");
+  await call("updateState",[[V.num(100)]]); // back to a fresh version
+  // NOTE: this bump makes stateVersion 5; later sections that
+  // assumed 3/4 are adjusted below (aged-fresh uses 6).
+}
 await expectVersion("stale-superseded-version","stale_tool",[V.str("a")],2,"stale_snapshot");
-await expectVersion("stale-new-current","stale_tool",[V.str("a")],3,"ok");
+await expectVersion("stale-new-current","stale_tool",[V.str("a")],5,"ok");
 // approval ttl / unknown tool revert with reasons
 await expectRevert("approve-ttl-zero-reverts","approve",
   [H("move_value"),ahAgent,agent.toString(),0],"approval ttl bounds");
@@ -376,7 +416,7 @@ await expectRevert("approve-no-approval-tool-reverts","approve",
 blockNumber = 6n; // state last written at block 0, maxStateAgeBlocks=5
 await expect("aged-expired-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
 await call("updateState",[[V.num(100)]]); // fresh at block 6
-await expectVersion("aged-fresh-again","aged_tool",[V.str("a")],4,"ok");
+await expectVersion("aged-fresh-again","aged_tool",[V.str("a")],6,"ok");
 blockNumber = 7n; blockTimestamp += 3601n; // rate_write hit aged out
 await approveFor("rate_write",[V.str("a")]);
 await expect("rate-window-expired","rate_write",[V.str("a")],null,"ok");
@@ -454,6 +494,60 @@ await registerReverts("state-rhs-idx-oob-reverts","rhs state idx bound",
 blockNumber = 5n;
 await expect("aged-stateblock-ahead-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
 blockNumber = 10n;
+// --- round-7: stateless registration + plain-entry refusal,
+// per-caller rate budget on a write, approval version binding
+// for stateless tools ---
+await registerReverts("stateless-state-guard-reverts",
+  "stateless tool cannot guard on state",
+  "evil_stateless_guard",1,[P("amount",1,true)],
+  [[0,false,3,1,0,V.missing,[]]],[],false,false,[],ethers.ZeroHash,
+  undefined,0,undefined,true);
+await registerReverts("stateless-age-reverts",
+  "stateless tool cannot bound state age",
+  "evil_stateless_age",0,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,undefined,5,undefined,true);
+// non-stateless write with NO state guard still needs the
+// versioned entry (Python definition), plain gate refuses stale
+await register("plain_write",1,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,undefined,0,undefined,false);
+await approveFor("plain_write",[V.str("a")]);
+await expect("nonstateless-plain-write-stale","plain_write",
+  [V.str("a")],null,"stale_snapshot");
+{ const v = Number((await call("stateVersion",[]))[0]);
+  await expectVersion("nonstateless-versioned-write-ok","plain_write",
+    [V.str("a")],v,"ok");
+  // domain spent: even a fresh approval cannot re-spend version v
+  await approveFor("plain_write",[V.str("a")]);
+  await expectVersion("nonstateless-domain-spent","plain_write",
+    [V.str("a")],v,"stale_snapshot");
+  await call("updateState",[[V.num(100)]]); // fresh version
+}
+// stateless approval also dies with the version it was bound to
+await approveFor("san_read",[V.str("a")]);
+await call("updateState",[[V.num(100)]]);
+await expect("stateless-approval-died-with-version","san_read",
+  [V.str("a")],null,"approval_required");
+await approveFor("san_read",[V.str("a")]);
+await expect("stateless-approval-rebound","san_read",[V.str("a")],null,"ok");
+// per-caller write budget: agent capped on rate_write (window
+// moved on above, so first spend a fresh slot), agent2 unaffected
+blockTimestamp += 3601n;
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-write-agent-ok","rate_write",[V.str("a")],null,"ok");
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-write-agent-capped","rate_write",[V.str("a")],null,"cap_exceeded");
+await approveFor("rate_write",[V.str("a")],agent2);
+await expect("rate-write-agent2-own-budget","rate_write",[V.str("a")],null,"ok",agent2);
+// exact-args (reusable) approval: reusable within its bound
+// version, dead after a state bump
+await register("reuse_tool",1,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,2);
+await approveFor("reuse_tool",[V.str("a")]);
+await expect("exact-args-reuse-1","reuse_tool",[V.str("a")],null,"ok");
+await expect("exact-args-reuse-2","reuse_tool",[V.str("a")],null,"ok");
+await call("updateState",[[V.num(100)]]);
+await expect("exact-args-died-with-version","reuse_tool",
+  [V.str("a")],null,"approval_required");
 const seq=await call("auditSeq",[]);
 console.log(`solidity: ${pass}/${total} checks ok, auditSeq=${seq[0]}`);
 if (pass!==total) process.exit(1);

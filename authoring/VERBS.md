@@ -17,4 +17,4 @@ verbiage, e.g. `get_deleted_items [effect read]`).
 - write: add, approve, authorize, cancel, charge, commit, copy, create, delete, deploy, deposit, destroy, disable, drop, edit, enable, erase, execute, grant, import, install, issue, lock, merge, mint, modify, move, pay, post, publish, push, put, refund, register, remove, rename, reset, revoke, rotate, save, send, set, sign, transfer, truncate, unlock, update, upload, withdraw, write
 - channel: await, broadcast, hold, listen, nurture, on, receive, relay, stream, subscribe, watch
 - ambiguous: apply, close, handle, manage, open, prepare, process, refresh, resolve, run, start, stop, sync
-- ambiguous lead verbs must declare [effect ...]; unlisted verbs infer from the doc, default read
+- ambiguous lead verbs must declare [effect ...]; unlisted/unknown verbs are gated writes (.san) unless an effect is declared on record (round 7)

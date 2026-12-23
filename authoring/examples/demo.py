@@ -39,7 +39,7 @@ print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 4. Publish attempt against v2, no owner approval ===")
 ok, code, msg = simulate_call(v2, "publish_newsletter", args,
-                              audit=audit)
+                              audit=audit, state={}, state_version=1)
 print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 5. Same call with owner approval (simulation) ===")
@@ -47,7 +47,7 @@ auth = OwnerAuthority(v2.get("owner") or "owner")
 grant = auth.issue(v2, "publish_newsletter", args, auth.owner_id)
 ok, code, msg = simulate_call(v2, "publish_newsletter", args,
                               audit=audit, approval=grant,
-                              authority=auth)
+                              authority=auth, state={}, state_version=1)
 print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 6. Audit ledger (hash-chained; args hashed, never stored) ===")

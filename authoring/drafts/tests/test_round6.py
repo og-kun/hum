@@ -16,13 +16,19 @@ import humc
 import policy_translation as PT
 from hum_decimal import parse_literal
 from hum_error_registry import Deadline, MonotonicClock
-from hum_toctou import TwoPhaseGate
+from hum_toctou import TwoPhaseGate, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
 
 SRC = """
 agent test base logos
 owner alice
 owner approval exact-args single-use
-.chan log_skip(reason: string) -> object { stream }
+.chan log_skip(reason: string) -> object { stream } [effect channel]
 .kun get_x(v: integer = 1) -> number { read }
 .san move_value(amount: integer) -> boolean | err(insufficient) { move } [guard amount<=state.balance]
 """
@@ -46,7 +52,7 @@ def gate(clock=None, policy=None, **kw):
 
 class MandatoryStateVersion(unittest.TestCase):
     def test_unversioned_prepare_refuses(self):
-        g = gate()
+        g = gate(allow_asserted_state_version=False)
         self.assertEqual(
             g.prepare("move_value", {"amount": 60}, {"balance": 100},
                       approver="alice"),
@@ -82,10 +88,11 @@ class MandatoryStateVersion(unittest.TestCase):
         self.assertEqual(balance[0], 40)
 
     def test_unversioned_commit_refuses(self):
-        g = gate()
+        g = gate(allow_asserted_state_version=False)
+        snap = g.snapshot_store.issue({"balance": 9})
         tok, _ = g.prepare("move_value", {"amount": 1},
                            {"balance": 9}, approver="alice",
-                           state_version=1)
+                           state_version=snap)
         self.assertEqual(
             g.commit(tok, "move_value", {"amount": 1}, {"balance": 9},
                      lambda: 1),
@@ -166,7 +173,7 @@ class TranslationAuthentication(unittest.TestCase):
 
     def test_default_approval_floor(self):
         d = doc()
-        d["policy"]["move_value"]["approval"] = "each-time"
+        d["policy"]["move_value"]["approval"] = "exact-args"
         with self.assertRaises(PT.Refuse):
             PT.translate(d, "move_value")
 

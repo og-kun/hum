@@ -1,11 +1,19 @@
 import pathlib, sys, threading, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent))
 from hum_binary_reconciled import Decimal, Extension, encode
 from hum_decimal import parse_literal, assign, add, mul, div
 from hum_binary_reconciled import Refuse
 from hum_error_registry import REGISTRY, lookup, code_for_id, MonotonicClock, Deadline
 from hum_frame import frame, unframe, FrameRefuse, MAGIC, signing_bytes
-from hum_toctou import TwoPhaseGate, LockManager
+import humc
+from hum_toctou import TwoPhaseGate, LockManager, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
 import run_vectors
 
 class Frame(unittest.TestCase):

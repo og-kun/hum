@@ -6,16 +6,26 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 import humc, hum_binary_reconciled as B, hum_decimal as D
 import policy_translation as PT
 from hum_error_registry import MonotonicClock, Deadline
-from hum_toctou import TwoPhaseGate, LockManager
+from hum_toctou import TwoPhaseGate, LockManager, LocalAssertedTransport
+_LegacyGate = TwoPhaseGate
+def TwoPhaseGate(check, *a, **kw):
+    kw.setdefault('transport_verify', LocalAssertedTransport())
+    kw.setdefault('allow_asserted_state_version', True)
+    kw.setdefault('rate_state', humc.RateCounter())
+    return _LegacyGate(check, *a, **kw)
+def _sim(*a, **kw):
+    kw.setdefault('state', {})
+    kw.setdefault('state_version', 1)
+    return humc.simulate_call(*a, **kw)
 
 SRC = """
 agent test base 9
 owner alice
 owner approval exact-args single-use
-.chan log_skip(reason: string) -> object { stream skipped work }
+.chan log_skip(reason: string) -> object { stream skipped work } [effect channel]
 .kun get_note(id: string) -> object | err(not_found|locked) { read } [cap id<=64, on_err log_skip]
 .san write_note(title: string, body: string) -> boolean | err { write } [cap body<=65536, cap calls<=2/hour, cap calls<=3/day, on_err log_skip]
-.kun pick(mode: string) -> object { pick } [guard mode!=live]
+.kun pick(mode: string) -> object { pick } [effect read, guard mode!=live]
 """
 
 AUTH = humc.OwnerAuthority("alice")
@@ -26,20 +36,20 @@ class ErrorUnion(unittest.TestCase):
     def setUp(self): self.doc = humc.compile_source(SRC)
     def test_declared_undeclared_bare_approval_first(self):
         a = humc.AuditLog()
-        self.assertEqual(humc.simulate_call(self.doc, "get_note",
+        self.assertEqual(_sim(self.doc, "get_note",
             {"id": "x"}, a, outcome={"error": "not_found"})[1],
             "err:not_found")
-        self.assertEqual(humc.simulate_call(self.doc, "get_note",
+        self.assertEqual(_sim(self.doc, "get_note",
             {"id": "x"}, a, outcome={"error": "bogus"})[1],
             "undeclared_error")
         # approval before error path: unapproved write never reaches err
-        self.assertEqual(humc.simulate_call(self.doc, "write_note",
+        self.assertEqual(_sim(self.doc, "write_note",
             {"title": "t", "body": "b"}, a,
             outcome={"error": "disk_full"},
             rate_state=humc.RateCounter(), now=0.0)[1], "approval_required")
         # bare | err accepts any code once approved (rate counter given)
         args = {"title": "t", "body": "b"}
-        self.assertEqual(humc.simulate_call(self.doc, "write_note",
+        self.assertEqual(_sim(self.doc, "write_note",
             args, a, approval=grant(self.doc, "write_note", args),
             authority=AUTH, outcome={"error": "disk_full"},
             rate_state=humc.RateCounter(), now=0.0)[1], "err:disk_full")
@@ -48,13 +58,13 @@ class RateCaps(unittest.TestCase):
     def setUp(self): self.doc = humc.compile_source(SRC)
     def call(self, rc, now, approved=True):
         args = {"title": "t", "body": "b"}
-        return humc.simulate_call(
+        return _sim(
             self.doc, "write_note", args, humc.AuditLog(),
             approval=grant(self.doc, "write_note", args) if approved else None,
             authority=AUTH, rate_state=rc, now=now)[1]
     def test_no_counter_fails_closed(self):
         args = {"title": "t", "body": "b"}
-        self.assertEqual(humc.simulate_call(
+        self.assertEqual(_sim(
             self.doc, "write_note", args, humc.AuditLog(),
             approval=grant(self.doc, "write_note", args),
             authority=AUTH)[1], "cap_exceeded")
@@ -105,7 +115,7 @@ class TwoPhase(unittest.TestCase):
     def gate(self, clock=None):
         doc = humc.compile_source(
             "owner owner-1\nowner approval exact-args single-use\n"
-            ".san w(a: integer = 0) -> boolean { write }\n")
+            ".san w(a: integer = 0) -> boolean { write } [effect write]\n")
         return TwoPhaseGate(lambda t, a, s: None if s.get("ok", True)
                             else "guard_failed",
                             clock=clock, policy=doc, owner="owner-1")

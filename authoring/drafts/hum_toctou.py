@@ -82,7 +82,7 @@ except ImportError:  # non-POSIX: thread lock only (documented)
 
 EFFECTS = ("read", "write", "channel")
 REGISTERS = (".san", ".kun", ".chan", ".hum")
-REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
+REGISTER_EFFECT = {".kun": "read", ".chan": "channel"}  # .san: any effect, approval-gated
 APPROVAL_MODES = ("exact-args single-use", "exact-args", "each-time")
 _CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -290,7 +290,7 @@ class Audit:
     In-process code holding the object can still append via
     record(); the key protects the log at rest / in transit, which
     is where audit forgery happens."""
-    def __init__(self, key=None):
+    def __init__(self, key=None, log_id=None):
         if key is None:
             key = secrets.token_bytes(32)
         elif isinstance(key, str):
@@ -298,6 +298,7 @@ class Audit:
         if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
             raise ValueError("audit key must be >=16 bytes")
         self._key = bytes(key)
+        self._log_id = log_id or secrets.token_hex(8)
         self._entries, self._prev = [], "0" * 64
         self._lock = threading.Lock()
 
@@ -325,7 +326,7 @@ class Audit:
 
     def _mac(self, body):
         return hmac.new(self._key,
-                        b".hum/audit/v1\x00" + json.dumps(
+                        b".hum/audit/v1\x00" + self._log_id.encode() + b"\x00" + json.dumps(
                             _canon(body), sort_keys=True,
                             separators=(",", ":"),
                             ensure_ascii=False).encode(),
@@ -352,12 +353,16 @@ class Audit:
         arguments the live log is checked against its own head and
         length, so truncation is detected; for an exported log
         pass expected_head/expected_len from export()."""
+        _external = entries is not None
         if entries is None:
             entries, live_head, live_len = self.export()
             if expected_head is None:
                 expected_head = live_head
             if expected_len is None:
                 expected_len = live_len
+        if _external and (expected_head is None
+                          or expected_len is None):
+            return False  # unanchored export: truncation verifies
         if not isinstance(entries, list):
             return False
         if expected_len is not None and (
@@ -395,7 +400,8 @@ class Audit:
         return expected_head is None or prev == expected_head
 
 _ENTRY_KEYS = {"approval", "caps", "guards", "logos_params",
-               "errors", "register", "effect"}
+               "errors", "register", "effect", "effect_override",
+               "stateless"}
 _TOOL_KEYS = {"name", "language", "register", "effect", "params",
               "returns", "doc", "rhythm", "layers"}
 _DOC_KEYS = {"hum", "agent", "owner", "default_approval",
@@ -529,7 +535,7 @@ def _normalize_policy(policy):
             raise ValueError("policy keys must match tool names "
                              "exactly (missing entry drops "
                              "guards/caps/approval)")
-        _rank = {None: 0, "each-time": 1, "exact-args": 2,
+        _rank = {None: 0, "exact-args": 2, "each-time": 3,
                  "exact-args single-use": 3}
         for t in tools:
             entries[t["name"]] = _validate_entry(
@@ -556,6 +562,92 @@ def _normalize_policy(policy):
         entries[name] = _validate_entry(name, entry)
     return entries, owner, _hash(entries)
 
+
+class LocalAssertedTransport:
+    """Explicit local/test transport attestation (round 7): the
+    approver string is harness-asserted, NOT authenticated. Naming
+    it is the point — omission no longer selects it silently."""
+    def __call__(self, approver, tool, args_hash):
+        return isinstance(approver, str) and bool(approver)
+
+class Snapshot:
+    """Store-issued, content-bound snapshot capability. Frozen;
+    MAC binds (store_id, version, state_hash, observed_ns)."""
+    __slots__ = ("store_id", "version", "state_hash", "observed_ns",
+                 "state", "_mac")
+    def __init__(self, store_id, version, state_hash, observed_ns,
+                 state, mac):
+        object.__setattr__(self, "store_id", store_id)
+        object.__setattr__(self, "version", version)
+        object.__setattr__(self, "state_hash", state_hash)
+        object.__setattr__(self, "observed_ns", observed_ns)
+        object.__setattr__(self, "state", state)
+        object.__setattr__(self, "_mac", mac)
+    def __setattr__(self, k, v):
+        raise AttributeError("Snapshot is frozen")
+
+class SnapshotStore:
+    """Authoritative store issuing CAS snapshots (round 7).
+    issue(state) binds version+content+observed under HMAC;
+    cas(snapshot) atomically consumes that version once, across
+    tools sharing this store (domain = store_id). Caller-minted
+    ints / lied-about state cannot verify. In-process reference:
+    cross-process stores must persist consumed state durably."""
+    def __init__(self, key=None, store_id=None, clock=None):
+        if key is None:
+            key = secrets.token_bytes(32)
+        if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
+            raise ValueError("snapshot store key must be >=16 bytes")
+        self._key = bytes(key)
+        self.store_id = store_id or secrets.token_hex(8)
+        self._clock = clock
+        self._version = 0
+        self._consumed = set()
+        self._lock = threading.Lock()
+    def _mac(self, version, state_hash, observed_ns):
+        msg = _hash([self.store_id, version, state_hash,
+                     observed_ns]).encode()
+        return hmac.new(self._key, b".hum/snapshot/v1\x00" + msg,
+                        hashlib.sha256).hexdigest()
+    def issue(self, state, observed_ns=None):
+        if _has_non_finite(state) or _exact_error(state) is not None:
+            raise ValueError("snapshot state must be exact/finite")
+        if observed_ns is None:
+            observed_ns = self._clock.now_ns() if self._clock else 0
+        if type(observed_ns) is not int or observed_ns < 0:
+            raise ValueError("observed_ns must be int >= 0")
+        with self._lock:
+            self._version += 1
+            version = self._version
+        state_copy = _copy_exact(state)
+        sh = _hash(state_copy)
+        return Snapshot(self.store_id, version, sh, observed_ns,
+                        state_copy, self._mac(version, sh, observed_ns))
+    def verify(self, snap, state=None):
+        if type(snap) is not Snapshot:
+            return False
+        if snap.store_id != self.store_id or type(snap.version) is not int:
+            return False
+        if not hmac.compare_digest(
+                self._mac(snap.version, snap.state_hash,
+                          snap.observed_ns), snap._mac):
+            return False
+        if state is not None:
+            try:
+                return _hash(state) == snap.state_hash
+            except (ValueError, TypeError):
+                return False
+        return True
+    def cas(self, snap):
+        if not self.verify(snap):
+            return False
+        with self._lock:
+            if snap.version in self._consumed:
+                return False
+            self._consumed.add(snap.version)
+            return True
+
+
 class TwoPhaseGate:
     """check(tool,args,state)->code|None supplied by harness (guards/caps/
     bad_args/unknown ordering lives there, e.g. humc.simulate_call).
@@ -572,7 +664,10 @@ class TwoPhaseGate:
     outlive the token any more than a slow state fetch can."""
     def __init__(self, check, clock=None, audit=None, ttl_ns=300_000_000_000,
                  policy=None, authority=None, owner=None,
-                 max_snapshot_age_ns=None, transport_verify=None):
+                 max_snapshot_age_ns=None, transport_verify=None,
+                 snapshot_store=None,
+                 allow_asserted_state_version=False,
+                 rate_state=None):
         """policy: compiled doc or {tool:{effect,approval}} — the ONLY
         source of effect/approval requirements. authority: grant
         verifier (see module docstring); when set, grants are the
@@ -607,9 +702,10 @@ class TwoPhaseGate:
             raise ValueError("owner must be a name or None")
         if transport_verify is not None and not callable(transport_verify):
             raise ValueError("transport_verify must be callable")
-        if audit is not None and not callable(
-                getattr(audit, "record", None)):
-            raise ValueError("audit must provide record()")
+        if audit is not None and not all(callable(
+                getattr(audit, m, None))
+                for m in ("record", "export", "verify")):
+            raise ValueError("audit must provide record/export/verify")
         self._check = check
         self._clock = clock or MonotonicClock.real()
         if not callable(getattr(self._clock, "now_ns", None)):
@@ -645,6 +741,30 @@ class TwoPhaseGate:
         self._owner = owner if owner is not None else (
             policy_owner if policy_owner is not None
             else authority_owner)
+        _approval_required = any(
+            e.get("effect") == "write" or e.get("register") == ".san"
+            or e.get("approval") is not None
+            for e in self._policy.values())
+        if _approval_required and transport_verify is None:
+            raise ValueError(
+                "approval-required policy needs transport_verify "
+                "or explicit LocalAssertedTransport() — omission "
+                "no longer selects asserted identity")
+        _calls = [c for e in self._policy.values()
+                  for c in (e.get("caps") or [])
+                  if isinstance(c, dict) and c.get("kind") == "calls"]
+        if _calls and rate_state is None:
+            raise ValueError(
+                "policy declares calls caps but no rate_state: "
+                "gate enforces rate itself (round 7)")
+        if rate_state is not None and not all(callable(
+                getattr(rate_state, m, None))
+                for m in ("reserve", "refund")):
+            raise ValueError("rate_state must provide reserve/refund")
+        self._rate_state = rate_state
+        self._snapshot_store = snapshot_store or SnapshotStore(
+            clock=self._clock)
+        self._allow_asserted = allow_asserted_state_version is True
         self._last_committed_version = None
         self._tokens, self._lock = {}, threading.Lock()
         self._commit_lock = threading.Lock()  # non-reentrant by design
@@ -689,6 +809,10 @@ class TwoPhaseGate:
     def owner(self):
         return self._owner
 
+    @property
+    def snapshot_store(self):
+        return self._snapshot_store
+
     def _now(self):
         """Validated monotonic reading; None on malformed/rewind."""
         try:
@@ -720,13 +844,25 @@ class TwoPhaseGate:
 
     @staticmethod
     def _state_dependent_write(entry):
-        if entry.get("effect") != "write":
+        if entry.get("stateless") is True:
             return False
-        for g in entry.get("guards") or []:
-            if isinstance(g, dict) and (g.get("source") == "state"
-                                        or g.get("state") is not None):
-                return True
-        return False
+        return (entry.get("effect") != "read"
+                or entry.get("register") == ".san"
+                or entry.get("approval") is not None)
+
+    def _snapshot_ok(self, snap_or_version, state):
+        if type(snap_or_version) is Snapshot:
+            if not self._snapshot_store.verify(snap_or_version, state):
+                return False, None, None
+            return True, snap_or_version.version, snap_or_version.observed_ns
+        if self._allow_asserted and snap_or_version is None:
+            # Explicit legacy mode only: caller asserts state with
+            # no version at all. Never the default.
+            return True, 0, None
+        if self._allow_asserted and type(snap_or_version) is int \
+                and snap_or_version >= 0:
+            return True, snap_or_version, None
+        return False, None, None
 
     def _run_check(self, tool, args, state):
         """(code|None, error_code|None): check exceptions and
@@ -790,9 +926,15 @@ class TwoPhaseGate:
             # No policy, no prepare: effect/approval cannot be derived,
             # and guessing "read" would let a write through unapproved.
             return refuse("unknown_tool")
-        if self._state_dependent_write(entry) \
-                and state_version is None:
-            return refuse("stale_snapshot")
+        _snap = state_version if type(state_version) is Snapshot else None
+        _snap_ok, _snap_version, _snap_observed = (True, None, None)
+        if self._state_dependent_write(entry) or _snap is not None:
+            _snap_ok, _snap_version, _snap_observed = \
+                self._snapshot_ok(state_version, state)
+            if not _snap_ok:
+                return refuse("stale_snapshot")
+        if _snap_observed is not None:
+            state_observed_ns = _snap_observed
         if _has_non_finite(state):
             return refuse("non_finite")
         now = self._now()
@@ -804,11 +946,8 @@ class TwoPhaseGate:
                     or state_observed_ns > now
                     or now - state_observed_ns > self._max_snapshot_age_ns):
                 return refuse("stale_snapshot")
-        if state_version is not None and (
-                isinstance(state_version, bool)
-                or not isinstance(state_version, int) or state_version < 0):
-            return refuse("stale_snapshot")
         approval_required = entry["effect"] == "write" \
+            or entry.get("register") == ".san" \
             or entry.get("approval") is not None
         consume_grant = None
         grant_expires_ns = None
@@ -827,7 +966,8 @@ class TwoPhaseGate:
                                              None)
                 except Exception:
                     grant_approver = None
-                if self._transport_verify is not None and (
+                if not isinstance(self._transport_verify,
+                                  LocalAssertedTransport) and (
                         approver != grant_approver
                         or not self._transport_ok(approver, tool, ah)):
                     # Bearer grant must be presented by its approver
@@ -891,12 +1031,28 @@ class TwoPhaseGate:
             else now
         if now_after - observed > self._max_snapshot_age_ns:
             return refuse("stale_snapshot")
+        _calls = [c for c in (entry.get("caps") or [])
+                  if isinstance(c, dict) and c.get("kind") == "calls"]
+        _rate_lease = None
+        if _calls:
+            _rate_now = now_after / 1e9
+            try:
+                _violated = self._rate_state.reserve(
+                    tool, _calls, _rate_now)
+            except Exception:
+                _violated = _calls[0]
+            if _violated is not None:
+                return refuse("cap_exceeded")
+            _rate_lease = (tool, _calls, _rate_now)
         if consume_grant is not None:
             try:
                 ok, _ = consume_grant()
             except Exception:
                 ok = False
             if not ok:
+                if _rate_lease:
+                    try: self._rate_state.refund(_rate_lease[0], _rate_lease[2], _rate_lease[1])
+                    except Exception: pass
                 return refuse("approval_required")
         # Deadline runs from mint but NEVER past the original
         # grant expiry: a grant with 10ns left cannot mint a
@@ -928,7 +1084,10 @@ class TwoPhaseGate:
                 "tool": tool, "args_hash": ah,
                 "manifest_hash": self._manifest_hash,
                 "policy_hash": _hash(entry),
-                "state_version": state_version,
+                "state_version": _snap_version,
+                "snapshot": _snap,
+                "approver": approver,
+                "rate_lease": _rate_lease,
                 "state_observed_ns": observed,
                 "used": False,
                 "deadline": deadline}
@@ -937,7 +1096,7 @@ class TwoPhaseGate:
 
     def commit(self, token, tool, args, fresh_state, execute,
                manifest_hash="", state_version=None,
-               current_policy_hash=None):
+               current_policy_hash=None, presenter=None):
         err = _exact_error(args)
         ah = _hash(args) if err is None else hashlib.sha256(
             f"non-exact-args:{type(args).__name__}".encode()
@@ -958,14 +1117,19 @@ class TwoPhaseGate:
             try:
                 return self._commit_locked(
                     token, tool, args, ah, fresh_state, execute,
-                    manifest_hash, state_version, current_policy_hash)
+                    manifest_hash, state_version, current_policy_hash,
+                    presenter)
             finally:
                 self._commit_owner = None
 
     def _commit_locked(self, token, tool, args, ah, fresh_state,
                        execute, manifest_hash, state_version,
-                       current_policy_hash):
+                       current_policy_hash, presenter=None):
         def refuse(code, consume=False):
+            if rec is not None and rec.get("rate_lease") and consume:
+                _l = rec["rate_lease"]; rec["rate_lease"] = None
+                try: self._rate_state.refund(_l[0], _l[2], _l[1])
+                except Exception: pass
             if consume and rec is not None:
                 with self._lock:
                     rec["used"] = True
@@ -990,28 +1154,33 @@ class TwoPhaseGate:
             # Policy changed under the token: the approval was for a
             # different policy than the one now in force.
             return refuse("approval_args_mismatch", consume=True)
-        if self._state_dependent_write(entry) and (
-                rec["state_version"] is None or state_version is None):
-            return refuse("stale_snapshot")
-        if rec["state_version"] is not None:
-            if state_version is None or isinstance(state_version, bool) \
-                    or not isinstance(state_version, int) \
-                    or state_version < rec["state_version"]:
+        _snap = state_version if type(state_version) is Snapshot else None
+        if self._state_dependent_write(entry):
+            if rec.get("snapshot") is not None:
+                # Exact snapshot, content-bound: newer authentic
+                # state is context drift, not a free upgrade.
+                if _snap is None or _snap.version != rec["state_version"] \
+                        or _snap.store_id != rec["snapshot"].store_id:
+                    return refuse("stale_snapshot")
+            elif not self._allow_asserted or not (
+                    state_version is None
+                    or type(state_version) is int):
                 return refuse("stale_snapshot")
-        if state_version is not None and (
-                isinstance(state_version, bool)
-                or not isinstance(state_version, int)
-                or state_version < 0):
-            return refuse("stale_snapshot")
-        # Two operations prepared against the same snapshot must
-        # not both commit against it: once a version has been
-        # committed (reserved before execute), that snapshot (or
-        # older) is stale for every later commit.
-        if self._state_dependent_write(entry) \
-                and state_version is not None \
-                and self._last_committed_version is not None \
-                and state_version <= self._last_committed_version:
-            return refuse("stale_snapshot")
+            elif type(state_version) is int and \
+                    state_version < rec["state_version"]:
+                return refuse("stale_snapshot")
+            if self._allow_asserted and rec.get("snapshot") is None \
+                    and self._last_committed_version is not None \
+                    and type(state_version) is int \
+                    and state_version <= self._last_committed_version:
+                return refuse("stale_snapshot")
+        # Presenter re-verification (non-local transport): commit
+        # token alone is not bearer authority.
+        if rec.get("approver") is not None and not isinstance(
+                self._transport_verify, LocalAssertedTransport):
+            if presenter != rec["approver"] or not self._transport_ok(
+                    presenter, tool, ah):
+                return refuse("approval_required")
         if not callable(execute):
             return refuse("execution_failed")
         try:
@@ -1030,6 +1199,9 @@ class TwoPhaseGate:
             return refuse("stale_snapshot")
         if _has_non_finite(state):
             return refuse("non_finite")
+        if rec.get("snapshot") is not None and not \
+                self._snapshot_store.verify(rec["snapshot"], state):
+            return refuse("stale_snapshot")
         code, error = self._run_check(tool, args, state)
         if error is not None:
             return refuse(error)
@@ -1050,11 +1222,6 @@ class TwoPhaseGate:
         entry_after = self._policy_for(tool)
         if entry_after is None or _hash(entry_after) != rec["policy_hash"]:
             return refuse("approval_args_mismatch", consume=True)
-        if self._state_dependent_write(entry) \
-                and state_version is not None \
-                and self._last_committed_version is not None \
-                and state_version <= self._last_committed_version:
-            return refuse("stale_snapshot")
         # Reserve BEFORE execute: token spent and snapshot version
         # claimed, so reentrancy, exceptions, and racing commits
         # cannot double-spend this snapshot.
@@ -1062,12 +1229,12 @@ class TwoPhaseGate:
             if rec["used"]:
                 return refuse("approval_replayed")
             rec["used"] = True
-        if state_version is not None \
-                and self._state_dependent_write(entry):
-            # Only state-dependent writes claim versions: an
-            # unauthenticated read committing a huge version must
-            # not poison the namespace for legitimate writes.
-            self._last_committed_version = state_version
+        if self._state_dependent_write(entry):
+            if rec.get("snapshot") is not None:
+                if not self._snapshot_store.cas(rec["snapshot"]):
+                    return refuse("stale_snapshot")
+            elif type(state_version) is int:
+                self._last_committed_version = state_version
         try:
             # Hand execute() the gate's validated args copy when it
             # accepts an argument, so what runs is what was
@@ -1269,7 +1436,7 @@ class DurableRateCounter:
     accepted once and then poisons earlier times, exactly like the
     monotonic counter. Key rotation is not supported: rotating the
     key invalidates the store (fail-closed) by design."""
-    def __init__(self, path, key, wall_clock=None):
+    def __init__(self, path, key, wall_clock=None, anchor_path=None):
         if isinstance(key, str):
             key = key.encode("utf-8", "strict")
         if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
@@ -1288,7 +1455,10 @@ class DurableRateCounter:
             raise ValueError("wall_clock must be callable")
         self._lock = threading.Lock()
         self.last_now = None
-        self._pending = []  # (tool, per, wall_ts) reserved here
+        self._pending = []
+        self._anchor_path = anchor_path
+        self._generation = 0
+        self._store_id = None
         with self._locked():
             self._hits, self._high_water = self._load()
 
@@ -1329,26 +1499,77 @@ class DurableRateCounter:
                             separators=(",", ":")).encode(),
                         hashlib.sha256).hexdigest()
 
+    def _anchor(self):
+        if not self._anchor_path:
+            return None
+        try:
+            with open(self._anchor_path, "rb") as fh:
+                data = json.loads(fh.read().decode())
+        except FileNotFoundError:
+            return None
+        except (ValueError, UnicodeDecodeError, OSError):
+            raise ValueError("rate anchor corrupt")
+        if not isinstance(data, dict) or set(data) != {
+                "store_id", "generation", "head", "mac"}:
+            raise ValueError("rate anchor corrupt: shape")
+        body = {k: data[k] for k in ("store_id", "generation", "head")}
+        if not hmac.compare_digest(self._mac(body), data["mac"]):
+            raise ValueError("rate anchor corrupt: HMAC")
+        return data
+
     def _load(self):
-        """({(tool, per): [wall_ts]}, high_water). Missing file is
-        an empty store; anything malformed/tampered raises."""
+        """Missing store is empty ONLY if no anchor exists; with an
+        anchor, deletion/rollback/clone refuse (generation/head/
+        store_id must match or be exactly one ahead: crash case)."""
+        anchor = self._anchor()
         try:
             with open(self._path, "rb") as fh:
                 raw = fh.read()
         except FileNotFoundError:
+            if anchor is not None:
+                raise ValueError("rate store deleted (anchor exists)")
             return {}, None
         try:
             data = json.loads(raw.decode("utf-8", "strict"))
         except (ValueError, UnicodeDecodeError):
             raise ValueError("rate store corrupt: not JSON")
+        if isinstance(data, dict) and data.get("v") == 1:
+            # v1 migration: verify then treat as generation 0.
+            if set(data) != {"v", "high_water", "hits", "mac"}:
+                raise ValueError("rate store corrupt: bad shape")
+            body = {k: data[k] for k in ("v", "high_water", "hits")}
+            if not hmac.compare_digest(self._mac(body), data["mac"]):
+                raise ValueError("rate store corrupt: HMAC mismatch")
+            data = {"v": 2, "store_id": "legacy", "generation": 0,
+                    "prev": "0" * 64, "high_water": data["high_water"],
+                    "hits": data["hits"], "mac": data["mac"]}
+            # fall through with legacy mac already verified
+            self._store_id, self._generation = "legacy", 0
+            self._prev_head = data["mac"]
+            return self._hits_from(data), data["high_water"]
         if not isinstance(data, dict) or set(data) != {
-                "v", "high_water", "hits", "mac"} or data["v"] != 1 \
-                or not isinstance(data["mac"], str):
+                "v", "store_id", "generation", "prev", "high_water",
+                "hits", "mac"} or data["v"] != 2 \
+                or not isinstance(data["mac"], str) \
+                or type(data["generation"]) is not int \
+                or data["generation"] < 0:
             raise ValueError("rate store corrupt: bad shape")
-        body = {k: data[k] for k in ("v", "high_water", "hits")}
+        body = {k: data[k] for k in data if k != "mac"}
         if not hmac.compare_digest(self._mac(body), data["mac"]):
-            raise ValueError("rate store corrupt: HMAC mismatch "
-                             "(tampered or wrong key)")
+            raise ValueError("rate store corrupt: HMAC mismatch")
+        if anchor is not None:
+            if data["store_id"] != anchor["store_id"] or \
+                    data["generation"] < anchor["generation"] or \
+                    (data["generation"] == anchor["generation"]
+                     and data["mac"] != anchor["head"]) or \
+                    data["generation"] > anchor["generation"] + 1:
+                raise ValueError("rate store rollback/clone refused")
+        self._store_id = data["store_id"]
+        self._generation = data["generation"]
+        self._prev_head = data["mac"]
+        return self._hits_from(data), data["high_water"]
+
+    def _hits_from(self, data):
         high = data["high_water"]
         if high is not None and not self._is_wall(high):
             raise ValueError("rate store corrupt: bad high-water")
@@ -1363,14 +1584,23 @@ class DurableRateCounter:
                     and all(self._is_wall(t) for t in row[2])):
                 raise ValueError("rate store corrupt: bad hit row")
             hits[(row[0], row[1])] = sorted(float(t) for t in row[2])
-        return hits, (float(high) if high is not None else None)
+        return hits
 
     def _persist(self, hits, high_water):
-        body = {"v": 1, "high_water": high_water,
+        if self._store_id is None:
+            self._store_id = secrets.token_hex(8)
+            self._generation = 0
+            self._prev_head = "0" * 64
+        self._generation += 1
+        body = {"v": 2, "store_id": self._store_id,
+                "generation": self._generation,
+                "prev": getattr(self, "_prev_head", "0" * 64),
+                "high_water": high_water,
                 "hits": [[tool, per, list(ts)]
                          for (tool, per), ts in sorted(hits.items())
                          if ts]}
-        data = {**body, "mac": self._mac(body)}
+        mac = self._mac(body)
+        data = {**body, "mac": mac}
         parent = os.path.dirname(os.path.abspath(self._path))
         fd, tmp = tempfile.mkstemp(dir=parent, prefix=".rate-")
         try:
@@ -1378,20 +1608,32 @@ class DurableRateCounter:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, sort_keys=True,
                           separators=(",", ":"))
-                fh.flush()
-                os.fsync(fh.fileno())
+                fh.flush(); os.fsync(fh.fileno())
             os.replace(tmp, self._path)
             dir_fd = os.open(parent, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            try: os.fsync(dir_fd)
+            finally: os.close(dir_fd)
         except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            try: os.unlink(tmp)
+            except OSError: pass
             raise
+        self._prev_head = mac
+        if self._anchor_path:
+            abody = {"store_id": self._store_id,
+                     "generation": self._generation, "head": mac}
+            adata = {**abody, "mac": self._mac(abody)}
+            aparent = os.path.dirname(os.path.abspath(self._anchor_path))
+            fd, tmp = tempfile.mkstemp(dir=aparent, prefix=".anchor-")
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(adata, fh, sort_keys=True)
+                    fh.flush(); os.fsync(fh.fileno())
+                os.replace(tmp, self._anchor_path)
+            except BaseException:
+                try: os.unlink(tmp)
+                except OSError: pass
+                raise
 
     @staticmethod
     def _is_wall(value):
@@ -1497,12 +1739,11 @@ class DurableRateCounter:
                         if self._pending[i][:2] == key:
                             stamp = self._pending.pop(i)[2]
                             break
-                    if stamp is not None:
-                        if stamp not in ts:
-                            continue  # already refunded/gone
-                        ts.remove(stamp)
-                    else:
-                        ts.pop()
+                    if stamp is None:
+                        continue  # no receipt: bare refund refused
+                    if stamp not in ts:
+                        continue
+                    ts.remove(stamp)
                     changed = True
                 if changed:
                     try:

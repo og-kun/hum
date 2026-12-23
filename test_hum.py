@@ -68,9 +68,9 @@ class TestTranslation(unittest.TestCase):
                          ["fetchSignal", "saveSighting",
                           "broadcastAlert", "scanRecursive"])
         self.assertEqual([t.register for t in tools],
-                         [".kun", ".san", ".chan", ".hum"])
+                         [".kun", ".san", ".chan", ".san"])  # scan: unknown verb gated, round 7
         self.assertEqual([t.effect for t in tools],
-                         ["read", "write", "channel", "read"])
+                         ["read", "write", "channel", "write"])
         self.assertTrue(all(t.language == "swift" for t in tools))
         fetch = tools[0]
         self.assertEqual(fetch.returns, "array")
@@ -158,13 +158,13 @@ class TestHarness(unittest.TestCase):
             del os.environ["HUM_KILL_SWITCH"]
 
     def test_hum_wraps_hum_recursively(self):
-        b = Hum()
+        b = Hum(approver=lambda tool, args: True)  # unknown verb gated, round 7
         inner = b.register(emerge_recursive)
-        self.assertEqual(b.tools["emerge_recursive"].register, ".hum")
+        self.assertEqual(b.tools["emerge_recursive"].register, ".san")  # unknown verb: gated, round 7
         self.assertIn("recursion_budget",
                       b.tools["emerge_recursive"].layers)
         # harness over harness: register the wrapped callable again
-        outer = Hum()
+        outer = Hum(approver=lambda tool, args: True)
         wrapped_again = outer.register(inner)
         self.assertEqual(wrapped_again(5), 5)
 
