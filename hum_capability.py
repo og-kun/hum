@@ -165,6 +165,13 @@ def _is_number(v):
         and (not _is_int(v) or v.bit_length() <= 512)
 
 
+# Shared canonical encoder (v2.9), identical output to the
+# json.dumps call it replaces; see hum._CANONICAL_ENCODER.
+_CANONICAL_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    allow_nan=False)
+
+
 def canonical_bytes(obj) -> bytes:
     """Strict canonical JSON, same rules as ``hum._canonical``:
     string keys only, finite numbers only, surrogates rejected, no
@@ -181,9 +188,7 @@ def canonical_bytes(obj) -> bytes:
     except LimitsError as e:
         _bad(str(e), code="malformed_token")
     try:
-        return json.dumps(obj, sort_keys=True, separators=(",", ":"),
-                          ensure_ascii=False,
-                          allow_nan=False).encode("utf-8")
+        return _CANONICAL_ENCODER.encode(obj).encode("utf-8")
     except (ValueError, UnicodeEncodeError) as e:
         _bad(f"value is not canonicalizable: {e}")
 
@@ -414,7 +419,7 @@ def _caveat_key(caveat):
     return (caveat["kind"], caveat.get("arg") or "")
 
 
-def _normalise_caveats(caveats):
+def _normalise_caveats(caveats, *, _copy=True):
     """Validate + sort caveats into canonical order; reject
     duplicates. ``expires_logical`` and ``max_depth`` are mandatory
     in a finished token (issue/delegate materialise them), so a
@@ -425,7 +430,13 @@ def _normalise_caveats(caveats):
              f"{MAX_CAVEATS}", code="malformed_caveat")
     out, seen = [], set()
     for caveat in caveats:
-        caveat = copy.deepcopy(caveat)
+        # _copy=False is the validate_token path (v2.9): caveat
+        # dicts are only read there and the sorted result is a
+        # fresh list, so neither the token's list order nor its
+        # caveats are mutated; minting paths keep the deepcopy
+        # isolation they had.
+        if _copy:
+            caveat = copy.deepcopy(caveat)
         _validate_caveat(caveat)
         key = _caveat_key(caveat)
         if key in seen:
@@ -510,7 +521,8 @@ def validate_token(token) -> dict:
     if token["registers"] != _normalise_choice_list(
             token["registers"], REGISTERS, "registers"):
         _bad("registers are not in canonical form")
-    if token["caveats"] != _normalise_caveats(token["caveats"]):
+    if token["caveats"] != _normalise_caveats(token["caveats"],
+                                              _copy=False):
         _bad("caveats are not in canonical form")
     parent = token["parent"]
     if parent is not None:

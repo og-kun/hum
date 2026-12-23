@@ -16,6 +16,40 @@ machine (e.g. one started with ``hum.serve_machine``):
                                         POST URL/hum/stream, print each
                                         NDJSON line as it arrives; exit
                                         nonzero on an error event
+    prog --url URL --alg-negotiate [--alg-require-pq]
+                                        POST URL/hum/alg-hello: session-
+                                        hello algorithm negotiation,
+                                        selection + transcript + signed
+                                        confirmation verified in-binary;
+                                        downgrade refused (v2.3). The Go
+                                        binary offers the hybrid PQ ids
+                                        it implements in-binary (v2.8);
+                                        the Rust binary offers classical
+                                        ids only (no ML-KEM/ML-DSA
+                                        backend in its offline crate
+                                        set), so --alg-require-pq
+                                        refuses below_policy_floor there
+    prog --url URL --pq-exchange        Go only (v2.8): negotiate with
+                                        the PQ floor, then POST
+                                        URL/hum/pq-exchange performing
+                                        ML-KEM-768 + ML-DSA-65 hybrid
+                                        share generation/verification
+                                        in-binary (crypto/mlkem +
+                                        crypto/mldsa); tamper/downgrade
+                                        refused. Rust refuses
+                                        pq_unavailable precisely
+    prog --pq-selftest                  Go only (v2.8): the same hybrid
+                                        generation/verification offline,
+                                        incl. tamper negatives. Rust
+                                        refuses pq_unavailable
+    prog --session-derive < stdin.json  both binaries (v2.8): session
+                                        key derivation byte-identical
+                                        to Python SessionEndpoint,
+                                        transcript-bound (session-v2)
+                                        or labelled session-v1-
+                                        unnegotiated; key fingerprints
+                                        + optional seal/open out,
+                                        secrets only via stdin
 
 ``--register`` defaults to the register declared for the tool in the
 manifest (``.kun`` for --call / ``.chan`` for --stream when the tool
@@ -71,8 +105,13 @@ Signing, sealing, and TLS (both binaries, same flags):
   binary accepts such a self-signed cert as its own root.
 
 Go transport: standard library only (``net/http``, ``crypto/ecdh``
-X25519, ``crypto/ed25519``, ``crypto/aes``+CTR; HKDF is RFC 5869
-over stdlib HMAC because ``golang.org/x/crypto`` is not stdlib).
+X25519, ``crypto/ed25519``, ``crypto/aes``+CTR, ``crypto/mlkem``
+ML-KEM-768 and ``crypto/mldsa`` ML-DSA-65 since v2.8; HKDF is
+RFC 5869 over stdlib HMAC because ``golang.org/x/crypto`` is not
+stdlib). Building the Go binary therefore needs a Go toolchain
+whose standard library carries ``crypto/mlkem``/``crypto/mldsa``
+(verified with Go 1.27.5); an older toolchain fails the build
+rather than silently producing a classical-only binary.
 Rust transport: ``serde``/``serde_json`` plus a std ``TcpStream``
 HTTP/1.1 client with chunked-transfer decoding for streams,
 ``rustls`` (ring provider; + ``webpki-roots``, ``rustls-pemfile``)
@@ -309,6 +348,8 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/mlkem"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -1456,17 +1497,1592 @@ func (t *transport) handshake() ([]byte, error) {
 	return body, nil
 }
 
+// ---------------------------------------------------------------------------
+// Session-hello algorithm negotiation (v2.3), verified in-binary.
+//
+// --alg-negotiate sends a hum-session-hello carrying this
+// binary's algorithm offer (only ids this binary actually
+// implements -- never offer what you cannot do; since v2.8 the
+// Go binary implements ML-KEM-768 + ML-DSA-65 in-binary via
+// crypto/mlkem + crypto/mldsa and offers the hybrid PQ ids,
+// while ML-KEM-1024 and SLH-DSA are still not offered) to
+// POST /hum/alg-hello, then
+// verifies the reply locally before trusting it: the selection
+// is recomputed deterministically from both offers under the
+// local policy floor, the transcript hash is recomputed over
+// both offers + selection, and a signed confirmation, when
+// present, is Ed25519-verified against its identity record. A
+// weaker-than-recomputed selection is refused as
+// downgrade_stripped; a selection below the floor (raised to
+// the hybrid PQ ids by --alg-require-pq) is below_policy_floor.
+// The strength table mirrors hum_algorithms.REGISTRY (current,
+// implemented ids); unknown ids in a peer offer fail closed.
+// ---------------------------------------------------------------------------
+
+var algStrength = map[string]map[string]int{
+	"hash":              {"sha-256": 100},
+	"mac":               {"hmac-sha-256": 100},
+	"signature":         {"hmac-sha-256-identity": 10, "ed25519": 100, "slh-dsa-sha2-128s": 190, "ml-dsa-65": 200, "ed25519+slh-dsa-sha2-128s": 290, "ed25519+ml-dsa-65": 300},
+	"kem":               {"x25519": 100, "ml-kem-768": 200, "ml-kem-1024": 210, "x25519+ml-kem-768": 300, "x25519+ml-kem-1024": 310},
+	"kdf":               {"hkdf-sha-256": 100},
+	"aead-or-composite": {"aes-256-ctr+hmac-sha-256": 100, "x25519-hkdf-sha256-aes256ctr-hmacsha256": 110, "x25519-session-hkdf-sha256-aes256ctr-hmacsha256": 120},
+	"transport":         {"tls-1.2+": 100},
+}
+
+func algOffer(name string) map[string]any {
+	return map[string]any{
+		"type": "hum-alg-offer", "v": 1, "from": name,
+		"nonce": nonce(),
+		"algorithms": map[string]any{
+			"hash":              []string{"sha-256"},
+			"mac":               []string{"hmac-sha-256"},
+			"signature":         []string{"ed25519+ml-dsa-65", "ml-dsa-65", "ed25519", "hmac-sha-256-identity"},
+			"kem":               []string{"x25519+ml-kem-768", "ml-kem-768", "x25519"},
+			"kdf":               []string{"hkdf-sha-256"},
+			"aead-or-composite": []string{"x25519-session-hkdf-sha256-aes256ctr-hmacsha256", "x25519-hkdf-sha256-aes256ctr-hmacsha256", "aes-256-ctr+hmac-sha-256"},
+			"transport":         []string{"tls-1.2+"},
+		},
+	}
+}
+
+// normalizeOffer validates a peer offer and returns it in the
+// canonical form hum_algorithms.validate_offer produces (ids
+// strongest first per purpose), or an error naming the refusal.
+func normalizeOffer(offer any) (map[string]any, error) {
+	obj, ok := offer.(map[string]any)
+	if !ok || obj["type"] != "hum-alg-offer" {
+		return nil, fmt.Errorf("malformed_offer: not a hum-alg-offer")
+	}
+	if v, ok := obj["v"].(json.Number); !ok || v.String() != "1" {
+		return nil, fmt.Errorf("malformed_offer: offer version is not 1")
+	}
+	from, _ := obj["from"].(string)
+	nonceText, _ := obj["nonce"].(string)
+	algorithms, ok := obj["algorithms"].(map[string]any)
+	if from == "" || nonceText == "" || !ok ||
+		len(algorithms) == 0 || len(algorithms) > 7 {
+		return nil, fmt.Errorf("malformed_offer: offer fields out of bounds")
+	}
+	normalised := map[string]any{}
+	for purpose, raw := range algorithms {
+		table, known := algStrength[purpose]
+		if !known {
+			return nil, fmt.Errorf("malformed_offer: unknown purpose %q", purpose)
+		}
+		ids, ok := raw.([]any)
+		if !ok || len(ids) == 0 || len(ids) > 32 {
+			return nil, fmt.Errorf("malformed_offer: offer[%s] out of bounds", purpose)
+		}
+		seen := map[string]bool{}
+		names := []string{}
+		for _, item := range ids {
+			id, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("unknown_algorithm: non-string id in offer[%s]", purpose)
+			}
+			if _, known := table[id]; !known {
+				return nil, fmt.Errorf("unknown_algorithm: %q is not a known %s algorithm", id, purpose)
+			}
+			if seen[id] {
+				return nil, fmt.Errorf("malformed_offer: duplicate algorithm id %s", id)
+			}
+			seen[id] = true
+			names = append(names, id)
+		}
+		sort.Slice(names, func(i, j int) bool {
+			if table[names[i]] != table[names[j]] {
+				return table[names[i]] > table[names[j]]
+			}
+			return names[i] < names[j]
+		})
+		normalised[purpose] = names
+	}
+	return map[string]any{
+		"type": "hum-alg-offer", "v": 1, "from": from,
+		"nonce": nonceText, "algorithms": normalised,
+	}, nil
+}
+
+func offerIDs(offer map[string]any, purpose string) []string {
+	algorithms := offer["algorithms"].(map[string]any)
+	switch ids := algorithms[purpose].(type) {
+	case []string:
+		return ids
+	case []any:
+		out := []string{}
+		for _, id := range ids {
+			if s, ok := id.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// expectedSelection recomputes the deterministic selection from
+// both offers under the local floor, mirroring
+// hum_algorithms.negotiate.
+func expectedSelection(initiator, responder map[string]any,
+	requirePQ bool) (map[string]any, error) {
+	floors := map[string]int{"signature": 100, "kem": 100}
+	if requirePQ {
+		floors = map[string]int{"signature": 300, "kem": 300}
+	}
+	purposes := map[string]bool{"signature": true, "kem": true}
+	for _, offer := range []map[string]any{initiator, responder} {
+		for purpose := range offer["algorithms"].(map[string]any) {
+			purposes[purpose] = true
+		}
+	}
+	selected := map[string]any{}
+	for purpose := range purposes {
+		peer := map[string]bool{}
+		for _, id := range offerIDs(responder, purpose) {
+			peer[id] = true
+		}
+		best, bestStrength := "", -1
+		for _, id := range offerIDs(initiator, purpose) {
+			if peer[id] && algStrength[purpose][id] > bestStrength {
+				best, bestStrength = id, algStrength[purpose][id]
+			}
+		}
+		required := purpose == "signature" || purpose == "kem"
+		if best == "" {
+			if required {
+				return nil, fmt.Errorf("no_common_algorithm: no common %s algorithm", purpose)
+			}
+			continue
+		}
+		if bestStrength < floors[purpose] {
+			return nil, fmt.Errorf("below_policy_floor: strongest common %s algorithm %s (strength %d) is below the local policy floor (%d); refusing to downgrade", purpose, best, bestStrength, floors[purpose])
+		}
+		selected[purpose] = best
+	}
+	return selected, nil
+}
+
+func algTranscriptHash(initiator, responder, selected map[string]any) (string, error) {
+	body, err := canonicalJSON(map[string]any{
+		"type": "hum-alg-transcript", "v": 1,
+		"initiator_offer": initiator,
+		"responder_offer": responder,
+		"selected":        selected,
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+type algResult struct {
+	from                    any
+	selected                map[string]any
+	transcript              string
+	confirmationVerified    bool
+	confirmationFingerprint string
+}
+
+func (t *transport) algNegotiate(requirePQ bool) ([]byte, error) {
+	result, err := t.algNegotiateResult(requirePQ)
+	if err != nil {
+		return nil, err
+	}
+	return canonicalJSON(map[string]any{
+		"type": "hum-alg-negotiated", "from": result.from,
+		"selected": result.selected,
+		"transcript_hash": result.transcript,
+		"confirmation_verified": result.confirmationVerified,
+		"transcript_bound": true,
+		"key_derivation": "session-v2-transcript-bound",
+	})
+}
+
+func (t *transport) algNegotiateResult(requirePQ bool) (
+	*algResult, error) {
+	offer := algOffer(t.name)
+	hello := map[string]any{
+		"type": "hum-session-hello", "v": 1, "from": t.name,
+		"algorithms": offer, "require_pq": requirePQ,
+	}
+	if t.identity != nil {
+		origin := t.identity.name
+		if origin == "" {
+			origin = t.name
+		}
+		hello["identity_record"] = map[string]any{
+			"name": origin, "backend": t.identity.backend,
+			"fingerprint": t.identity.fingerprint,
+			"public_key":  t.identity.publicPEM,
+		}
+		payload, err := canonicalJSON(hello)
+		if err != nil {
+			return nil, err
+		}
+		hello["identity_sig"] = t.identity.sign(payload)
+	}
+	resp, err := t.post("/hum/alg-hello", hello)
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	decoded, err := decodeJSONValue(body)
+	if err != nil {
+		return nil, fmt.Errorf("bad algorithm reply (HTTP %d): %s",
+			resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	reply, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("bad algorithm reply (HTTP %d)", resp.StatusCode)
+	}
+	if err := replyError(reply); err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode,
+			strings.TrimSpace(string(body)))
+	}
+	if reply["type"] != "hum-session-reply" || reply["to"] != t.name {
+		return nil, fmt.Errorf("transcript_mismatch: reply is not a hum-session-reply addressed to us")
+	}
+	responder, err := normalizeOffer(reply["algorithms"])
+	if err != nil {
+		return nil, err
+	}
+	if responder["from"] != reply["from"] {
+		return nil, fmt.Errorf("transcript_mismatch: responder offer sender does not match reply sender")
+	}
+	// Our offer as the peer's validate_offer normalises it: ids
+	// are already strongest-first, v is the integer 1.
+	initiator := map[string]any{
+		"type": "hum-alg-offer", "v": 1, "from": t.name,
+		"nonce": offer["nonce"], "algorithms": offer["algorithms"],
+	}
+	expected, err := expectedSelection(initiator, responder, requirePQ)
+	if err != nil {
+		return nil, err
+	}
+	selected, ok := reply["selected"].(map[string]any)
+	if !ok || len(selected) != len(expected) {
+		return nil, fmt.Errorf("downgrade_stripped: peer selection does not match the offers")
+	}
+	for purpose, want := range expected {
+		got, _ := selected[purpose].(string)
+		if got != want {
+			if algStrength[purpose][got] < algStrength[purpose][want.(string)] {
+				return nil, fmt.Errorf("downgrade_stripped: peer selected %s %q, weaker than the %q the offers support; refusing", purpose, got, want)
+			}
+			return nil, fmt.Errorf("transcript_mismatch: peer selected %s %q, expected %q", purpose, got, want)
+		}
+	}
+	transcript, err := algTranscriptHash(initiator, responder, expected)
+	if err != nil {
+		return nil, err
+	}
+	if reply["transcript_hash"] != transcript {
+		return nil, fmt.Errorf("transcript_mismatch: peer transcript hash does not match the offers and selection")
+	}
+	confirmationVerified := false
+	confirmationFingerprint := ""
+	if confirmation, present := reply["confirmation"].(map[string]any); present {
+		fingerprint, err := verifyAlgConfirmation(confirmation,
+			expected, transcript)
+		if err != nil {
+			return nil, err
+		}
+		confirmationVerified = true
+		confirmationFingerprint = fingerprint
+	}
+	return &algResult{
+		from: reply["from"], selected: expected,
+		transcript: transcript,
+		confirmationVerified: confirmationVerified,
+		confirmationFingerprint: confirmationFingerprint,
+	}, nil
+}
+
+// verifyAlgConfirmation returns the confirmation identity
+// fingerprint on success (used to bind the PQ exchange reply
+// to the negotiated identity).
+func verifyAlgConfirmation(confirmation, expected map[string]any,
+	transcript string) (string, error) {
+	if confirmation["type"] != "hum-alg-confirmation" ||
+		confirmation["transcript_hash"] != transcript {
+		return "", fmt.Errorf("transcript_mismatch: confirmation does not cover our transcript")
+	}
+	selected, ok := confirmation["selected"].(map[string]any)
+	if !ok || len(selected) != len(expected) {
+		return "", fmt.Errorf("transcript_mismatch: confirmation selection differs")
+	}
+	for purpose, want := range expected {
+		if selected[purpose] != want {
+			return "", fmt.Errorf("downgrade_stripped: confirmation selected a different %s algorithm", purpose)
+		}
+	}
+	record, ok := confirmation["identity_record"].(map[string]any)
+	if !ok || record["name"] != confirmation["from"] {
+		return "", fmt.Errorf("malformed_confirmation: identity record missing or mismatched")
+	}
+	if record["backend"] != "ed25519-openssl" {
+		return "", fmt.Errorf("malformed_confirmation: confirmation backend %v cannot be verified in-binary", record["backend"])
+	}
+	publicPEM, _ := record["public_key"].(string)
+	block, _ := pem.Decode([]byte(publicPEM))
+	if block == nil {
+		return "", fmt.Errorf("malformed_confirmation: identity public key is not PEM")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("malformed_confirmation: identity public key unparsable")
+	}
+	publicKey, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return "", fmt.Errorf("malformed_confirmation: identity key is not Ed25519")
+	}
+	if fp, _ := record["fingerprint"].(string); fp != "" &&
+		fp != fingerprintOf("ed25519-openssl", publicPEM) {
+		return "", fmt.Errorf("malformed_confirmation: identity fingerprint mismatch")
+	}
+	sigText, _ := confirmation["identity_sig"].(string)
+	sig, err := base64.StdEncoding.DecodeString(sigText)
+	if err != nil {
+		return "", fmt.Errorf("bad_confirmation_signature: signature is not base64")
+	}
+	payload, err := canonicalJSON(filtered(confirmation,
+		map[string]bool{"identity_sig": true}))
+	if err != nil {
+		return "", err
+	}
+	if !ed25519.Verify(publicKey, payload, sig) {
+		return "", fmt.Errorf("bad_confirmation_signature: confirmation signature does not verify")
+	}
+	fingerprint, _ := record["fingerprint"].(string)
+	if fingerprint == "" {
+		fingerprint = fingerprintOf("ed25519-openssl", publicPEM)
+	}
+	return fingerprint, nil
+}
+
+// ---------------------------------------------------------------------------
+// Hybrid PQ exchange (v2.8), performed in-binary.
+//
+// --pq-exchange first negotiates with the PQ floor
+// (ed25519+ml-dsa-65 + x25519+ml-kem-768; this binary offers
+// exactly the PQ ids it implements via crypto/mlkem and
+// crypto/mldsa -- ML-KEM-1024 and SLH-DSA are not offered), then
+// POSTs a signed hum-pq-exchange to /hum/pq-exchange: a hybrid
+// KEM share (X25519 public + ML-KEM-768 encapsulation key), our
+// hybrid signature public material (Ed25519 record + ephemeral
+// ML-DSA-65 public key), the negotiated selection and transcript
+// hash, covered by an ed25519+ml-dsa-65 hybrid signature. The
+// reply is verified locally before anything is trusted: exact
+// selection (weaker is below_policy_floor), transcript match,
+// hybrid signature (both components), ML-KEM decapsulation +
+// X25519 agreement, hybrid combiner bound to the transcript,
+// and the responder proof over the combined secret. The
+// combined secret itself never crosses the wire and is never
+// printed; the output reports verification facts only. The
+// ML-DSA key is ephemeral per exchange (no ML-DSA identity
+// store yet); the Ed25519 component is --identity-key when
+// given, else an ephemeral key labelled identity_ephemeral.
+// responder_authenticated is true only when the reply's
+// Ed25519 fingerprint equals the signed negotiation
+// confirmation's -- otherwise the responder is TOFU.
+// --pq-selftest runs the same generation/verification offline,
+// including tamper negatives that must fail.
+// ---------------------------------------------------------------------------
+
+const (
+	pqKEMID       = "x25519+ml-kem-768"
+	pqSignatureID = "ed25519+ml-dsa-65"
+
+	mlkem768EncapsulationKeySize = 1184
+	mlkem768CiphertextSize       = 1088
+	mldsa65PublicKeySize         = 1952
+	mldsa65SignatureSize         = 3309
+)
+
+func decodeCanonicalB64(text string, wantSize int) ([]byte, error) {
+	raw, err := base64.StdEncoding.Strict().DecodeString(text)
+	if err != nil || len(raw) != wantSize ||
+		base64.StdEncoding.EncodeToString(raw) != text {
+		return nil, fmt.Errorf("not canonical base64 of %d bytes",
+			wantSize)
+	}
+	return raw, nil
+}
+
+func hybridShare(classicalPublic, pqMaterial []byte,
+	ciphertext bool) map[string]any {
+	pqField := "encapsulation_key"
+	if ciphertext {
+		pqField = "ciphertext"
+	}
+	return map[string]any{
+		"alg": pqKEMID,
+		"classical": map[string]any{
+			"alg": "x25519",
+			"public_key": base64.StdEncoding.EncodeToString(
+				classicalPublic),
+		},
+		"pq": map[string]any{
+			"alg":   "ml-kem-768",
+			pqField: base64.StdEncoding.EncodeToString(pqMaterial),
+		},
+	}
+}
+
+// parseHybridShare validates a hybrid KEM share exactly as
+// hum_algorithms.validate_hybrid_kem_share does (exact fields,
+// exact component ids, exact sizes, canonical base64) and
+// requires the encapsulation-key or ciphertext form asked for.
+func parseHybridShare(value any, wantCiphertext bool) (
+	classicalPublic, pqMaterial []byte, err error) {
+	share, ok := value.(map[string]any)
+	if !ok || len(share) != 3 || share["alg"] != pqKEMID {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: hybrid share shape or alg invalid")
+	}
+	classical, ok := share["classical"].(map[string]any)
+	if !ok || len(classical) != 2 ||
+		classical["alg"] != "x25519" {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: classical share component invalid")
+	}
+	classicalText, _ := classical["public_key"].(string)
+	classicalPublic, err = decodeCanonicalB64(classicalText, 32)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: x25519 public_key %v", err)
+	}
+	pq, ok := share["pq"].(map[string]any)
+	if !ok || len(pq) != 2 || pq["alg"] != "ml-kem-768" {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: pq share component invalid")
+	}
+	field, size := "encapsulation_key",
+		mlkem768EncapsulationKeySize
+	if wantCiphertext {
+		field, size = "ciphertext", mlkem768CiphertextSize
+	}
+	pqText, _ := pq[field].(string)
+	pqMaterial, err = decodeCanonicalB64(pqText, size)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: ml-kem-768 %s %v (wrong form or "+
+				"size)", field, err)
+	}
+	return classicalPublic, pqMaterial, nil
+}
+
+func lengthPrefixedField(data []byte) []byte {
+	out := make([]byte, 4, 4+len(data))
+	out[0] = byte(len(data) >> 24)
+	out[1] = byte(len(data) >> 16)
+	out[2] = byte(len(data) >> 8)
+	out[3] = byte(len(data))
+	return append(out, data...)
+}
+
+// combineHybridSecrets mirrors
+// hum_algorithms.combine_hybrid_secrets for x25519+ml-kem-768:
+// HKDF-SHA256 over length-prefixed classical || PQ secrets,
+// salt = transcript hash bytes, info names the algorithm.
+func combineHybridSecrets(classical, pq []byte,
+	transcript string) ([]byte, error) {
+	for _, secret := range [][]byte{classical, pq} {
+		if len(secret) != 32 {
+			return nil, fmt.Errorf(
+				"bad_hybrid_secret: component secret is not 32 bytes")
+		}
+		nonzero := false
+		for _, b := range secret {
+			if b != 0 {
+				nonzero = true
+			}
+		}
+		if !nonzero {
+			return nil, fmt.Errorf(
+				"bad_hybrid_secret: component secret is all zero")
+		}
+	}
+	salt, err := hex.DecodeString(transcript)
+	if err != nil || len(salt) != 32 ||
+		hex.EncodeToString(salt) != transcript {
+		return nil, fmt.Errorf(
+			"transcript_mismatch: transcript_hash is not a " +
+				"lowercase SHA-256 hex digest")
+	}
+	ikm := append(lengthPrefixedField(classical),
+		lengthPrefixedField(pq)...)
+	return hkdfSHA256(ikm, salt,
+		[]byte("hum-hybrid-kem-v1 "+pqKEMID), 32), nil
+}
+
+func pqExchangeProof(combined []byte, transcript, initiator,
+	responder, role string) (string, error) {
+	transcriptBytes, err := hex.DecodeString(transcript)
+	if err != nil || len(transcriptBytes) != 32 {
+		return "", fmt.Errorf(
+			"transcript_mismatch: transcript_hash malformed")
+	}
+	h := sha256.New()
+	h.Write([]byte("hum-pq-exchange-v1\x00"))
+	h.Write([]byte(role))
+	h.Write([]byte("\x00"))
+	h.Write(lengthPrefixedField([]byte(initiator)))
+	h.Write(lengthPrefixedField([]byte(responder)))
+	h.Write(transcriptBytes)
+	h.Write(combined)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hybridSignBundle(payload []byte, edKey ed25519.PrivateKey,
+	mldsaKey *mldsa.PrivateKey) (map[string]any, error) {
+	pqSig, err := mldsaKey.Sign(nil, payload, nil)
+	if err != nil {
+		return nil, fmt.Errorf("pq_unavailable: ML-DSA-65 sign: %w",
+			err)
+	}
+	return map[string]any{
+		"alg": pqSignatureID,
+		"components": []any{
+			map[string]any{"alg": "ed25519",
+				"sig": base64.StdEncoding.EncodeToString(
+					ed25519.Sign(edKey, payload))},
+			map[string]any{"alg": "ml-dsa-65",
+				"sig": base64.StdEncoding.EncodeToString(pqSig)},
+		},
+	}, nil
+}
+
+// verifyHybridBundle requires BOTH components of an
+// ed25519+ml-dsa-65 bundle, in registry order, exactly as
+// hum_algorithms.hybrid_verify does.
+func verifyHybridBundle(payload []byte, bundleValue any,
+	record map[string]any, mldsaPublic []byte) error {
+	bundle, ok := bundleValue.(map[string]any)
+	if !ok || len(bundle) != 2 || bundle["alg"] != pqSignatureID {
+		return fmt.Errorf(
+			"bad_confirmation_signature: hybrid signature bundle " +
+				"shape or alg invalid")
+	}
+	components, ok := bundle["components"].([]any)
+	if !ok || len(components) != 2 {
+		return fmt.Errorf(
+			"bad_confirmation_signature: hybrid signature must " +
+				"carry both components")
+	}
+	wantAlgs := []string{"ed25519", "ml-dsa-65"}
+	wantSizes := []int{ed25519.SignatureSize, mldsa65SignatureSize}
+	sigs := make([][]byte, 2)
+	for i, raw := range components {
+		component, ok := raw.(map[string]any)
+		if !ok || len(component) != 2 ||
+			component["alg"] != wantAlgs[i] {
+			return fmt.Errorf(
+				"bad_confirmation_signature: hybrid component %d "+
+					"is not %s", i, wantAlgs[i])
+		}
+		text, _ := component["sig"].(string)
+		sig, err := decodeCanonicalB64(text, wantSizes[i])
+		if err != nil {
+			return fmt.Errorf(
+				"bad_confirmation_signature: %s sig %v",
+				wantAlgs[i], err)
+		}
+		sigs[i] = sig
+	}
+	publicPEM, _ := record["public_key"].(string)
+	block, _ := pem.Decode([]byte(publicPEM))
+	if block == nil {
+		return fmt.Errorf(
+			"bad_confirmation_signature: Ed25519 record key is " +
+				"not PEM")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return fmt.Errorf(
+			"bad_confirmation_signature: Ed25519 record key " +
+				"unparsable")
+	}
+	edPublic, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return fmt.Errorf(
+			"bad_confirmation_signature: record key is not Ed25519")
+	}
+	if fp, _ := record["fingerprint"].(string); fp == "" ||
+		fp != fingerprintOf("ed25519-openssl", publicPEM) {
+		return fmt.Errorf(
+			"bad_confirmation_signature: Ed25519 fingerprint " +
+				"mismatch")
+	}
+	if !ed25519.Verify(edPublic, payload, sigs[0]) {
+		return fmt.Errorf(
+			"bad_confirmation_signature: Ed25519 component does " +
+				"not verify")
+	}
+	pqPublic, err := mldsa.NewPublicKey(mldsa.MLDSA65(),
+		mldsaPublic)
+	if err != nil {
+		return fmt.Errorf(
+			"bad_confirmation_signature: ML-DSA-65 public key " +
+				"invalid")
+	}
+	if err := mldsa.Verify(pqPublic, payload, sigs[1], nil); err != nil {
+		return fmt.Errorf(
+			"bad_confirmation_signature: ML-DSA-65 component " +
+				"does not verify")
+	}
+	return nil
+}
+
+func checkPQSelected(selected map[string]any) error {
+	for _, want := range []struct{ purpose, id string }{
+		{"kem", pqKEMID}, {"signature", pqSignatureID}} {
+		got, _ := selected[want.purpose].(string)
+		if got == want.id {
+			continue
+		}
+		if _, known := algStrength[want.purpose][got]; known {
+			return fmt.Errorf(
+				"below_policy_floor: pq exchange selected %s for "+
+					"%s, below the hybrid floor %s; refusing to "+
+					"downgrade", got, want.purpose, want.id)
+		}
+		return fmt.Errorf(
+			"malformed_share: pq exchange selection for %s is "+
+				"not %s", want.purpose, want.id)
+	}
+	return nil
+}
+
+func checkSignaturePublic(value any, expectedName string) (
+	map[string]any, []byte, error) {
+	obj, ok := value.(map[string]any)
+	if !ok || len(obj) != 2 {
+		return nil, nil, fmt.Errorf(
+			"malformed_share: signature_public shape invalid")
+	}
+	record, ok := obj["ed25519_record"].(map[string]any)
+	if !ok || record["name"] != expectedName ||
+		record["backend"] != "ed25519-openssl" {
+		return nil, nil, fmt.Errorf(
+			"bad_confirmation_signature: Ed25519 record missing " +
+				"or mismatched")
+	}
+	text, _ := obj["ml_dsa_65_public_key"].(string)
+	public, err := decodeCanonicalB64(text, mldsa65PublicKeySize)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"bad_confirmation_signature: ML-DSA-65 public key %v",
+			err)
+	}
+	return record, public, nil
+}
+
+func (t *transport) pqExchange() ([]byte, error) {
+	negotiated, err := t.algNegotiateResult(true)
+	if err != nil {
+		return nil, err
+	}
+	responder, _ := negotiated.from.(string)
+	if responder == "" || responder == t.name {
+		return nil, fmt.Errorf(
+			"malformed_share: pq exchange responder name invalid")
+	}
+	// Ed25519 component: the configured identity, or ephemeral.
+	var edKey ed25519.PrivateKey
+	var record map[string]any
+	ephemeral := false
+	if t.identity != nil {
+		if t.identity.backend != "ed25519-openssl" {
+			return nil, fmt.Errorf(
+				"bad_backend: pq exchange hybrid signatures need " +
+					"an Ed25519 identity component (configured " +
+					"identity is hmac); use an Ed25519 " +
+					"--identity-key or none for an ephemeral key")
+		}
+		if t.identity.name != "" && t.identity.name != t.name {
+			return nil, fmt.Errorf(
+				"bad_confirmation_signature: --identity-key name " +
+					"does not match --name")
+		}
+		edKey = t.identity.edKey
+		record = map[string]any{
+			"name": t.name, "backend": "ed25519-openssl",
+			"fingerprint": t.identity.fingerprint,
+			"public_key":  t.identity.publicPEM,
+		}
+	} else {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		edKey = priv
+		pubPEM, err := publicKeyPEM(pub)
+		if err != nil {
+			return nil, err
+		}
+		record = map[string]any{
+			"name": t.name, "backend": "ed25519-openssl",
+			"fingerprint": fingerprintOf("ed25519-openssl", pubPEM),
+			"public_key":  pubPEM,
+		}
+		ephemeral = true
+	}
+	kemKey, err := mlkem.GenerateKey768()
+	if err != nil {
+		return nil, fmt.Errorf("pq_unavailable: ML-KEM-768: %w", err)
+	}
+	classicalKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, fmt.Errorf("pq_unavailable: ML-DSA-65: %w", err)
+	}
+	request := map[string]any{
+		"type": "hum-pq-exchange", "v": 1,
+		"from": t.name, "to": responder,
+		"transcript_hash": negotiated.transcript,
+		"selected":        negotiated.selected,
+		"kem_share": hybridShare(classicalKey.PublicKey().Bytes(),
+			kemKey.EncapsulationKey().Bytes(), false),
+		"signature_public": map[string]any{
+			"ed25519_record": record,
+			"ml_dsa_65_public_key": base64.StdEncoding.EncodeToString(
+				mldsaKey.PublicKey().Bytes()),
+		},
+		"identity_ephemeral": ephemeral,
+	}
+	payload, err := canonicalJSON(request)
+	if err != nil {
+		return nil, err
+	}
+	bundle, err := hybridSignBundle(payload, edKey, mldsaKey)
+	if err != nil {
+		return nil, err
+	}
+	request["signature"] = bundle
+	resp, err := t.post("/hum/pq-exchange", request)
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	decoded, err := decodeJSONValue(body)
+	if err != nil {
+		return nil, fmt.Errorf("bad pq exchange reply (HTTP %d): %s",
+			resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	reply, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("bad pq exchange reply (HTTP %d)",
+			resp.StatusCode)
+	}
+	if err := replyError(reply); err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode,
+			strings.TrimSpace(string(body)))
+	}
+	// Verify the reply in-binary before trusting any of it.
+	if len(reply) != 11 || reply["type"] != "hum-pq-exchange-reply" ||
+		fmt.Sprint(reply["v"]) != "1" ||
+		reply["from"] != responder || reply["to"] != t.name {
+		return nil, fmt.Errorf(
+			"malformed_share: reply is not a hum-pq-exchange-reply " +
+				"addressed to us")
+	}
+	if reply["transcript_hash"] != negotiated.transcript {
+		return nil, fmt.Errorf(
+			"transcript_mismatch: pq exchange reply transcript " +
+				"does not match the negotiation transcript")
+	}
+	selected, ok := reply["selected"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf(
+			"malformed_share: pq exchange reply selection missing")
+	}
+	if err := checkPQSelected(selected); err != nil {
+		return nil, err
+	}
+	responderEphemeral, ok := reply["identity_ephemeral"].(bool)
+	if !ok {
+		return nil, fmt.Errorf(
+			"malformed_share: identity_ephemeral must be a boolean")
+	}
+	classicalPublic, ciphertext, err := parseHybridShare(
+		reply["kem_share"], true)
+	if err != nil {
+		return nil, err
+	}
+	responderRecord, responderMLDSA, err := checkSignaturePublic(
+		reply["signature_public"], responder)
+	if err != nil {
+		return nil, err
+	}
+	replyPayload, err := canonicalJSON(filtered(reply,
+		map[string]bool{"signature": true}))
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyHybridBundle(replyPayload, reply["signature"],
+		responderRecord, responderMLDSA); err != nil {
+		return nil, err
+	}
+	peerClassical, err := ecdh.X25519().NewPublicKey(classicalPublic)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"malformed_share: responder x25519 public invalid")
+	}
+	classicalSecret, err := classicalKey.ECDH(peerClassical)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: X25519 agreement failed")
+	}
+	pqSecret, err := kemKey.Decapsulate(ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: ML-KEM-768 decapsulation failed")
+	}
+	combined, err := combineHybridSecrets(classicalSecret,
+		pqSecret, negotiated.transcript)
+	if err != nil {
+		return nil, err
+	}
+	expectedProof, err := pqExchangeProof(combined,
+		negotiated.transcript, t.name, responder, "responder")
+	if err != nil {
+		return nil, err
+	}
+	proof, _ := reply["proof"].(string)
+	if !hmac.Equal([]byte(proof), []byte(expectedProof)) {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: pq exchange proof does not match " +
+				"the combined hybrid secret (tampered share or " +
+				"wrong keys)")
+	}
+	responderAuthenticated := negotiated.confirmationVerified &&
+		negotiated.confirmationFingerprint != "" &&
+		responderRecord["fingerprint"] ==
+			negotiated.confirmationFingerprint
+	return canonicalJSON(map[string]any{
+		"type": "hum-pq-exchange-verified",
+		"from": responder, "to": t.name,
+		"selected":               negotiated.selected,
+		"transcript_hash":        negotiated.transcript,
+		"confirmation_verified":  negotiated.confirmationVerified,
+		"proof_verified":         true,
+		"hybrid_signature_verified": true,
+		"identity_ephemeral":     ephemeral,
+		"responder_identity_ephemeral": responderEphemeral,
+		"responder_authenticated":      responderAuthenticated,
+		"key_derivation":               "session-v2-transcript-bound",
+	})
+}
+
+// pqSelftest exercises hybrid share generation/verification and
+// hybrid signing entirely in-binary, including tamper negatives
+// that must fail. It prints verification facts only, no secrets.
+func pqSelftest(name string) ([]byte, error) {
+	transcriptSum := sha256.Sum256(
+		[]byte("hum-pq-selftest-transcript"))
+	transcript := hex.EncodeToString(transcriptSum[:])
+	// Initiator side: generate share material.
+	kemKey, err := mlkem.GenerateKey768()
+	if err != nil {
+		return nil, fmt.Errorf("pq_unavailable: ML-KEM-768: %w", err)
+	}
+	initiatorClassical, err := ecdh.X25519().GenerateKey(
+		rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	share := hybridShare(initiatorClassical.PublicKey().Bytes(),
+		kemKey.EncapsulationKey().Bytes(), false)
+	// Responder side: validate the share, encapsulate + agree.
+	classicalPublic, encapsulationKey, err := parseHybridShare(
+		share, false)
+	if err != nil {
+		return nil, err
+	}
+	encapsulation, err := mlkem.NewEncapsulationKey768(
+		encapsulationKey)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"malformed_share: ML-KEM-768 encapsulation key invalid")
+	}
+	pqSecretResponder, ciphertext := encapsulation.Encapsulate()
+	responderClassical, err := ecdh.X25519().GenerateKey(
+		rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	peerClassical, err := ecdh.X25519().NewPublicKey(classicalPublic)
+	if err != nil {
+		return nil, err
+	}
+	classicalResponder, err := responderClassical.ECDH(
+		peerClassical)
+	if err != nil {
+		return nil, err
+	}
+	combinedResponder, err := combineHybridSecrets(
+		classicalResponder, pqSecretResponder, transcript)
+	if err != nil {
+		return nil, err
+	}
+	// Initiator side: decapsulate + agree, combine, proof check.
+	replyShare := hybridShare(
+		responderClassical.PublicKey().Bytes(), ciphertext, true)
+	replyClassical, replyCiphertext, err := parseHybridShare(
+		replyShare, true)
+	if err != nil {
+		return nil, err
+	}
+	peerReply, err := ecdh.X25519().NewPublicKey(replyClassical)
+	if err != nil {
+		return nil, err
+	}
+	classicalInitiator, err := initiatorClassical.ECDH(peerReply)
+	if err != nil {
+		return nil, err
+	}
+	pqSecretInitiator, err := kemKey.Decapsulate(replyCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	combinedInitiator, err := combineHybridSecrets(
+		classicalInitiator, pqSecretInitiator, transcript)
+	if err != nil {
+		return nil, err
+	}
+	if !hmac.Equal(combinedInitiator, combinedResponder) {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: combined secrets diverge")
+	}
+	proof, err := pqExchangeProof(combinedResponder, transcript,
+		name, "pq-selftest-peer", "responder")
+	if err != nil {
+		return nil, err
+	}
+	expectedProof, err := pqExchangeProof(combinedInitiator,
+		transcript, name, "pq-selftest-peer", "responder")
+	if err != nil || proof != expectedProof {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: pq exchange proof mismatch")
+	}
+	// Tamper negative: a flipped ciphertext byte decapsulates
+	// (implicit rejection) to a different secret, so the proof
+	// must not verify.
+	tampered := append([]byte(nil), replyCiphertext...)
+	tampered[0] ^= 1
+	tamperedPQ, err := kemKey.Decapsulate(tampered)
+	if err != nil {
+		return nil, err
+	}
+	tamperedCombined, err := combineHybridSecrets(
+		classicalInitiator, tamperedPQ, transcript)
+	if err != nil {
+		return nil, err
+	}
+	tamperedProof, err := pqExchangeProof(tamperedCombined,
+		transcript, name, "pq-selftest-peer", "responder")
+	if err != nil || tamperedProof == proof {
+		return nil, fmt.Errorf(
+			"bad_hybrid_secret: tampered ciphertext proof verified")
+	}
+	// Hybrid signature: sign, verify, then stripped-component and
+	// tampered-message negatives must fail.
+	edPub, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	edPEM, err := publicKeyPEM(edPub)
+	if err != nil {
+		return nil, err
+	}
+	record := map[string]any{
+		"name": name, "backend": "ed25519-openssl",
+		"fingerprint": fingerprintOf("ed25519-openssl", edPEM),
+		"public_key":  edPEM,
+	}
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, fmt.Errorf("pq_unavailable: ML-DSA-65: %w", err)
+	}
+	message := []byte("hum-pq-selftest")
+	bundle, err := hybridSignBundle(message, edKey, mldsaKey)
+	if err != nil {
+		return nil, err
+	}
+	mldsaPublic := mldsaKey.PublicKey().Bytes()
+	if err := verifyHybridBundle(message, bundle, record,
+		mldsaPublic); err != nil {
+		return nil, err
+	}
+	stripped := map[string]any{
+		"alg": pqSignatureID,
+		"components": []any{
+			bundle["components"].([]any)[0],
+		},
+	}
+	if err := verifyHybridBundle(message, stripped, record,
+		mldsaPublic); err == nil {
+		return nil, fmt.Errorf(
+			"bad_confirmation_signature: stripped hybrid bundle " +
+				"verified")
+	}
+	if err := verifyHybridBundle([]byte("hum-pq-selftest!"),
+		bundle, record, mldsaPublic); err == nil {
+		return nil, fmt.Errorf(
+			"bad_confirmation_signature: tampered message verified")
+	}
+	// Downgrade negative: a classical selection is below floor.
+	if err := checkPQSelected(map[string]any{
+		"kem": "x25519", "signature": "ed25519"}); err == nil {
+		return nil, fmt.Errorf(
+			"below_policy_floor: classical selection accepted")
+	}
+	return canonicalJSON(map[string]any{
+		"type": "hum-pq-selftest", "ok": true,
+		"kem": pqKEMID, "signature": pqSignatureID,
+		"ml_kem_768_encapsulation_key_bytes":
+			mlkem768EncapsulationKeySize,
+		"ml_kem_768_ciphertext_bytes": mlkem768CiphertextSize,
+		"ml_dsa_65_public_key_bytes":  mldsa65PublicKeySize,
+		"ml_dsa_65_signature_bytes":   mldsa65SignatureSize,
+		"combined_secret_agreed":      true,
+		"proof_verified":              true,
+		"tampered_ciphertext_refused": true,
+		"hybrid_signature_verified":   true,
+		"stripped_component_refused":  true,
+		"downgrade_refused":           true,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Session key derivation (v2.8), byte-identical to Python
+// hum_session.SessionEndpoint._derive_keys / seal / open.
+//
+// --session-derive reads one JSON object from stdin (secrets
+// never travel in argv):
+//   session_id, epoch, role ("initiator"|"responder"),
+//   private_seed_b64 (our 32-byte X25519 seed),
+//   initiator_public_key / responder_public_key (PEM, exactly
+//   as the endpoints hold them; our own must match the seed),
+//   transcript_hash (hex, or null/absent for an unnegotiated
+//   session-v1 derivation), expected_transcript_hash (optional:
+//   the transcript we negotiated -- a stripped or different
+//   binding is refused), peer_capabilities /
+//   peer_transcript_hash (optional peer-hello facts, checked
+//   with SessionEndpoint's downgrade rules),
+//   seal_plaintext_b64 + seal_seq + aad_b64 + padding
+//   (optional seal), open_sealed + aad_b64 (optional open).
+// Output: directional key fingerprints (SHA-256 of each key,
+// never the keys), the derivation label
+// (session-v2-transcript-bound or session-v1-unnegotiated),
+// and the sealed dict / opened plaintext when asked.
+// ---------------------------------------------------------------------------
+
+const sessionAlg = "x25519-session-hkdf-sha256-aes256ctr-hmacsha256"
+
+func sessionJSONInt(value any) (int64, bool) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	parsed, err := number.Int64()
+	if err != nil || number.String() !=
+		strconv.FormatInt(parsed, 10) {
+		return 0, false
+	}
+	return parsed, true
+}
+
+func sessionOptString(obj map[string]any, field string) (
+	string, bool, error) {
+	value, present := obj[field]
+	if !present || value == nil {
+		return "", false, nil
+	}
+	text, ok := value.(string)
+	if !ok {
+		return "", false, fmt.Errorf(
+			"bad_session: %s must be a string or null", field)
+	}
+	return text, true, nil
+}
+
+func checkTranscriptHex(text string) error {
+	raw, err := hex.DecodeString(text)
+	if err != nil || len(raw) != 32 ||
+		hex.EncodeToString(raw) != text {
+		return fmt.Errorf(
+			"transcript_mismatch: transcript_hash is not a " +
+				"lowercase SHA-256 hex digest")
+	}
+	return nil
+}
+
+func sessionBE64(value int64) []byte {
+	out := make([]byte, 8)
+	for i := 7; i >= 0; i-- {
+		out[i] = byte(value)
+		value >>= 8
+	}
+	return out
+}
+
+func sessionMacInput(sessionID string, epoch, seq int64,
+	direction string, padding int64, aad, iv,
+	ciphertext []byte) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("hum-session-v1\x00")
+	buf.Write(lengthPrefixedField([]byte(sessionID)))
+	buf.Write(sessionBE64(epoch))
+	buf.Write(sessionBE64(seq))
+	buf.Write(lengthPrefixedField([]byte(direction)))
+	buf.Write(sessionBE64(padding))
+	buf.Write(lengthPrefixedField(aad))
+	buf.Write(lengthPrefixedField(iv))
+	buf.Write(ciphertext)
+	return buf.Bytes()
+}
+
+func sessionPad(plaintext []byte, padding any) ([]byte, int64,
+	error) {
+	framed := append(lengthPrefixedField(nil), plaintext...)
+	// lengthPrefixedField(nil) is four zero bytes; set the length.
+	framed[0] = byte(len(plaintext) >> 24)
+	framed[1] = byte(len(plaintext) >> 16)
+	framed[2] = byte(len(plaintext) >> 8)
+	framed[3] = byte(len(plaintext))
+	target := len(framed)
+	bucketUsed := int64(0)
+	switch choice := padding.(type) {
+	case nil:
+		// unpadded
+	case bool:
+		if !choice {
+			return nil, 0, fmt.Errorf(
+				"bad_padding: padding must be null, true, or " +
+					"one of 256, 1024, 4096")
+		}
+		target = ((len(framed) + 4095) / 4096) * 4096
+		for _, size := range []int{256, 1024, 4096} {
+			if len(framed) <= size {
+				target = size
+				break
+			}
+		}
+		bucketUsed = int64(target)
+	default:
+		bucket, ok := sessionJSONInt(padding)
+		if !ok || (bucket != 256 && bucket != 1024 &&
+			bucket != 4096) {
+			return nil, 0, fmt.Errorf(
+				"bad_padding: padding must be null, true, or " +
+					"one of 256, 1024, 4096")
+		}
+		if len(framed) > int(bucket) {
+			return nil, 0, fmt.Errorf(
+				"bad_padding: framed payload does not fit " +
+					"padding bucket")
+		}
+		target = int(bucket)
+		bucketUsed = bucket
+	}
+	out := make([]byte, target)
+	copy(out, framed)
+	return out, bucketUsed, nil
+}
+
+func sessionUnpad(padded []byte) ([]byte, error) {
+	if len(padded) < 4 {
+		return nil, fmt.Errorf("bad_padding: framed payload truncated")
+	}
+	length := int(padded[0])<<24 | int(padded[1])<<16 |
+		int(padded[2])<<8 | int(padded[3])
+	if length < 0 || 4+length > len(padded) {
+		return nil, fmt.Errorf(
+			"bad_padding: framed payload length out of bounds")
+	}
+	for _, b := range padded[4+length:] {
+		if b != 0 {
+			return nil, fmt.Errorf(
+				"bad_padding: padding bytes are not zero")
+		}
+	}
+	return padded[4 : 4+length], nil
+}
+
+func sessionDerive(raw []byte) ([]byte, error) {
+	decoded, err := decodeJSONValue(raw)
+	if err != nil {
+		return nil, fmt.Errorf("bad_session: stdin is not JSON")
+	}
+	input, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf(
+			"bad_session: stdin must be one JSON object")
+	}
+	sessionID, _ := input["session_id"].(string)
+	if sessionID == "" || len(sessionID) > 128 {
+		return nil, fmt.Errorf("bad_session: session_id out of bounds")
+	}
+	epoch, ok := sessionJSONInt(input["epoch"])
+	if !ok || epoch < 1 || epoch > 2147483647 {
+		return nil, fmt.Errorf("bad_session: epoch out of bounds")
+	}
+	role, _ := input["role"].(string)
+	if role != "initiator" && role != "responder" {
+		return nil, fmt.Errorf(
+			"bad_session: role must be initiator or responder")
+	}
+	seedText, _ := input["private_seed_b64"].(string)
+	seed, err := decodeCanonicalB64(seedText, 32)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"bad_session: private_seed_b64 %v", err)
+	}
+	privateKey, err := ecdh.X25519().NewPrivateKey(seed)
+	if err != nil {
+		return nil, fmt.Errorf("bad_session: private seed invalid")
+	}
+	ownPEM, err := publicKeyPEM(privateKey.PublicKey())
+	if err != nil {
+		return nil, err
+	}
+	initiatorPEM, _ := input["initiator_public_key"].(string)
+	responderPEM, _ := input["responder_public_key"].(string)
+	if initiatorPEM == "" || responderPEM == "" ||
+		len(initiatorPEM) > 4096 || len(responderPEM) > 4096 {
+		return nil, fmt.Errorf(
+			"bad_session: initiator/responder public keys required")
+	}
+	initiatorPub, err := parseX25519PublicPEM(initiatorPEM)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"bad_session: initiator_public_key is not X25519 PEM")
+	}
+	responderPub, err := parseX25519PublicPEM(responderPEM)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"bad_session: responder_public_key is not X25519 PEM")
+	}
+	peerPub := responderPub
+	ownExpectedPEM := initiatorPEM
+	if role == "responder" {
+		peerPub = initiatorPub
+		ownExpectedPEM = responderPEM
+	}
+	if ownExpectedPEM != ownPEM {
+		return nil, fmt.Errorf(
+			"bad_session: our public key does not match the " +
+				"private seed (canonical PEM required)")
+	}
+	// Transcript binding + downgrade rules, mirroring
+	// SessionEndpoint._validate_peer_message.
+	transcript, bound, err := sessionOptString(input,
+		"transcript_hash")
+	if err != nil {
+		return nil, err
+	}
+	if bound {
+		if err := checkTranscriptHex(transcript); err != nil {
+			return nil, err
+		}
+	}
+	expected, hasExpected, err := sessionOptString(input,
+		"expected_transcript_hash")
+	if err != nil {
+		return nil, err
+	}
+	if hasExpected {
+		if err := checkTranscriptHex(expected); err != nil {
+			return nil, err
+		}
+		if !bound {
+			return nil, fmt.Errorf(
+				"downgrade_stripped: negotiated transcript binding " +
+					"was stripped; refusing session-v1 derivation")
+		}
+		if transcript != expected {
+			return nil, fmt.Errorf(
+				"transcript_mismatch: transcript_hash does not " +
+					"match the negotiated transcript")
+		}
+	}
+	peerTranscript, hasPeerTranscript, err := sessionOptString(
+		input, "peer_transcript_hash")
+	if err != nil {
+		return nil, err
+	}
+	if hasPeerTranscript {
+		if err := checkTranscriptHex(peerTranscript); err != nil {
+			return nil, err
+		}
+		if !bound {
+			return nil, fmt.Errorf(
+				"transcript_mismatch: peer hello is transcript-" +
+					"bound but this derivation is not")
+		}
+		if peerTranscript != transcript {
+			return nil, fmt.Errorf(
+				"transcript_mismatch: peer transcript_hash does " +
+					"not match ours")
+		}
+	}
+	if rawCaps, present := input["peer_capabilities"]; present &&
+		rawCaps != nil {
+		caps, ok := rawCaps.([]any)
+		if !ok || len(caps) > 32 {
+			return nil, fmt.Errorf(
+				"bad_session: peer_capabilities out of bounds")
+		}
+		hasV2 := false
+		for _, item := range caps {
+			if item == "session-v2" {
+				hasV2 = true
+			}
+		}
+		if bound && !hasV2 {
+			return nil, fmt.Errorf(
+				"downgrade_stripped: peer does not advertise " +
+					"session-v2 but this session is transcript-" +
+					"bound; refusing to downgrade")
+		}
+	}
+	shared, err := privateKey.ECDH(peerPub)
+	if err != nil || len(shared) != 32 {
+		return nil, fmt.Errorf(
+			"bad_session: key agreement with the peer ephemeral " +
+				"key failed")
+	}
+	nonzero := false
+	for _, b := range shared {
+		if b != 0 {
+			nonzero = true
+		}
+	}
+	if !nonzero {
+		return nil, fmt.Errorf(
+			"bad_session: key agreement produced a weak secret")
+	}
+	saltHash := sha256.New()
+	saltHash.Write([]byte("hum-session-v1\x00"))
+	saltHash.Write([]byte(sessionID))
+	saltHash.Write([]byte("\x00"))
+	saltHash.Write(sessionBE64(epoch))
+	saltHash.Write([]byte(initiatorPEM))
+	saltHash.Write([]byte(responderPEM))
+	salt := saltHash.Sum(nil)
+	label := "session-v1-unnegotiated"
+	if bound {
+		transcriptBytes, _ := hex.DecodeString(transcript)
+		context := append([]byte("hum-alg-negotiation-v1\x00"),
+			transcriptBytes...)
+		boundSalt := sha256.Sum256(append(salt, context...))
+		salt = boundSalt[:]
+		label = "session-v2-transcript-bound"
+	}
+	directional := map[string][]byte{}
+	for _, direction := range []string{
+		"initiator->responder", "responder->initiator"} {
+		directional[direction] = hkdfSHA256(shared, salt,
+			[]byte("hum-session-v1 "+direction+" epoch="+
+				strconv.FormatInt(epoch, 10)), 64)
+	}
+	sendDirection, recvDirection := "initiator->responder",
+		"responder->initiator"
+	if role == "responder" {
+		sendDirection, recvDirection = recvDirection, sendDirection
+	}
+	sendKeys := directional[sendDirection]
+	recvKeys := directional[recvDirection]
+	fingerprint := func(key []byte) string {
+		sum := sha256.Sum256(key)
+		return hex.EncodeToString(sum[:])
+	}
+	out := map[string]any{
+		"type": "hum-session-derived",
+		"session_id": sessionID, "epoch": epoch, "role": role,
+		"key_derivation":   label,
+		"transcript_bound": bound,
+		"send_enc_sha256":  fingerprint(sendKeys[:32]),
+		"send_mac_sha256":  fingerprint(sendKeys[32:]),
+		"recv_enc_sha256":  fingerprint(recvKeys[:32]),
+		"recv_mac_sha256":  fingerprint(recvKeys[32:]),
+	}
+	if bound {
+		out["transcript_hash"] = transcript
+	} else {
+		out["transcript_hash"] = nil
+	}
+	aad := []byte{}
+	if aadText, present := input["aad_b64"]; present &&
+		aadText != nil {
+		text, _ := aadText.(string)
+		decodedAAD, err := base64.StdEncoding.Strict().
+			DecodeString(text)
+		if err != nil || len(decodedAAD) > 1000000 ||
+			base64.StdEncoding.EncodeToString(decodedAAD) != text {
+			return nil, fmt.Errorf("bad_session: aad_b64 invalid")
+		}
+		aad = decodedAAD
+	}
+	if plaintextText, present := input["seal_plaintext_b64"]; present &&
+		plaintextText != nil {
+		text, _ := plaintextText.(string)
+		plaintext, err := base64.StdEncoding.Strict().
+			DecodeString(text)
+		if err != nil || len(plaintext) > 16*1024*1024 ||
+			base64.StdEncoding.EncodeToString(plaintext) != text {
+			return nil, fmt.Errorf(
+				"bad_session: seal_plaintext_b64 invalid")
+		}
+		seq := int64(1)
+		if rawSeq, present := input["seal_seq"]; present {
+			parsed, ok := sessionJSONInt(rawSeq)
+			if !ok || parsed < 1 {
+				return nil, fmt.Errorf(
+					"bad_session: seal_seq out of bounds")
+			}
+			seq = parsed
+		}
+		padded, bucketUsed, err := sessionPad(plaintext,
+			input["padding"])
+		if err != nil {
+			return nil, err
+		}
+		iv := make([]byte, 16)
+		if _, err := rand.Read(iv); err != nil {
+			return nil, err
+		}
+		ciphertext, err := aes256CTR(sendKeys[:32], iv, padded)
+		if err != nil {
+			return nil, err
+		}
+		mac := hmac.New(sha256.New, sendKeys[32:])
+		mac.Write(sessionMacInput(sessionID, epoch, seq,
+			sendDirection, bucketUsed, aad, iv, ciphertext))
+		out["sealed"] = map[string]any{
+			"v": 1, "alg": sessionAlg,
+			"session_id": sessionID, "epoch": epoch, "seq": seq,
+			"iv": base64.StdEncoding.EncodeToString(iv),
+			"ciphertext": base64.StdEncoding.EncodeToString(
+				ciphertext),
+			"tag": base64.StdEncoding.EncodeToString(mac.Sum(nil)),
+			"padding": bucketUsed,
+		}
+	}
+	if rawSealed, present := input["open_sealed"]; present &&
+		rawSealed != nil {
+		sealed, ok := rawSealed.(map[string]any)
+		if !ok || fmt.Sprint(sealed["v"]) != "1" ||
+			sealed["alg"] != sessionAlg ||
+			sealed["session_id"] != sessionID {
+			return nil, fmt.Errorf(
+				"bad_session: sealed message is not for this session")
+		}
+		sealedEpoch, ok := sessionJSONInt(sealed["epoch"])
+		if !ok || sealedEpoch != epoch {
+			return nil, fmt.Errorf(
+				"bad_session: sealed message epoch does not match")
+		}
+		seq, ok := sessionJSONInt(sealed["seq"])
+		if !ok || seq < 1 {
+			return nil, fmt.Errorf(
+				"bad_session: sealed message seq is invalid")
+		}
+		padding, ok := sessionJSONInt(sealed["padding"])
+		if !ok || padding < 0 || padding > 16*1024*1024 {
+			return nil, fmt.Errorf(
+				"bad_session: sealed message padding is invalid")
+		}
+		decodeField := func(field string, want int) ([]byte, error) {
+			text, _ := sealed[field].(string)
+			raw, err := base64.StdEncoding.Strict().
+				DecodeString(text)
+			if err != nil || text == "" ||
+				base64.StdEncoding.EncodeToString(raw) != text ||
+				(want > 0 && len(raw) != want) {
+				return nil, fmt.Errorf(
+					"bad_session: sealed message %s invalid", field)
+			}
+			return raw, nil
+		}
+		iv, err := decodeField("iv", 16)
+		if err != nil {
+			return nil, err
+		}
+		ciphertext, err := decodeField("ciphertext", 0)
+		if err != nil || len(ciphertext) == 0 ||
+			len(ciphertext) > 16*1024*1024 {
+			return nil, fmt.Errorf(
+				"bad_session: sealed message ciphertext invalid")
+		}
+		tag, err := decodeField("tag", 32)
+		if err != nil {
+			return nil, err
+		}
+		mac := hmac.New(sha256.New, recvKeys[32:])
+		mac.Write(sessionMacInput(sessionID, epoch, seq,
+			recvDirection, padding, aad, iv, ciphertext))
+		if !hmac.Equal(tag, mac.Sum(nil)) {
+			return nil, fmt.Errorf(
+				"decrypt_failed: sealed message authentication " +
+					"failed (tampered, wrong direction, or AAD " +
+					"mismatch)")
+		}
+		if padding != 0 && int64(len(ciphertext)) != padding {
+			return nil, fmt.Errorf(
+				"bad_padding: ciphertext length does not match " +
+					"its padding bucket")
+		}
+		padded, err := aes256CTR(recvKeys[:32], iv, ciphertext)
+		if err != nil {
+			return nil, err
+		}
+		plaintext, err := sessionUnpad(padded)
+		if err != nil {
+			return nil, err
+		}
+		out["opened_plaintext_b64"] =
+			base64.StdEncoding.EncodeToString(plaintext)
+	}
+	return canonicalJSON(out)
+}
+
+
 type options struct {
 	url, call, stream, argsJSON, register, name string
 	secretEnv, identityKey, sealTo              string
 	recipientName, encryptionKey, tlsCAFile     string
 	list, handshake                             bool
+	algNegotiate, algRequirePQ                  bool
+	pqExchange, pqSelftest, sessionDerive       bool
 	registerSet                                 bool
 }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: prog [--list] | --url URL "+
-		"(--handshake | --call TOOL | --stream TOOL) "+
+		"(--handshake | --alg-negotiate [--alg-require-pq] | "+
+		"--pq-exchange | --call TOOL | --stream TOOL) | "+
+		"--pq-selftest | --session-derive < stdin.json "+
 		"[--args JSON] [--register .kun] [--name NAME] "+
 		"[--secret-env ENV_NAME] [--identity-key FILE] "+
 		"[--seal-to RECORD_FILE [--recipient-name NAME] "+
@@ -1498,6 +3114,16 @@ func parseArgs(argv []string) (options, error) {
 			opts.list = true
 		case "--handshake":
 			opts.handshake = true
+		case "--alg-negotiate":
+			opts.algNegotiate = true
+		case "--alg-require-pq":
+			opts.algRequirePQ = true
+		case "--pq-exchange":
+			opts.pqExchange = true
+		case "--pq-selftest":
+			opts.pqSelftest = true
+		case "--session-derive":
+			opts.sessionDerive = true
 		case "--help", "-h":
 			usage()
 			os.Exit(0)
@@ -1535,17 +3161,18 @@ func parseArgs(argv []string) (options, error) {
 	}
 	modes := 0
 	for _, on := range []bool{opts.list, opts.handshake,
-		opts.call != "", opts.stream != ""} {
+		opts.algNegotiate, opts.pqExchange, opts.pqSelftest,
+		opts.sessionDerive, opts.call != "", opts.stream != ""} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
 		return opts, fmt.Errorf(
-			"pick one of --list, --handshake, --call, --stream")
+			"pick one of --list, --handshake, --alg-negotiate, --pq-exchange, --pq-selftest, --session-derive, --call, --stream")
 	}
-	if (opts.handshake || opts.call != "" || opts.stream != "") &&
-		opts.url == "" {
+	if (opts.handshake || opts.algNegotiate || opts.pqExchange ||
+		opts.call != "" || opts.stream != "") && opts.url == "" {
 		return opts, fmt.Errorf("--url is required for that mode")
 	}
 	if opts.name == "" {
@@ -1609,8 +3236,32 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	if opts.list || (!opts.handshake && opts.call == "" &&
-		opts.stream == "") {
+	if opts.pqSelftest {
+		body, err := pqSelftest(opts.name)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hum-compiled:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(body))
+		return
+	}
+	if opts.sessionDerive {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin,
+			maxReplyBytes))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hum-compiled:", err)
+			os.Exit(1)
+		}
+		body, err := sessionDerive(raw)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hum-compiled:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(body))
+		return
+	}
+	if opts.list || (!opts.handshake && !opts.algNegotiate &&
+		!opts.pqExchange && opts.call == "" && opts.stream == "") {
 		fmt.Printf("hum compiled client tools: %s\n",
 			strings.Join(toolNames, ", "))
 		return
@@ -1670,6 +3321,26 @@ func main() {
 			}
 			os.Exit(1)
 		}
+		return
+	}
+
+	if opts.algNegotiate {
+		body, err := tr.algNegotiate(opts.algRequirePQ)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hum-compiled:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(body))
+		return
+	}
+
+	if opts.pqExchange {
+		body, err := tr.pqExchange()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hum-compiled:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(body))
 		return
 	}
 
@@ -3459,6 +5130,952 @@ impl HumTransport for HttpTransport {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Session-hello algorithm negotiation (v2.3), verified in-binary.
+//
+// --alg-negotiate sends a hum-session-hello carrying this
+// binary's algorithm offer (only ids this binary actually
+// implements -- never offer what you cannot do; PQ ids are not
+// offered by this Rust binary, whose offline crate set has no
+// ML-KEM/ML-DSA backend -- the Go binary offers and performs
+// them) to POST /hum/alg-hello, then
+// verifies the reply locally before trusting it: the selection
+// is recomputed deterministically from both offers under the
+// local policy floor, the transcript hash is recomputed over
+// both offers + selection, and a signed confirmation, when
+// present, is Ed25519-verified against its identity record. A
+// weaker-than-recomputed selection is refused as
+// downgrade_stripped; a selection below the floor (raised to
+// the hybrid PQ ids by --alg-require-pq) is below_policy_floor.
+// The strength table mirrors hum_algorithms.REGISTRY (current,
+// implemented ids); unknown ids in a peer offer fail closed.
+// ---------------------------------------------------------------------------
+
+fn alg_strength(purpose: &str, id: &str) -> Option<i64> {
+    Some(match (purpose, id) {
+        ("hash", "sha-256") => 100,
+        ("mac", "hmac-sha-256") => 100,
+        ("signature", "hmac-sha-256-identity") => 10,
+        ("signature", "ed25519") => 100,
+        ("signature", "slh-dsa-sha2-128s") => 190,
+        ("signature", "ml-dsa-65") => 200,
+        ("signature", "ed25519+slh-dsa-sha2-128s") => 290,
+        ("signature", "ed25519+ml-dsa-65") => 300,
+        ("kem", "x25519") => 100,
+        ("kem", "ml-kem-768") => 200,
+        ("kem", "ml-kem-1024") => 210,
+        ("kem", "x25519+ml-kem-768") => 300,
+        ("kem", "x25519+ml-kem-1024") => 310,
+        ("kdf", "hkdf-sha-256") => 100,
+        ("aead-or-composite", "aes-256-ctr+hmac-sha-256") => 100,
+        ("aead-or-composite",
+         "x25519-hkdf-sha256-aes256ctr-hmacsha256") => 110,
+        ("aead-or-composite",
+         "x25519-session-hkdf-sha256-aes256ctr-hmacsha256") => 120,
+        ("transport", "tls-1.2+") => 100,
+        _ => return None,
+    })
+}
+
+const ALG_PURPOSES: &[&str] = &[
+    "hash", "mac", "signature", "kem", "kdf",
+    "aead-or-composite", "transport",
+];
+
+fn alg_offer(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "hum-alg-offer", "v": 1, "from": name,
+        "nonce": nonce(),
+        "algorithms": {
+            "hash": ["sha-256"],
+            "mac": ["hmac-sha-256"],
+            "signature": ["ed25519", "hmac-sha-256-identity"],
+            "kem": ["x25519"],
+            "kdf": ["hkdf-sha-256"],
+            "aead-or-composite": [
+                "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+                "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+                "aes-256-ctr+hmac-sha-256"],
+            "transport": ["tls-1.2+"],
+        },
+    })
+}
+
+/// Validate a peer offer and return it in the canonical form
+/// hum_algorithms.validate_offer produces (ids strongest first
+/// per purpose), or an error naming the refusal.
+fn normalize_offer(
+    offer: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let obj = offer.as_object().ok_or_else(|| {
+        "malformed_offer: not a hum-alg-offer".to_string()
+    })?;
+    if obj.get("type").and_then(|v| v.as_str())
+        != Some("hum-alg-offer")
+        || obj.get("v").and_then(|v| v.as_i64()) != Some(1)
+    {
+        return Err(
+            "malformed_offer: not a hum-alg-offer v1".to_string());
+    }
+    let from = obj.get("from").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let nonce_text = obj.get("nonce").and_then(|v| v.as_str())
+        .unwrap_or("");
+    let algorithms = obj.get("algorithms")
+        .and_then(|v| v.as_object());
+    let algorithms = match algorithms {
+        Some(map) if !from.is_empty() && !nonce_text.is_empty()
+            && !map.is_empty() && map.len() <= 7 => map,
+        _ => return Err(
+            "malformed_offer: offer fields out of bounds"
+                .to_string()),
+    };
+    let mut normalised = serde_json::Map::new();
+    for (purpose, raw) in algorithms {
+        if !ALG_PURPOSES.contains(&purpose.as_str()) {
+            return Err(format!(
+                "malformed_offer: unknown purpose {purpose:?}"));
+        }
+        let ids = raw.as_array().filter(|ids| {
+            !ids.is_empty() && ids.len() <= 32
+        }).ok_or_else(|| format!(
+            "malformed_offer: offer[{purpose}] out of bounds"))?;
+        let mut names: Vec<String> = Vec::new();
+        for item in ids {
+            let id = item.as_str().ok_or_else(|| format!(
+                "unknown_algorithm: non-string id in \
+                 offer[{purpose}]"))?;
+            if alg_strength(purpose, id).is_none() {
+                return Err(format!(
+                    "unknown_algorithm: {id:?} is not a known \
+                     {purpose} algorithm"));
+            }
+            if names.iter().any(|seen| seen == id) {
+                return Err(format!(
+                    "malformed_offer: duplicate algorithm id {id}"));
+            }
+            names.push(id.to_string());
+        }
+        names.sort_by(|a, b| {
+            alg_strength(purpose, b).cmp(&alg_strength(purpose, a))
+                .then_with(|| a.cmp(b))
+        });
+        normalised.insert(
+            purpose.clone(),
+            serde_json::Value::Array(
+                names.into_iter()
+                    .map(serde_json::Value::String).collect()));
+    }
+    Ok(serde_json::json!({
+        "type": "hum-alg-offer", "v": 1, "from": from,
+        "nonce": nonce_text,
+        "algorithms": serde_json::Value::Object(normalised),
+    }))
+}
+
+fn offer_ids<'a>(
+    offer: &'a serde_json::Value,
+    purpose: &str,
+) -> Vec<&'a str> {
+    offer.get("algorithms")
+        .and_then(|a| a.get(purpose))
+        .and_then(|ids| ids.as_array())
+        .map(|ids| ids.iter()
+            .filter_map(|id| id.as_str()).collect())
+        .unwrap_or_default()
+}
+
+/// Recompute the deterministic selection from both offers under
+/// the local floor, mirroring hum_algorithms.negotiate.
+fn expected_selection(
+    initiator: &serde_json::Value,
+    responder: &serde_json::Value,
+    require_pq: bool,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let floor = |purpose: &str| -> i64 {
+        match (purpose, require_pq) {
+            ("signature", true) | ("kem", true) => 300,
+            ("signature", false) | ("kem", false) => 100,
+            _ => 0,
+        }
+    };
+    let mut purposes: std::collections::BTreeSet<String> =
+        ["signature".to_string(), "kem".to_string()]
+            .into_iter().collect();
+    for offer in [initiator, responder] {
+        if let Some(map) = offer.get("algorithms")
+            .and_then(|a| a.as_object())
+        {
+            purposes.extend(map.keys().cloned());
+        }
+    }
+    let mut selected = serde_json::Map::new();
+    for purpose in &purposes {
+        let peer = offer_ids(responder, purpose);
+        let best = offer_ids(initiator, purpose).into_iter()
+            .filter(|id| peer.contains(id))
+            .max_by_key(|id| alg_strength(purpose, id));
+        let required = purpose == "signature" || purpose == "kem";
+        match best {
+            None if required => return Err(format!(
+                "no_common_algorithm: no common {purpose} \
+                 algorithm")),
+            None => {}
+            Some(id) => {
+                let strength = alg_strength(purpose, id)
+                    .unwrap_or(0);
+                if strength < floor(purpose) {
+                    return Err(format!(
+                        "below_policy_floor: strongest common \
+                         {purpose} algorithm {id} (strength \
+                         {strength}) is below the local policy \
+                         floor ({}); refusing to downgrade",
+                        floor(purpose)));
+                }
+                selected.insert(
+                    purpose.clone(),
+                    serde_json::Value::String(id.to_string()));
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn alg_transcript_hash(
+    initiator: &serde_json::Value,
+    responder: &serde_json::Value,
+    selected: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let body = canonical_json(&serde_json::json!({
+        "type": "hum-alg-transcript", "v": 1,
+        "initiator_offer": initiator,
+        "responder_offer": responder,
+        "selected": serde_json::Value::Object(selected.clone()),
+    }))?;
+    let mut hasher = Sha256::new();
+    hasher.update(body.as_bytes());
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+fn verify_alg_confirmation(
+    confirmation: &serde_json::Map<String, serde_json::Value>,
+    expected: &serde_json::Map<String, serde_json::Value>,
+    transcript: &str,
+) -> Result<(), String> {
+    let get = |k: &str| confirmation.get(k)
+        .and_then(|v| v.as_str()).unwrap_or("");
+    if get("type") != "hum-alg-confirmation"
+        || get("transcript_hash") != transcript
+    {
+        return Err(
+            "transcript_mismatch: confirmation does not cover \
+             our transcript".to_string());
+    }
+    let selected = confirmation.get("selected")
+        .and_then(|v| v.as_object());
+    match selected {
+        Some(map) if map.len() == expected.len()
+            && expected.iter().all(|(k, v)| map.get(k) == Some(v))
+            => {}
+        _ => return Err(
+            "downgrade_stripped: confirmation selection differs \
+             from the offers".to_string()),
+    }
+    let record = confirmation.get("identity_record")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            "malformed_confirmation: identity record missing"
+                .to_string()
+        })?;
+    let record_get = |k: &str| record.get(k)
+        .and_then(|v| v.as_str()).unwrap_or("");
+    if record_get("name") != get("from") {
+        return Err(
+            "malformed_confirmation: identity record mismatched"
+                .to_string());
+    }
+    if record_get("backend") != "ed25519-openssl" {
+        return Err(format!(
+            "malformed_confirmation: confirmation backend {} \
+             cannot be verified in-binary",
+            record_get("backend")));
+    }
+    let public_pem = record_get("public_key");
+    let fingerprint = record_get("fingerprint");
+    if !fingerprint.is_empty()
+        && fingerprint
+            != fingerprint_of("ed25519-openssl",
+                              public_pem.as_bytes())
+    {
+        return Err(
+            "malformed_confirmation: identity fingerprint \
+             mismatch".to_string());
+    }
+    let key_bytes = parse_public_pem(
+        public_pem, &ED25519_SPKI_PREFIX, "Ed25519")
+        .map_err(|_| {
+            "malformed_confirmation: identity key is not \
+             Ed25519".to_string()
+        })?;
+    let verifying = ed25519_dalek::VerifyingKey::from_bytes(
+        &key_bytes).map_err(|_| {
+            "malformed_confirmation: identity key invalid"
+                .to_string()
+        })?;
+    let sig_bytes = B64.decode(get("identity_sig"))
+        .map_err(|_| {
+            "bad_confirmation_signature: signature is not \
+             base64".to_string()
+        })?;
+    let signature = ed25519_dalek::Signature::from_slice(
+        &sig_bytes).map_err(|_| {
+            "bad_confirmation_signature: signature malformed"
+                .to_string()
+        })?;
+    let payload = canonical_json(&filtered(
+        confirmation, &["identity_sig"]))?.into_bytes();
+    use ed25519_dalek::Verifier;
+    verifying.verify(&payload, &signature).map_err(|_| {
+        "bad_confirmation_signature: confirmation signature \
+         does not verify".to_string()
+    })
+}
+
+fn alg_negotiate(
+    transport: &HttpTransport,
+    require_pq: bool,
+) -> Result<String, String> {
+    let offer = alg_offer(&transport.name);
+    let mut hello = serde_json::json!({
+        "type": "hum-session-hello", "v": 1,
+        "from": transport.name,
+        "algorithms": offer.clone(),
+        "require_pq": require_pq,
+    });
+    if let Some(identity) = &transport.identity {
+        let origin = if identity.name.is_empty() {
+            transport.name.clone()
+        } else {
+            identity.name.clone()
+        };
+        hello["identity_record"] = serde_json::json!({
+            "name": origin, "backend": identity.backend,
+            "fingerprint": identity.fingerprint,
+            "public_key": identity.public_pem,
+        });
+        let payload = canonical_json(&hello)?.into_bytes();
+        hello["identity_sig"] =
+            serde_json::Value::String(identity.sign(&payload));
+    }
+    let payload = canonical_json(&hello)?;
+    let (status, mut body) = transport.request(
+        "POST", "/hum/alg-hello", Some(&payload),
+        Some(Duration::from_secs(30)))?;
+    let text = String::from_utf8_lossy(&body.read_all()?)
+        .trim().to_string();
+    let reply: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| {
+            format!("bad algorithm reply (HTTP {status}): {text}")
+        })?;
+    if let Some(err) = reply_error(&reply) {
+        return Err(err);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {text}"));
+    }
+    if reply.get("type").and_then(|v| v.as_str())
+        != Some("hum-session-reply")
+        || reply.get("to").and_then(|v| v.as_str())
+            != Some(transport.name.as_str())
+    {
+        return Err(
+            "transcript_mismatch: reply is not a \
+             hum-session-reply addressed to us".to_string());
+    }
+    let responder = normalize_offer(
+        reply.get("algorithms").unwrap_or(&serde_json::Value::Null))?;
+    if responder.get("from") != reply.get("from") {
+        return Err(
+            "transcript_mismatch: responder offer sender does \
+             not match reply sender".to_string());
+    }
+    let expected = expected_selection(
+        &offer, &responder, require_pq)?;
+    let selected = reply.get("selected")
+        .and_then(|v| v.as_object());
+    match selected {
+        Some(map) if map.len() == expected.len() => {
+            for (purpose, want) in &expected {
+                let got = map.get(purpose)
+                    .and_then(|v| v.as_str()).unwrap_or("");
+                if got != want.as_str().unwrap_or("") {
+                    let got_strength =
+                        alg_strength(purpose, got).unwrap_or(-1);
+                    let want_strength = alg_strength(
+                        purpose, want.as_str().unwrap_or(""))
+                        .unwrap_or(0);
+                    if got_strength < want_strength {
+                        return Err(format!(
+                            "downgrade_stripped: peer selected \
+                             {purpose} {got:?}, weaker than the \
+                             {want} the offers support; refusing"));
+                    }
+                    return Err(format!(
+                        "transcript_mismatch: peer selected \
+                         {purpose} {got:?}, expected {want}"));
+                }
+            }
+        }
+        _ => return Err(
+            "downgrade_stripped: peer selection does not match \
+             the offers".to_string()),
+    }
+    let transcript =
+        alg_transcript_hash(&offer, &responder, &expected)?;
+    if reply.get("transcript_hash").and_then(|v| v.as_str())
+        != Some(transcript.as_str())
+    {
+        return Err(
+            "transcript_mismatch: peer transcript hash does not \
+             match the offers and selection".to_string());
+    }
+    let mut confirmation_verified = false;
+    if let Some(confirmation) = reply.get("confirmation")
+        .and_then(|v| v.as_object())
+    {
+        verify_alg_confirmation(
+            confirmation, &expected, &transcript)?;
+        confirmation_verified = true;
+    }
+    canonical_json(&serde_json::json!({
+        "type": "hum-alg-negotiated",
+        "from": reply.get("from").cloned()
+            .unwrap_or(serde_json::Value::Null),
+        "selected": serde_json::Value::Object(expected),
+        "transcript_hash": transcript,
+        "confirmation_verified": confirmation_verified,
+        "transcript_bound": true,
+        "key_derivation": "session-v2-transcript-bound",
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Session key derivation (v2.8), byte-identical to Python
+// hum_session.SessionEndpoint._derive_keys / seal / open and to
+// the Go client's --session-derive. Input contract: see
+// SPEC-v2.8 (one JSON object on stdin; secrets never in argv;
+// output is directional key fingerprints, never the keys, plus
+// the session-v2-transcript-bound / session-v1-unnegotiated
+// label and optional seal/open results). The crates already in
+// this binary's offline set (x25519-dalek, sha2, hmac, aes,
+// ctr) suffice; no new dependency is introduced.
+//
+// PQ operations are NOT implemented in this binary: its
+// offline crate set has no ML-KEM-768/ML-DSA-65 backend, so it
+// offers classical ids only, --alg-require-pq refuses
+// below_policy_floor, and --pq-exchange/--pq-selftest refuse
+// pq_unavailable naming the Go compiled client, which performs
+// them in-binary via crypto/mlkem + crypto/mldsa. Offering PQ
+// ids this binary cannot perform would be a lie; refusing
+// precisely is the honest surface.
+// ---------------------------------------------------------------------------
+
+const SESSION_ALG: &str =
+    "x25519-session-hkdf-sha256-aes256ctr-hmacsha256";
+const PQ_UNAVAILABLE: &str = "pq_unavailable: the Rust compiled \
+    client has no ML-KEM-768/ML-DSA-65 backend in its offline \
+    crate set, so it offers classical ids only and cannot \
+    perform PQ operations; use the Go compiled client \
+    (crypto/mlkem + crypto/mldsa in-binary)";
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0
+        || !text.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = (bytes[i] as char).to_digit(16)?;
+        let lo = (bytes[i + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+fn check_transcript_hex(text: &str) -> Result<Vec<u8>, String> {
+    match hex_decode(text) {
+        Some(raw)
+            if raw.len() == 32 && hex_encode(&raw) == text =>
+        {
+            Ok(raw)
+        }
+        _ => Err(
+            "transcript_mismatch: transcript_hash is not a \
+             lowercase SHA-256 hex digest".to_string()),
+    }
+}
+
+fn session_opt_string<'a>(
+    input: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<Option<&'a str>, String> {
+    match input.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(format!(
+            "bad_session: {field} must be a string or null")),
+    }
+}
+
+fn decode_canonical_b64(
+    text: &str,
+    want: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    let raw = B64.decode(text)
+        .map_err(|_| "not canonical base64".to_string())?;
+    if B64.encode(&raw) != text
+        || want.map(|size| raw.len() != size).unwrap_or(false)
+    {
+        return Err("not canonical base64 of the expected size"
+            .to_string());
+    }
+    Ok(raw)
+}
+
+fn length_prefixed_field(data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(data);
+    out
+}
+
+fn session_mac_input(
+    session_id: &str,
+    epoch: i64,
+    seq: i64,
+    direction: &str,
+    padding: i64,
+    aad: &[u8],
+    iv: &[u8],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"hum-session-v1\0");
+    out.extend(length_prefixed_field(session_id.as_bytes()));
+    out.extend_from_slice(&epoch.to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend(length_prefixed_field(direction.as_bytes()));
+    out.extend_from_slice(&padding.to_be_bytes());
+    out.extend(length_prefixed_field(aad));
+    out.extend(length_prefixed_field(iv));
+    out.extend_from_slice(ciphertext);
+    out
+}
+
+fn session_pad(
+    plaintext: &[u8],
+    padding: Option<&serde_json::Value>,
+) -> Result<(Vec<u8>, i64), String> {
+    let mut framed =
+        (plaintext.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(plaintext);
+    let (target, bucket_used) = match padding {
+        None | Some(serde_json::Value::Null) => (framed.len(), 0),
+        Some(serde_json::Value::Bool(true)) => {
+            let mut target =
+                ((framed.len() + 4095) / 4096) * 4096;
+            for size in [256usize, 1024, 4096] {
+                if framed.len() <= size {
+                    target = size;
+                    break;
+                }
+            }
+            (target, target as i64)
+        }
+        Some(value) => {
+            let bucket = value.as_i64().filter(|bucket| {
+                [256, 1024, 4096].contains(bucket)
+            }).ok_or_else(|| {
+                "bad_padding: padding must be null, true, or \
+                 one of 256, 1024, 4096".to_string()
+            })?;
+            if framed.len() > bucket as usize {
+                return Err(
+                    "bad_padding: framed payload does not fit \
+                     padding bucket".to_string());
+            }
+            (bucket as usize, bucket)
+        }
+    };
+    framed.resize(target, 0);
+    Ok((framed, bucket_used))
+}
+
+fn session_unpad(padded: &[u8]) -> Result<Vec<u8>, String> {
+    if padded.len() < 4 {
+        return Err(
+            "bad_padding: framed payload truncated".to_string());
+    }
+    let length = u32::from_be_bytes(
+        [padded[0], padded[1], padded[2], padded[3]]) as usize;
+    if 4 + length > padded.len() {
+        return Err(
+            "bad_padding: framed payload length out of bounds"
+                .to_string());
+    }
+    if padded[4 + length..].iter().any(|b| *b != 0) {
+        return Err(
+            "bad_padding: padding bytes are not zero".to_string());
+    }
+    Ok(padded[4..4 + length].to_vec())
+}
+
+fn session_derive(raw: &str) -> Result<String, String> {
+    let decoded: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|_| {
+            "bad_session: stdin is not JSON".to_string()
+        })?;
+    let input = decoded.as_object().ok_or_else(|| {
+        "bad_session: stdin must be one JSON object".to_string()
+    })?;
+    let session_id = input.get("session_id")
+        .and_then(|v| v.as_str()).unwrap_or("");
+    if session_id.is_empty() || session_id.len() > 128 {
+        return Err(
+            "bad_session: session_id out of bounds".to_string());
+    }
+    let epoch = input.get("epoch").and_then(|v| v.as_i64())
+        .filter(|epoch| (1..=2147483647).contains(epoch))
+        .ok_or_else(|| {
+            "bad_session: epoch out of bounds".to_string()
+        })?;
+    let role = input.get("role").and_then(|v| v.as_str())
+        .unwrap_or("");
+    if role != "initiator" && role != "responder" {
+        return Err(
+            "bad_session: role must be initiator or responder"
+                .to_string());
+    }
+    let seed_text = input.get("private_seed_b64")
+        .and_then(|v| v.as_str()).unwrap_or("");
+    let seed = decode_canonical_b64(seed_text, Some(32))
+        .map_err(|e| format!("bad_session: private_seed_b64 {e}"))?;
+    let mut seed_array = [0u8; 32];
+    seed_array.copy_from_slice(&seed);
+    let private_key = StaticSecret::from(seed_array);
+    let own_public = X25519Public::from(&private_key);
+    let own_pem = public_key_pem(
+        &X25519_SPKI_PREFIX, own_public.as_bytes());
+    let initiator_pem = input.get("initiator_public_key")
+        .and_then(|v| v.as_str()).unwrap_or("");
+    let responder_pem = input.get("responder_public_key")
+        .and_then(|v| v.as_str()).unwrap_or("");
+    if initiator_pem.is_empty() || responder_pem.is_empty()
+        || initiator_pem.len() > 4096
+        || responder_pem.len() > 4096
+    {
+        return Err(
+            "bad_session: initiator/responder public keys \
+             required".to_string());
+    }
+    let initiator_key = parse_public_pem(
+        initiator_pem, &X25519_SPKI_PREFIX, "X25519")
+        .map_err(|_| {
+            "bad_session: initiator_public_key is not X25519 PEM"
+                .to_string()
+        })?;
+    let responder_key = parse_public_pem(
+        responder_pem, &X25519_SPKI_PREFIX, "X25519")
+        .map_err(|_| {
+            "bad_session: responder_public_key is not X25519 PEM"
+                .to_string()
+        })?;
+    let (peer_key, own_expected_pem) = if role == "initiator" {
+        (responder_key, initiator_pem)
+    } else {
+        (initiator_key, responder_pem)
+    };
+    if own_expected_pem != own_pem {
+        return Err(
+            "bad_session: our public key does not match the \
+             private seed (canonical PEM required)".to_string());
+    }
+    // Transcript binding + downgrade rules, mirroring
+    // SessionEndpoint._validate_peer_message.
+    let transcript = session_opt_string(input, "transcript_hash")?;
+    let transcript_bytes = match transcript {
+        Some(text) => Some(check_transcript_hex(text)?),
+        None => None,
+    };
+    let bound = transcript.is_some();
+    if let Some(expected) =
+        session_opt_string(input, "expected_transcript_hash")?
+    {
+        check_transcript_hex(expected)?;
+        if !bound {
+            return Err(
+                "downgrade_stripped: negotiated transcript \
+                 binding was stripped; refusing session-v1 \
+                 derivation".to_string());
+        }
+        if transcript != Some(expected) {
+            return Err(
+                "transcript_mismatch: transcript_hash does not \
+                 match the negotiated transcript".to_string());
+        }
+    }
+    if let Some(peer_transcript) =
+        session_opt_string(input, "peer_transcript_hash")?
+    {
+        check_transcript_hex(peer_transcript)?;
+        if !bound {
+            return Err(
+                "transcript_mismatch: peer hello is transcript-\
+                 bound but this derivation is not".to_string());
+        }
+        if transcript != Some(peer_transcript) {
+            return Err(
+                "transcript_mismatch: peer transcript_hash does \
+                 not match ours".to_string());
+        }
+    }
+    if let Some(caps) = input.get("peer_capabilities") {
+        if !caps.is_null() {
+            let caps = caps.as_array()
+                .filter(|caps| caps.len() <= 32)
+                .ok_or_else(|| {
+                    "bad_session: peer_capabilities out of bounds"
+                        .to_string()
+                })?;
+            let has_v2 = caps.iter()
+                .any(|cap| cap.as_str() == Some("session-v2"));
+            if bound && !has_v2 {
+                return Err(
+                    "downgrade_stripped: peer does not advertise \
+                     session-v2 but this session is transcript-\
+                     bound; refusing to downgrade".to_string());
+            }
+        }
+    }
+    let shared = private_key
+        .diffie_hellman(&X25519Public::from(peer_key));
+    if !shared.was_contributory() {
+        return Err(
+            "bad_session: key agreement produced a weak secret"
+                .to_string());
+    }
+    let mut salt_hasher = Sha256::new();
+    salt_hasher.update(b"hum-session-v1\0");
+    salt_hasher.update(session_id.as_bytes());
+    salt_hasher.update(b"\0");
+    salt_hasher.update(epoch.to_be_bytes());
+    salt_hasher.update(initiator_pem.as_bytes());
+    salt_hasher.update(responder_pem.as_bytes());
+    let mut salt = salt_hasher.finalize().to_vec();
+    let label = if bound {
+        let mut context = b"hum-alg-negotiation-v1\0".to_vec();
+        context.extend_from_slice(
+            transcript_bytes.as_ref().expect("bound transcript"));
+        let mut bound_hasher = Sha256::new();
+        bound_hasher.update(&salt);
+        bound_hasher.update(&context);
+        salt = bound_hasher.finalize().to_vec();
+        "session-v2-transcript-bound"
+    } else {
+        "session-v1-unnegotiated"
+    };
+    let directional = |direction: &str| {
+        hkdf_sha256(
+            shared.as_bytes(),
+            &salt,
+            format!("hum-session-v1 {direction} epoch={epoch}")
+                .as_bytes(),
+            64,
+        )
+    };
+    let (send_direction, recv_direction) =
+        if role == "initiator" {
+            ("initiator->responder", "responder->initiator")
+        } else {
+            ("responder->initiator", "initiator->responder")
+        };
+    let send_keys = directional(send_direction);
+    let recv_keys = directional(recv_direction);
+    let fingerprint = |key: &[u8]| {
+        let mut hasher = Sha256::new();
+        hasher.update(key);
+        hex_encode(&hasher.finalize())
+    };
+    let mut out = serde_json::json!({
+        "type": "hum-session-derived",
+        "session_id": session_id, "epoch": epoch, "role": role,
+        "key_derivation": label,
+        "transcript_bound": bound,
+        "transcript_hash": transcript
+            .map(|text| serde_json::Value::String(text.to_string()))
+            .unwrap_or(serde_json::Value::Null),
+        "send_enc_sha256": fingerprint(&send_keys[..32]),
+        "send_mac_sha256": fingerprint(&send_keys[32..]),
+        "recv_enc_sha256": fingerprint(&recv_keys[..32]),
+        "recv_mac_sha256": fingerprint(&recv_keys[32..]),
+    });
+    let aad = match input.get("aad_b64") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(value) => {
+            let text = value.as_str().unwrap_or("");
+            let decoded = decode_canonical_b64(text, None)
+                .map_err(|_| {
+                    "bad_session: aad_b64 invalid".to_string()
+                })?;
+            if decoded.len() > 1_000_000 {
+                return Err(
+                    "bad_session: aad_b64 invalid".to_string());
+            }
+            decoded
+        }
+    };
+    if let Some(value) = input.get("seal_plaintext_b64") {
+        if !value.is_null() {
+            let text = value.as_str().unwrap_or("");
+            let plaintext = decode_canonical_b64(text, None)
+                .map_err(|_| {
+                    "bad_session: seal_plaintext_b64 invalid"
+                        .to_string()
+                })?;
+            if plaintext.len() > 16 * 1024 * 1024 {
+                return Err(
+                    "bad_session: seal_plaintext_b64 invalid"
+                        .to_string());
+            }
+            let seq = match input.get("seal_seq") {
+                None => 1,
+                Some(value) => value.as_i64()
+                    .filter(|seq| *seq >= 1)
+                    .ok_or_else(|| {
+                        "bad_session: seal_seq out of bounds"
+                            .to_string()
+                    })?,
+            };
+            let (padded, bucket_used) = session_pad(
+                &plaintext, input.get("padding"))?;
+            let iv = random_bytes::<16>()?;
+            let ciphertext =
+                aes256_ctr(&send_keys[..32], &iv, &padded);
+            let tag = hmac_sha256(&send_keys[32..], &[
+                &session_mac_input(
+                    session_id, epoch, seq, send_direction,
+                    bucket_used, &aad, &iv, &ciphertext),
+            ]);
+            out["sealed"] = serde_json::json!({
+                "v": 1, "alg": SESSION_ALG,
+                "session_id": session_id, "epoch": epoch,
+                "seq": seq,
+                "iv": B64.encode(iv),
+                "ciphertext": B64.encode(&ciphertext),
+                "tag": B64.encode(&tag),
+                "padding": bucket_used,
+            });
+        }
+    }
+    if let Some(value) = input.get("open_sealed") {
+        if !value.is_null() {
+            let sealed = value.as_object().ok_or_else(|| {
+                "bad_session: sealed message is not for this \
+                 session".to_string()
+            })?;
+            if sealed.get("v").and_then(|v| v.as_i64()) != Some(1)
+                || sealed.get("alg").and_then(|v| v.as_str())
+                    != Some(SESSION_ALG)
+                || sealed.get("session_id")
+                    .and_then(|v| v.as_str()) != Some(session_id)
+            {
+                return Err(
+                    "bad_session: sealed message is not for this \
+                     session".to_string());
+            }
+            if sealed.get("epoch").and_then(|v| v.as_i64())
+                != Some(epoch)
+            {
+                return Err(
+                    "bad_session: sealed message epoch does not \
+                     match".to_string());
+            }
+            let seq = sealed.get("seq")
+                .and_then(|v| v.as_i64())
+                .filter(|seq| *seq >= 1)
+                .ok_or_else(|| {
+                    "bad_session: sealed message seq is invalid"
+                        .to_string()
+                })?;
+            let padding = sealed.get("padding")
+                .and_then(|v| v.as_i64())
+                .filter(|padding| {
+                    (0..=16 * 1024 * 1024).contains(padding)
+                })
+                .ok_or_else(|| {
+                    "bad_session: sealed message padding is \
+                     invalid".to_string()
+                })?;
+            let decode_field = |field: &str,
+                                want: Option<usize>|
+             -> Result<Vec<u8>, String> {
+                let text = sealed.get(field)
+                    .and_then(|v| v.as_str()).unwrap_or("");
+                if text.is_empty() {
+                    return Err(format!(
+                        "bad_session: sealed message {field} \
+                         invalid"));
+                }
+                decode_canonical_b64(text, want).map_err(|_| {
+                    format!(
+                        "bad_session: sealed message {field} \
+                         invalid")
+                })
+            };
+            let iv = decode_field("iv", Some(16))?;
+            let ciphertext = decode_field("ciphertext", None)?;
+            if ciphertext.is_empty()
+                || ciphertext.len() > 16 * 1024 * 1024
+            {
+                return Err(
+                    "bad_session: sealed message ciphertext \
+                     invalid".to_string());
+            }
+            let tag = decode_field("tag", Some(32))?;
+            let expect = hmac_sha256(&recv_keys[32..], &[
+                &session_mac_input(
+                    session_id, epoch, seq, recv_direction,
+                    padding, &aad, &iv, &ciphertext),
+            ]);
+            let mut diff = 0u8;
+            for i in 0..32 {
+                diff |= tag[i] ^ expect[i];
+            }
+            if diff != 0 {
+                return Err(
+                    "decrypt_failed: sealed message \
+                     authentication failed (tampered, wrong \
+                     direction, or AAD mismatch)".to_string());
+            }
+            if padding != 0
+                && ciphertext.len() as i64 != padding
+            {
+                return Err(
+                    "bad_padding: ciphertext length does not \
+                     match its padding bucket".to_string());
+            }
+            let padded =
+                aes256_ctr(&recv_keys[..32], &iv, &ciphertext);
+            let plaintext = session_unpad(&padded)?;
+            out["opened_plaintext_b64"] =
+                serde_json::Value::String(B64.encode(&plaintext));
+        }
+    }
+    canonical_json(&out)
+}
+
+
 #[derive(Default)]
 struct Options {
     url: String,
@@ -3476,12 +6093,19 @@ struct Options {
     tls_cafile: String,
     list: bool,
     handshake: bool,
+    alg_negotiate: bool,
+    alg_require_pq: bool,
+    pq_exchange: bool,
+    pq_selftest: bool,
+    session_derive: bool,
 }
 
 fn usage() {
     eprintln!(
         "usage: prog [--list] | --url URL \
-         (--handshake | --call TOOL | --stream TOOL) \
+         (--handshake | --alg-negotiate [--alg-require-pq] | \
+         --pq-exchange | --call TOOL | --stream TOOL) | \
+         --pq-selftest | --session-derive < stdin.json \
          [--args JSON] [--register .kun] [--name NAME] \
          [--secret-env ENV_NAME] [--identity-key FILE] \
          [--seal-to RECORD_FILE [--recipient-name NAME] \
@@ -3517,6 +6141,11 @@ fn parse_args(argv: &[String]) -> Result<Options, String> {
         match flag.as_str() {
             "--list" => opts.list = true,
             "--handshake" => opts.handshake = true,
+            "--alg-negotiate" => opts.alg_negotiate = true,
+            "--alg-require-pq" => opts.alg_require_pq = true,
+            "--pq-exchange" => opts.pq_exchange = true,
+            "--pq-selftest" => opts.pq_selftest = true,
+            "--session-derive" => opts.session_derive = true,
             "--help" | "-h" => {
                 usage();
                 std::process::exit(0);
@@ -3551,6 +6180,10 @@ fn parse_args(argv: &[String]) -> Result<Options, String> {
     let modes = [
         opts.list,
         opts.handshake,
+        opts.alg_negotiate,
+        opts.pq_exchange,
+        opts.pq_selftest,
+        opts.session_derive,
         !opts.call.is_empty(),
         !opts.stream.is_empty(),
     ]
@@ -3559,11 +6192,11 @@ fn parse_args(argv: &[String]) -> Result<Options, String> {
     .count();
     if modes > 1 {
         return Err(
-            "pick one of --list, --handshake, --call, --stream"
+            "pick one of --list, --handshake, --alg-negotiate, --pq-exchange, --pq-selftest, --session-derive, --call, --stream"
                 .to_string());
     }
-    if (opts.handshake || !opts.call.is_empty()
-        || !opts.stream.is_empty())
+    if (opts.handshake || opts.alg_negotiate || opts.pq_exchange
+        || !opts.call.is_empty() || !opts.stream.is_empty())
         && opts.url.is_empty()
     {
         return Err("--url is required for that mode".to_string());
@@ -3629,9 +6262,32 @@ fn run() -> i32 {
             return 2;
         }
     };
+    if opts.pq_exchange || opts.pq_selftest {
+        eprintln!("hum-compiled: {PQ_UNAVAILABLE}");
+        return 1;
+    }
+    if opts.session_derive {
+        let mut raw = String::new();
+        if let Err(e) = std::io::Read::read_to_string(
+            &mut std::io::stdin(), &mut raw)
+        {
+            eprintln!("hum-compiled: bad_session: stdin: {e}");
+            return 1;
+        }
+        return match session_derive(&raw) {
+            Ok(body) => {
+                println!("{body}");
+                0
+            }
+            Err(e) => {
+                eprintln!("hum-compiled: {e}");
+                1
+            }
+        };
+    }
     if opts.list
-        || (!opts.handshake && opts.call.is_empty()
-            && opts.stream.is_empty())
+        || (!opts.handshake && !opts.alg_negotiate
+            && opts.call.is_empty() && opts.stream.is_empty())
     {
         println!("hum compiled client tools: {}", TOOL_NAMES.join(", "));
         return 0;
@@ -3759,6 +6415,19 @@ fn run() -> i32 {
                 } else {
                     eprintln!("hum-compiled: {e}");
                 }
+                1
+            }
+        };
+    }
+
+    if opts.alg_negotiate {
+        return match alg_negotiate(&transport, opts.alg_require_pq) {
+            Ok(body) => {
+                println!("{body}");
+                0
+            }
+            Err(e) => {
+                eprintln!("hum-compiled: {e}");
                 1
             }
         };

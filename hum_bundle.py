@@ -1363,18 +1363,22 @@ class BundleStore:
         oldest creation stamp, bundle_id tiebreak), or None. Bundles
         addressed to this node and hop-exhausted bundles are not
         forwardable."""
-        candidates = [b for b in self._bundles.values()
-                      if b["destination"] != self.node
-                      and b["hops_remaining"] > 0
-                      and not is_expired(b)
-                      and (destination is None
-                           or b["destination"] == destination)]
-        if not candidates:
-            return None
-        candidates.sort(key=lambda b: (
-            -_PRIORITY_RANK[b["priority"]],
-            b["created"]["lamport"], b["bundle_id"]))
-        return copy.deepcopy(candidates[0])
+        # min() with the same key the sort used (v2.9): identical
+        # selection and tie-breaking, O(n) instead of O(n log n).
+        best = None
+        best_key = None
+        for b in self._bundles.values():
+            if b["destination"] == self.node \
+                    or b["hops_remaining"] <= 0 \
+                    or is_expired(b) \
+                    or (destination is not None
+                        and b["destination"] != destination):
+                continue
+            key = (-_PRIORITY_RANK[b["priority"]],
+                   b["created"]["lamport"], b["bundle_id"])
+            if best_key is None or key < best_key:
+                best, best_key = b, key
+        return copy.deepcopy(best) if best is not None else None
 
     @_transactional
     def forward_to(self, other: "BundleStore", bundle_id=None,
