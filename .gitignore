@@ -5,3 +5,6 @@ site/
 *.egg-info/
 *.tgz
 .compile-test-*/
+.v11-test-*/
+target/
+sdk/wasm/hum_wasm.wasm

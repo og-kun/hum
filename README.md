@@ -1,13 +1,7 @@
 # Hum
 
-[![CI](https://github.com/interwebs-san/hum/actions/workflows/ci.yml/badge.svg)](https://github.com/interwebs-san/hum/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/og-hum)](https://pypi.org/project/og-hum/)
-[![Python versions](https://img.shields.io/pypi/pyversions/og-hum)](https://pypi.org/project/og-hum/)
+[![CI](https://github.com/og-kun/hum/actions/workflows/ci.yml/badge.svg)](https://github.com/og-kun/hum/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-
-<!-- The PyPI badges go live when og-hum is first published to PyPI;
-     until then they render as "not found". The CI badge is live with
-     the public repository. -->
 
 **A synthetic-first harness language for machine-to-machine conversation.**
 Created by Zachary Scott Nelson (O.G. Interwebs), architect of ANTE.
@@ -151,6 +145,7 @@ hum version                                   # package + envelope versions
 hum manifest tools.hum                        # canonical manifest (--json, --check)
 hum inspect tools.py                          # emerge definitions from Python (AST only)
 hum serve --name machine-a --port 8909        # run a machine (loopback, web_fetch)
+hum mcp --name machine-a                      # serve as MCP server (stdio JSON-RPC)
 hum handshake http://127.0.0.1:8909           # a peer's name, base, tools, identity
 hum call http://127.0.0.1:8909 web_fetch --args '{"url": "https://example.com/"}' 
 ```
@@ -166,22 +161,42 @@ section 13.
 
 ## Documentation
 
-- **SPEC-v1.8.md** — **start here, implementers.** The single
-  frozen consolidated specification of the current protocol:
-  data model, registers/effects/lattice, manifest grammar,
-  envelopes, canonical JSON + binary, signing/identity/sealing/
-  sessions, capability tokens, algorithm negotiation, bundles,
-  Rosetta, resource bounds, the error-code registry, version
-  negotiation, unknown-field rules, and the security spine.
-  Machine-readable JSON Schemas for every wire format are in
-  `schema/` (generated from code constants, drift-tested).
-- **SPEC-v0.2.md** — the original v0.2 specification (registers,
-  manifests, harness, lattice, VM, swarm, dynamic base, envelopes,
-  signing, SSRF guard, CLI, conformance); per-feature specs
-  SPEC-v1.2 through SPEC-v1.7 remain normative where SPEC-v1.8
-  incorporates them by reference.
+- **SPEC-v3.0.md** — **start here, implementers.** The single
+  frozen consolidated specification of the current surfaces
+  (3.0.0): spine, data model, registers/effects/lattice, manifest
+  grammar + GBNF, envelopes, canonical JSON + binary,
+  signing/identity/sealing/sessions, capability tokens, algorithm
+  registry + PQ negotiation, bundles + routing, sandbox,
+  observability, poly-verbiage/compiled binaries, INFRAS testnet,
+  Rosetta, resource bounds, unknown-field rules, and the
+  error/algorithm/schema/grammar registries — drift-tested
+  against the code. It supersedes SPEC-v1.8.md and the per-feature
+  specs as the current spec; they remain as historical record,
+  normative only where SPEC-v3.0 incorporates them by reference.
+  Wire formats are unchanged from 2.9.0 (migration: SPEC-v3.0
+  section 22). Machine-readable JSON Schemas for every wire format
+  are in `schema/` (generated from code constants, drift-tested).
+- **Historical specifications** (superseded as current spec by
+  SPEC-v3.0.md, kept for the record): [SPEC-v0.md](SPEC-v0.md),
+  [SPEC-v0.2.md](SPEC-v0.2.md) (the original v0.2 specification),
+  [SPEC-v0.8.md](SPEC-v0.8.md),
+  [SPEC-v1.2-bundle.md](SPEC-v1.2-bundle.md),
+  [SPEC-v1.3-rosetta.md](SPEC-v1.3-rosetta.md),
+  [SPEC-v1.4-capability.md](SPEC-v1.4-capability.md),
+  [SPEC-v1.5-algorithms.md](SPEC-v1.5-algorithms.md),
+  [SPEC-v1.6-binary.md](SPEC-v1.6-binary.md),
+  [SPEC-v1.7-hardening.md](SPEC-v1.7-hardening.md),
+  [SPEC-v1.8.md](SPEC-v1.8.md) (the previous frozen consolidated
+  spec), [SPEC-v2.2-routing.md](SPEC-v2.2-routing.md),
+  [SPEC-v2.3-pq-negotiation.md](SPEC-v2.3-pq-negotiation.md),
+  [SPEC-v2.4-sandbox-conformance.md](SPEC-v2.4-sandbox-conformance.md),
+  [SPEC-v2.5-observability-session.md](SPEC-v2.5-observability-session.md),
+  [SPEC-v2.6-poly-verbiage.md](SPEC-v2.6-poly-verbiage.md),
+  [SPEC-v2.7-infras.md](SPEC-v2.7-infras.md),
+  [SPEC-v2.8-compiled-binary.md](SPEC-v2.8-compiled-binary.md),
+  [SPEC-v2.9-efficiency-verification.md](SPEC-v2.9-efficiency-verification.md).
 - **IMPLEMENTERS.md** — **start here to build a peer.** Step-by-step
-  from SPEC-v1.8 alone: data model, canonical JSON/binary,
+  from SPEC-v3.0 alone: data model, canonical JSON/binary,
   envelopes, signing, manifest, capability, sealing/sessions,
   bundles, negotiation — each step with the conformance vectors
   that prove it, common traps, and a minimal interop test.
@@ -197,14 +212,186 @@ section 13.
   verify, deploy, pin peers, rotate/revoke drill, capabilities,
   bundles, Rosetta archive/recover, backup/restore, incident
   response, upgrade/migration, decommission.
-- **CHECKLIST-AUDIT-v2.0.md** — the production-readiness checklist
-  (§1-14) re-audited item by item with evidence and ranked
-  residual gaps.
+- **SPEC-v3.7-languages.md** — the v3.7 language-expansion
+  batch-3 profile: CosmWasm (Rust instantiate/execute/query
+  entry points + spine adapter; funds rejected, owner-approved
+  write gate, fail-closed capability hook, audit events, no
+  value-transfer surface). Golden/structure tested only on
+  this build host (no CosmWasm toolchain/deps), listed
+  unavailable-with-reason by the conformance runner. Tier
+  table: [docs/LANGUAGES.md](docs/LANGUAGES.md).
+- **SPEC-v3.6-languages.md** — the v3.6 language-expansion
+  batch-2 profile: Move (Aptos-style module + spine resource;
+  no Sui claim), Vyper (contract, internal hooks fail closed),
+  and Cairo (Starknet interface + contract module), each a
+  spine adapter (owner-approved write gate, fail-closed
+  capability hook, audit events, no value-transfer surface).
+  All three are golden/structure tested only on this build
+  host (no Move/Vyper/Cairo toolchain) and listed
+  unavailable-with-reason by the conformance runner. Tier
+  table + per-language verification levels:
+  [docs/LANGUAGES.md](docs/LANGUAGES.md).
+- **SPEC-v3.5-languages.md** — the v3.5 language-expansion
+  profile: Ruby first (typed skeleton client + canonical binary
+  codec `sdk/ruby/hum_binary.rb`), then the
+  blockchain-imperative tier starting with Solidity/EVM
+  (contract interface + abstract spine-adapter contract:
+  owner-approved write gate, fail-closed capability hook, audit
+  events, no value-transfer surface; ABI JSON). Both targets are
+  golden/structure tested only on this build host (no Ruby
+  interpreter, no solc) and listed unavailable-with-reason by
+  the conformance runner. Tier table + per-language
+  verification levels: [docs/LANGUAGES.md](docs/LANGUAGES.md).
+- **SPEC-v3.4-deploy.md** — the v3.4 deployment +
+  disaster-recovery profile: generated/validated deployment
+  templates (`deploy/` Dockerfile, systemd unit, launchd plist;
+  non-root, no build network beyond the base image, no personal
+  paths), signed hash-chained `hum backup`/`hum restore` of
+  machine state with private identity files excluded by design,
+  v2.1-era upgrade through the real migration translators,
+  downgrade refusal where unsafe, and a measured chaos drill
+  suite (`hum drills`). Guide: [docs/DEPLOY.md](docs/DEPLOY.md).
+- **SPEC-v3.3-evolve.md** — the v3.3 recursive self-improvement
+  profile: the harness improving the harness inside the spine.
+  Manifest/policy/prompt/tool-registration components are
+  versioned data; proposals are signed, capability-attenuated
+  data (never code), probed in a sandbox against a scored suite
+  before approval is requested, applied atomically as `.san`
+  writes with owner approval and hash-chained history, and
+  rolled back byte-identical to any prior version. Includes
+  self-description: the .hum manifest describing .hum itself,
+  generated from the registries and drift-tested.
+  Guide: [docs/EVOLVE.md](docs/EVOLVE.md).
+- **SPEC-v3.2-harness.md** — the v3.2 rogue-agent harness
+  orchestration profile: identity-bound agent registry, task
+  delegation with capability attenuation, deterministic task
+  graph, signed result attestation, decaying stigmergy signal
+  board (DTN-bundle partition merge), and m-of-n quorum voting
+  with equivocation detection — registered agents/tools only,
+  owner approval for writes, no autonomous external action.
+  Guide: [docs/HARNESS.md](docs/HARNESS.md).
+- **docs/INTEROP.md** — the v3.1 interop specification: MCP
+  server mode (stdio JSON-RPC through the approval spine),
+  lossless adapter round-trips (`preserve_hum=True`), WASM
+  binary codec readiness, and re-measured token counts.
+- **CHECKLIST-AUDIT-v3.7.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.7.0, language-expansion batch 3
+  (CosmWasm), with evidence and ranked residual gaps
+  (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.6.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.6.0, language-expansion batch 2
+  (Move + Vyper + Cairo), with evidence and ranked residual
+  gaps (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.5.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.5.0, language-expansion tier start
+  (Ruby + Solidity), with evidence and ranked residual gaps
+  (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.4.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.4.0, deployment + disaster recovery, with
+  evidence and ranked residual gaps (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.3.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.3.0, recursive self-improvement, with
+  evidence and ranked residual gaps (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.2.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.2.0, harness orchestration, with
+  evidence and ranked residual gaps (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.1.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.1.0, interop depth + reach, with
+  evidence and ranked residual gaps (12 pass, 2 partial, 0 fail).
+- **CHECKLIST-AUDIT-v3.0.md** — the production-readiness checklist
+  (§1-14) re-audited at 3.0.0, the consolidation milestone, with
+  evidence and ranked residual gaps (12 pass, 2 partial, 0 fail;
+  both partials are honest substrate limits, §4 PQ backend
+  presence and §10 sandbox non-Linux invocation).
+- **CHECKLIST-AUDIT-v2.9.md** — the v2.9 audit, kept for the
+  record; superseded by the v3.0 audit above.
+- **SPEC-v2.9-efficiency-verification.md** — benchmark-guided,
+  behaviour-identical hot-path optimisation with measured
+  deltas, seeded property/state-machine verification
+  (capability attenuation, bundle custody, INFRAS conservation),
+  and long-soak operation.
+- **CHECKLIST-AUDIT-v2.8.md** — the v2.8 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  v2.9 audit above.
+- **CHECKLIST-AUDIT-v2.7.md** — the v2.7 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  audits above.
+- **CHECKLIST-AUDIT-v2.6.md** — the v2.6 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  v2.7 audit above.
+- **CHECKLIST-AUDIT-v2.5.md** — the v2.5 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  v2.6 audit above.
+- **CHECKLIST-AUDIT-v2.4.md** — the v2.4 audit, kept for the
+  record; superseded by the audits above.
+- **CHECKLIST-AUDIT-v2.3.md** — the v2.3 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  audits above.
+- **CHECKLIST-AUDIT-v2.2.md** — the v2.2 audit (12 pass,
+  2 partial, 0 fail), kept for the record; superseded by the
+  v2.3 audit above.
+- **CHECKLIST-AUDIT-v2.0.md** — the earlier v2.0 audit
+  (9 pass, 5 partial, 0 fail), kept for the record; superseded
+  by the audits above.
 - **SECURITY.md** — protections, known limits, and how to report
   a vulnerability.
 - **CONTRIBUTING.md** — ground rules and how to make a change.
 - **CHANGELOG.md** — release history, including v0.1 -> v0.2
   breaking changes.
+
+## Consolidation (v3.0)
+
+3.0.0 is the consolidation milestone: [SPEC-v3.0.md](SPEC-v3.0.md)
+is the single frozen consolidated specification of every current
+surface, superseding SPEC-v1.8 and the per-feature specs (kept as
+historical record). Its error/algorithm/schema/grammar registry
+tables are drift-tested against the code. Wire formats are
+unchanged from 2.9.0: a 2.x peer and a 3.0 peer negotiate spec
+1.8 and exchange identical bytes; migration is
+upgrade-and-keep-everything (SPEC-v3.0 section 22). The Rosetta
+archive embeds the v3.0 essentials plus a hum-core stranger
+primer (64 KiB-payload archive: 181,296 bytes, measured). The
+minimal core is measured, not asserted: binary codec 459-1,434
+lines per language, 110 of 173 vectors (SPEC-v3.0 section 23).
+Docs completeness is a drift-tested release gate: every module
+indexed below, every spec linked, every example indexed.
+
+## Module index
+
+Every public module, one line each (drift-tested for completeness
+at 3.0.0; each module also carries its own docstring):
+
+| Module | What it is |
+| --- | --- |
+| `hum.py` | Core: manifests, harness, envelopes, machines, transport, CLI. |
+| `hum_adapters.py` | Interop adapters: OpenAI / Anthropic / MCP / JSON Schema tool dialects. |
+| `hum_algorithms.py` | Algorithm registry, negotiation, hybrid PQ operations and backend discovery. |
+| `hum_binary.py` | Canonical binary encoding (format 1), strict decoder, domain-separated signing. |
+| `hum_bundle.py` | Delay-tolerant bundle layer: custody, fragmentation, logical clocks, bounded stores. |
+| `hum_capability.py` | Attenuable capability tokens and the policy decision point. |
+| `hum_codegen.py` | Typed client generation (TypeScript/Go/Rust/C/C++/PHP/Ruby/Solidity/HTML) from manifests. |
+| `hum_compile.py` | `hum compile`: manifest to generated client to native Go/Rust binary. |
+| `hum_conformance.py` | Conformance vector runner (173 vectors) for the Python reference. |
+| `hum_crypto.py` | End-to-end sealed payloads (X25519 + HKDF + AES-256-CTR/HMAC encrypt-then-MAC). |
+| `hum_deploy.py` | Deployment templates, signed backup/restore, upgrade/downgrade checks, chaos drills. |
+| `hum_errors.py` | Authoritative error-code registry (343 codes), drift-tested against SPEC-v3.0. |
+| `hum_evolve.py` | Recursive self-improvement inside the spine: propose/probe/approve/apply/rollback, hash-chained history, self-description. |
+| `hum_fuzz.py` | Seeded defensive fuzz harness, coverage-guided engine, long-soak operation. |
+| `hum_grammar.py` | GBNF grammar generation and validation for constrained decoding. |
+| `hum_harness.py` | Rogue-agent harness orchestration: agent registry, attenuated delegation, task graph, attestation, signal board, quorum. |
+| `hum_harness2.py` | Harness-squared-style recursive harness improvement inside the approval spine. |
+| `hum_identity.py` | Per-machine identity, trust pinning, revocation, rotation, replay and abuse controls. |
+| `hum_infras.py` | INFRAS design-layer testnet prototype: audit ledger, Merkle proofs, commitments. Testnet only. |
+| `hum_ir.py` | Language-agnostic codegen intermediate representation (`hum-ir/1`). |
+| `hum_limits.py` | Shared resource bounds and bounded JSON checking for every parser. |
+| `hum_mcp.py` | MCP server mode: serve a machine over stdio JSON-RPC through the full spine. |
+| `hum_migrate.py` | Migration translators and version negotiation across format versions. |
+| `hum_observability.py` | OTLP/JSON exporter, bounded queue, health/readiness, audit mapping. |
+| `hum_rosetta.py` | Rosetta archival format: primer, spec essentials, mirrors, XOR parity. |
+| `hum_routing.py` | Bundle routing and HTTP transport binding for store-carry-forward. |
+| `hum_sandbox.py` | OS-level tool sandbox with per-platform capability matrix. |
+| `hum_schema.py` | Machine-readable JSON Schemas for every wire format, generated from code. |
+| `hum_session.py` | Forward-secret sessions with length padding and transcript-bound session-v2 keys. |
 
 ## Roadmap
 
@@ -223,6 +410,12 @@ programming language and bioinformatics tools. Package name: `og-hum`.
 - **Interop:** `to_openai_tools` / `to_anthropic_tools` /
   `to_mcp_tools` and the matching `from_*` importers translate
   between .hum ToolDefs and every major agent tool dialect.
+  With `preserve_hum=True` the register/effect semantics ride
+  along (`x-hum` / MCP `_meta`) and round-trips are lossless
+  (v3.1, docs/INTEROP.md). A machine also serves as an MCP
+  server itself: `hum_mcp.serve_mcp_stdio(machine)` or
+  `hum mcp` — `tools/list` + `tools/call` through the
+  capability/approval/audit spine, writes fail-closed.
 - **Token cost:** a 20-tool .hum manifest is ~450 est. tokens vs
   ~1,962 as OpenAI schemas (4.36x smaller, every turn). See
   [NEURAL-NETS.md](NEURAL-NETS.md) and
@@ -347,6 +540,13 @@ full model and honest limits.
   --lang rust|go` generates typed Args structs and a client stub
   (Rust: serde/serde_json only; Go: stdlib only), alongside the
   TypeScript client.
+- **Codegen IR + C target (checklist §8):** manifest → ToolDef →
+  explicit language-agnostic IR (`hum_ir.py`, `hum-ir/1` JSON) →
+  TypeScript/Rust/Go/C emitters, none re-parsing type strings.
+  `--lang c` generates a header-only C11 skeleton (stdlib only,
+  transport function pointers, typed args serialised to JSON,
+  fail-closed) — the fourth language, compile-verified with
+  gcc/clang. See docs/CODEGEN-IR.md and `examples/c/`.
 - **Crypto performance:** per-process identity key-file cache +
   single-use ephemeral keypair pool roughly halved verify/seal
   latency; `benchmarks/crypto_overhead.py` measures it.
@@ -414,9 +614,47 @@ full model and honest limits.
   bundle signing reuses machine identity; hash-only bundles are
   tamper-evident, not authentic. See
   [SPEC-v1.2-bundle.md](SPEC-v1.2-bundle.md) for the format, state
-  machine, measured numbers, and honest limits (no routing or
-  transport binding yet — moving bundle bytes is the owner's
-  transport, as with envelopes).
+  machine, measured numbers, and honest limits.
+- **PQ backend independence + in-binary negotiation (v2.3)**
+  (`hum_algorithms.py`, `tools/build_pq_helper.py`,
+  `hum_compile.py`): ML-KEM/ML-DSA helper discovery is an
+  ordered, self-test-verified chain — `$HUM_PQ_HELPER`, an
+  adjacent/bundled prebuilt helper, then build-on-demand with
+  the local Go toolchain — fail-closed `pq_unavailable` if
+  none passes, `pq_status()` reporting every backend tried.
+  Helper builds are reproducible (`-trimpath
+  -buildvcs=false`, `CGO_ENABLED=0`) with a hash manifest; no
+  binary is vendored. Compiled Go/Rust clients carry their
+  algorithm offer in the session hello (`--alg-negotiate` →
+  `POST /hum/alg-hello`) and verify selection, transcript, and
+  signed confirmation in-binary; downgraded or tampered
+  selections are refused. The fuzz corpus is text-encoded
+  (`.b64`), so the repo is 100% UTF-8. See
+  [SPEC-v2.3-pq-negotiation.md](SPEC-v2.3-pq-negotiation.md).
+- **Routing + transport binding (v2.2)**
+  (`hum_routing.py`): contact-graph route table with Dijkstra
+  decisions that explain themselves (`next_hop/path/cost/reason`),
+  static overrides, opportunistic DTN handoff when no route is
+  known, and a real HTTP binding (`POST /hum/bundle`,
+  `GET /hum/bundle/summary`, `POST /hum/bundle/sync`). Custody
+  moves over the wire only on a signed ack; no route or a down
+  peer means the bundle stays stored, never dropped. See
+  [SPEC-v2.2-routing.md](SPEC-v2.2-routing.md).
+- **OS-level tool sandbox** (`hum_sandbox.py`): subprocess
+  tools run under rlimits, `PR_SET_NO_NEW_PRIVS`, Landlock
+  filesystem confinement (+ TCP denial), and a seccomp-BPF
+  escalation denylist on Linux; a deny-by-default Seatbelt
+  profile via `sandbox-exec` on macOS; Job Object resource
+  limits on Windows (v2.4; macOS/Windows invocation paths are
+  capability-detected with unit-tested pure parts, not yet
+  exercised on those OSes). `sandbox_capabilities()` reports a
+  mechanism x platform matrix with reasons. `Hum(sandbox=...)`
+  covers shell/JavaScript tools; `register_sandboxed_python` /
+  `register_sandboxed_command` isolate untrusted code and fail
+  closed (`sandbox_unavailable`) when a required mechanism is
+  missing. In-process callables remain
+  trusted-by-registration. See [docs/SANDBOX.md](docs/SANDBOX.md)
+  and [SPEC-v2.4-sandbox-conformance.md](SPEC-v2.4-sandbox-conformance.md).
 
 ## Rosetta archival format (v1.3)
 
@@ -540,12 +778,23 @@ full model and honest limits.
   (FIPS 203) and ML-DSA-65 (FIPS 204) run through the Go standard
   library (`crypto/mlkem`, `crypto/mldsa`) via a small compiled
   helper — secrets on stdin, availability-detected, fail-closed
-  (`pq_unavailable`) where no suitable toolchain exists. Hybrid
+  (`pq_unavailable`) where no suitable toolchain exists. Since
+  v2.8 the compiled Go client performs ML-KEM-768 + ML-DSA-65
+  in-binary and offers the hybrid ids (`--pq-exchange` against
+  `POST /hum/pq-exchange`); the Rust binary offers classical ids
+  only and refuses PQ operations precisely. Both compiled
+  binaries derive session-v2 transcript-bound keys in-binary
+  (`--session-derive`), and `sdk/c/hum_binary.h` adds a
+  header-only C11 binary codec executing 61/61 conformance
+  vectors (SPEC-v2.8-compiled-binary.md). Hybrid
   `x25519+ml-kem-768` key establishment combines both shared secrets
   through the existing HKDF-SHA256; hybrid `ed25519+ml-dsa-65`
-  signatures require both components to verify. SLH-DSA is
-  reserved-only: no library in the supported toolchain set provides
-  it, and that dependency is recorded rather than faked. No
+  signatures require both components to verify. SLH-DSA-SHA2-128s
+  (FIPS 205, hash-based backup signer) and hybrid
+  `ed25519+slh-dsa-sha2-128s` run through the OpenSSL CLI where
+  OpenSSL >= 3.5 provides it (Go stdlib has no SLH-DSA package),
+  availability-detected per backend and fail-closed where absent.
+  No
   hand-rolled cryptography, ever. Measured (build machine,
   2026-12-14, `benchmarks/algorithms_overhead.py`): negotiation
   ~16,300–42,000 ops/s in-process; PQ operations ~190–300 ops/s
@@ -584,13 +833,17 @@ full model and honest limits.
   tool (`test_hum_v17_chaos.py`, no network, no sleeping).
   Logical clocks govern bundle lifetime and capability expiry;
   wall hints never grant authority.
-- **Seeded fuzz corpus** (`hum_fuzz.py`, `fuzz_corpus/`): a
-  deterministic mutational fuzzer over nine parser surfaces
-  (envelope, manifest, session hello, sealed, bundle, Rosetta,
-  capability, binary, algorithm offer) asserting no unhandled
-  exception type, no hang, no success on corrupted integrity
-  fields, caps hold. The suite runs 18,000 seeded cases; run a
-  longer campaign with `python3 -m hum_fuzz --iterations 50000`.
+- **Fuzz corpus + coverage-guided engine** (`hum_fuzz.py`,
+  `fuzz_corpus/`, [docs/FUZZING.md](docs/FUZZING.md)): seeded
+  mutational and coverage-guided (line-edge, AFL-style corpus
+  pool) fuzzing over nine parser surfaces (envelope, manifest,
+  session hello, sealed, bundle, Rosetta, capability, binary,
+  algorithm offer) asserting no unhandled exception type, no
+  hang, no success on corrupted integrity fields, caps hold.
+  The suite runs 18,000 seeded cases plus guided short mode;
+  longer campaigns: `python3 -m hum_fuzz --guided
+  --iterations 20000`, soak: `python3 -m hum_fuzz --soak
+  --seconds 3600`, corpus minimization: `--minimize`.
 - **Honest cost**: envelope validation pays ~4.7 µs/op for the
   whole-envelope bounded walk (3.0 -> ~7.7 µs/op measured);
   bundle validation and canonical encoding show no regression
@@ -652,10 +905,11 @@ full model and honest limits.
 
 ## Spec freeze, schemas, error registry, migration (v1.8)
 
-- **One frozen spec**: [SPEC-v1.8.md](SPEC-v1.8.md) consolidates
-  v0.2/v0.8 and the per-feature specs into the single current
-  protocol description. It changes only as a new spec version
-  with a migration note. Wire formats did not change in 1.8.
+- **One frozen spec**: [SPEC-v1.8.md](SPEC-v1.8.md) consolidated
+  v0.2/v0.8 and the per-feature specs into a single protocol
+  description (superseded as the current spec by
+  [SPEC-v3.0.md](SPEC-v3.0.md) at 3.0.0, wire formats unchanged).
+  It changes only as a new spec version with a migration note.
 - **Machine-readable schemas**: `schema/*.json` (JSON Schema
   draft 2020-12) for envelope, manifest, bundle, capability
   token, identity record, session hello, algorithm offer,
@@ -669,7 +923,8 @@ full model and honest limits.
   every structured code the codebase emits, with meaning,
   retryability, and emitting layer. An AST scan in the test
   suite fails if any emitted code is unregistered, and the
-  SPEC-v1.8 table must equal the registry field for field.
+  SPEC-v3.0 table must equal the registry field for field
+  (the v1.8 table is still drift-tested as history).
 - **Migration translators**: `hum_migrate` translates the
   historical forms that exist in this tree -- envelope/reply/
   handshake 0.1, manifest v0 `@register` spelling, bundles
@@ -735,14 +990,14 @@ frozen at 1.8, and 1.9/2.0 peers interoperate without translation.
 2.0 is a major version for completeness, not breakage: frozen
 spec + minimal-core profile + full checklist re-audit.
 
-- **IMPLEMENTERS.md**: build a conforming peer from SPEC-v1.8
+- **IMPLEMENTERS.md**: build a conforming peer from SPEC-v3.0
   alone, step by step, every claim pointed at a spec section or a
   named conformance vector; traps collected (JS BOM stripping,
   float spelling, unicode keys, varint canonicality).
 - **THREAT-MODEL.md**: seven adversary classes, trust boundaries,
   mitigations mapped to mechanisms in the tree, residual risks
   ranked with severity, explicit non-goals; consistent with
-  SECURITY.md and SPEC-v1.8 section 18.
+  SECURITY.md and SPEC-v3.0 section 25.
 - **RUNBOOK.md**: deploy, pin, rotate/revoke (drill executed),
   capability issue/attenuate/revoke, bundle/DTN operations,
   Rosetta archive/verify/recover, backup/restore, incident
@@ -753,14 +1008,85 @@ spec + minimal-core profile + full checklist re-audit.
   hum-core/1 — read/write effects, `.san`/`.kun` execution,
   canonical binary mandatory, signing + identity + revocation
   required, extensions refused cleanly. 110/173 vectors.
-- **Observability completion** (`hum_observability.py`, additive,
-  no wire change): versioned `hum-audit/1` event schema over the
-  existing ledger, tracing-context propagation adapter (envelope
-  field + bundle sidecar), `hum-health/1` probe shape,
-  log-injection-safe single-line encoding.
+- **Observability completion + OTLP exporter**
+  (`hum_observability.py`, additive, no wire change): versioned
+  `hum-audit/1` event schema over the existing ledger,
+  tracing-context propagation adapter (envelope field + bundle
+  sidecar), `hum-health/1` probe shape (authenticated-by-design,
+  no unauthenticated endpoint), log-injection-safe encoding, and
+  (v2.5) deterministic OTLP/JSON mapping with bounded-queue
+  file/HTTP exporters — drop-counted, never blocking tool calls,
+  network only to an explicit SSRF-guarded owner endpoint. See
+  [SPEC-v2.5-observability-session.md](SPEC-v2.5-observability-session.md).
+- **Transcript-bound session keys** (session-v2, v2.5):
+  negotiated peers mix the algorithm-negotiation transcript into
+  session key derivation; stripped/swapped transcripts refuse
+  establishment (`downgrade_stripped` / `transcript_mismatch`),
+  unnegotiated sessions stay v1 and explicitly labelled.
 - **CHECKLIST-AUDIT-v2.0.md**: §1-14 re-audited with evidence per
   item — 9 pass, 5 partial, 0 fail — and the residual gaps ranked
   as the post-2.0 queue. No pass claimed without evidence.
+  (Superseded by CHECKLIST-AUDIT-v2.7.md: 12 pass, 2 partial,
+  0 fail.)
+- **Multi-language conformance runner**
+  (`tools/conformance_runner.py`, v2.4; C++/PHP/HTML accounting
+  v2.6; Ruby/Solidity accounting v3.5; Move/Vyper/Cairo
+  accounting v3.6; CosmWasm accounting v3.7): one command runs the
+  conformance vectors against the Python reference (173/173) and
+  the Go/TypeScript/Rust/C++/C binary SDKs (61/61 binary vectors
+  each, byte-equality), reporting per-language pass/fail and
+  skipped-with-reason for every vector class an implementation
+  cannot execute (356 passed / 0 failed / 2066
+  skipped-with-reason at 3.7.0 on the build host, where
+  go/rust toolchains were absent:
+  ruby/php/solidity/move/vyper/cairo/cosmwasm/html
+  unavailable-with-reason).
+- **Language-expansion tier** (v3.5): Ruby typed skeleton
+  client + canonical binary codec (`sdk/ruby/hum_binary.rb`),
+  then Solidity/EVM contract interface + abstract spine-adapter
+  contract (owner-approved write gate, fail-closed capability
+  hook, audit events, ABI JSON, no value-transfer surface).
+  Both **golden/structure tested only** — no Ruby interpreter
+  or solc on the build host, no execution/compile/deployment
+  claim; the runner lists `ruby`/`solidity`
+  unavailable-with-reason. Tier table:
+  [docs/LANGUAGES.md](docs/LANGUAGES.md); profile:
+  [SPEC-v3.5-languages.md](SPEC-v3.5-languages.md).
+- **Language-expansion batch 2** (v3.6): Move (Aptos-style
+  module + spine resource; no Sui claim), Vyper (contract,
+  internal hooks fail closed), and Cairo (Starknet interface +
+  contract module) spine adapters — owner-approved write gate,
+  fail-closed capability hook, audit events, no
+  value-transfer surface. All three **golden/structure tested
+  only** — no Move/Vyper/Cairo toolchain on the build host, no
+  compile/deployment claim; the runner lists
+  `move`/`vyper`/`cairo` unavailable-with-reason. Tier table:
+  [docs/LANGUAGES.md](docs/LANGUAGES.md); profile:
+  [SPEC-v3.6-languages.md](SPEC-v3.6-languages.md).
+- **Poly-verbiage expansion** (v2.6): C++ header-only C++17
+  skeleton client (compile-verified, runtime smoke) plus a
+  canonical binary codec (`sdk/cpp/hum_binary.hpp`, full
+  signed-128-bit range, 61/61 binary vectors byte-for-byte);
+  PHP 8 skeleton client (**golden-output tested only** — no PHP
+  interpreter on the build host, no execution claim); HTML
+  manifest-rendering surface (declarative `<hum-machine>` /
+  `<hum-tool>` / `<hum-param>` custom elements + static docs
+  page, escaping-safe against hostile manifests, no runtime).
+  See [SPEC-v2.6-poly-verbiage.md](SPEC-v2.6-poly-verbiage.md)
+  and [docs/HTML.md](docs/HTML.md).
+- **INFRAS design layer** (v2.7): auditable
+  infrastructure-currency design plus workspace testnet
+  prototype (`hum_infras.py`) — hash-chained public-funds audit
+  ledger (appropriation -> agency -> program -> disbursement),
+  Merkle proofs with a standalone verifier, recipient privacy
+  by salted commitment + nullifier while agencies stay fully
+  auditable, signed metering hooks, DTN segment merge with
+  conflict detection, and partition-tolerant finality levels.
+  **Design + testnet only: no token launch, no sale, no
+  mainnet, no value.** The Logos relationship is a marked
+  proposal for the owner, not a replacement. See
+  [SPEC-v2.7-infras.md](SPEC-v2.7-infras.md) and
+  [docs/INFRAS.md](docs/INFRAS.md).
 
 ## Harness² inside .hum (Unreleased, post-2.0)
 

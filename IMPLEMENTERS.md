@@ -1,11 +1,11 @@
 # Implementing .hum from the specification
 
 A step-by-step guide to building a conforming .hum peer from
-[SPEC-v1.8.md](SPEC-v1.8.md) alone — no reference-implementation
+[SPEC-v3.0.md](SPEC-v3.0.md) alone — no reference-implementation
 source required. Every step names the spec section that defines it
 and the conformance vectors in `conformance/vectors.json` that
 prove it. If a claim in this guide and the spec disagree, the spec
-and the vectors win (SPEC-v1.8, "Truth order": vectors, then the
+and the vectors win (SPEC-v3.0 section 1, "Truth order": vectors, then the
 reference validators, then prose).
 
 You do not need all of .hum to be useful. The smallest conforming
@@ -15,7 +15,7 @@ extensions a core peer must refuse cleanly rather than ignore.
 
 ## Before you write code
 
-- Read SPEC-v1.8 §1 (constitutional spine) and §20. These are not
+- Read SPEC-v3.0 §2 (constitutional spine) and §25 (honest limits). These are not
   features: manifests are data, only registered tools run, writes
   require owner approval, fail closed, audited, defensive only,
   identity outside self, no hand-rolled cryptography, kill switch.
@@ -25,7 +25,7 @@ extensions a core peer must refuse cleanly rather than ignore.
   a constant-time comparison, and (for identity/sealing) Ed25519
   and X25519 + HKDF-SHA256 + AES-256-CTR from a real library. If a
   primitive is unavailable, say so with `crypto_unavailable` /
-  `pq_unavailable`; never fake it (SPEC-v1.8 §1 rule 8, §17).
+  `pq_unavailable`; never fake it (SPEC-v3.0 §2, §10).
 - Fetch the vectors and run them against the reference first, so
   you know what green looks like:
 
@@ -34,7 +34,7 @@ extensions a core peer must refuse cleanly rather than ignore.
   python3 tools/check_profile.py        # 110/110 hum-core subset
   ```
 
-## Step 1 — Data model (SPEC-v1.8 §2, §3)
+## Step 1 — Data model (SPEC-v3.0 §3)
 
 Implement JSON values: null, booleans, numbers, Unicode strings
 (unnormalised — normalisation would make distinct strings collide
@@ -52,7 +52,7 @@ Rules that bite implementers:
   value; signatures cover the canonical form of the parsed value,
   so a duplicate-key spelling cannot smuggle a second meaning.
 - Every externally influenced allocation, loop, and recursion is
-  bounded (§16). Check declared lengths against caps and actual
+  bounded (SPEC-v3.0 §17). Check declared lengths against caps and actual
   remaining bytes *before* allocating.
 
 Registers are `.san`, `.kun`, `.chan`, `.hum`; effects are `read`,
@@ -61,7 +61,7 @@ Registers are `.san`, `.kun`, `.chan`, `.hum`; effects are `read`,
 `lattice/0` … `lattice/3` pin cell numbering (e.g. quarantine/ui
 is cell 80).
 
-## Step 2 — Canonical JSON (SPEC-v1.8 §7.1)
+## Step 2 — Canonical JSON (SPEC-v3.0 §6)
 
 The byte form every JSON hash and signature covers: object keys
 sorted, no insignificant whitespace, UTF-8, non-ASCII as raw UTF-8
@@ -76,7 +76,7 @@ Traps:
   whose spelling you cannot reproduce exactly; integers and short
   decimals are the safe interoperable subset. When exact floats
   matter, use the binary form (step 3), which pins the bit
-  pattern. This is SPEC-v1.8 §18 item 9, stated plainly.
+  pattern. This is SPEC-v3.0 §25, stated plainly.
 - **Unicode keys.** Sort by the string's code points for canonical
   JSON as the reference does; do not normalise (NFC/NFD) keys or
   values — `é` as one code point and as `e` + combining accent are
@@ -95,7 +95,7 @@ by every signed artifact below (identity fingerprints, capability
 chains, bundle ids). Test it against the example above plus your
 own key-order/unicode cases before moving on.
 
-## Step 3 — Canonical binary (SPEC-v1.8 §7.2, SPEC-v1.6-binary.md)
+## Step 3 — Canonical binary (SPEC-v3.0 §6, SPEC-v1.6-binary.md)
 
 One tag byte per value: `00` null, `01` false, `02` true, `03`
 int, `04` float, `05` string, `06` bytes, `07` list, `08` dict.
@@ -137,13 +137,13 @@ reference on these vectors is the single strongest early signal
 your implementation is on the rails; the Go, TypeScript, and Rust
 SDKs in `sdk/` pass the same vectors.
 
-## Step 4 — Manifest grammar (SPEC-v1.8 §4, §5)
+## Step 4 — Manifest grammar (SPEC-v3.0 §4)
 
 A manifest is data: one tool definition per line, register first
 (`.kun fetch_signal(channel: string, limit: integer) -> array`).
 Parsing executes nothing. Parse → render → parse must round-trip;
 that round-trip is a conformance requirement. Unparseable lines
-are refused — the grammar is closed (§13). Vectors:
+are refused — the grammar is closed (SPEC-v3.0 §4). Vectors:
 `manifest/registers` (all four registers), `manifest/typed`,
 `manifest/invalid`.
 
@@ -152,22 +152,22 @@ params, returns, doc, rhythm, …}` (§4). Only tools the receiving
 owner registered can ever run; a manifest or envelope naming
 anything else is refused (`unknown_tool`).
 
-## Step 5 — Envelope validation (SPEC-v1.8 §6, §13, §16)
+## Step 5 — Envelope validation (SPEC-v3.0 §5, §17)
 
 Senders emit `"hum": "0.2"`; receivers accept `"0.2"` and legacy
 `"0.1"` and refuse anything else (`bad_version`). The field table
-is §6.1; structural schema is `schema/envelope.schema.json`
-(schemas are structural only — §15; schema-valid never implies
+is SPEC-v3.0 §5; structural schema is `schema/envelope.schema.json`
+(schemas are structural only — §20; schema-valid never implies
 validator-accepted).
 
 Validation order matters for error codes: whole-envelope resource
 bounds first, then version, then field shape, then
 signature/identity/replay policy, then tool lookup. Defaults on
-receive: `args` `{}`, `register` `.kun`, `base` 9 (§6.2). A sealed
+receive: `args` `{}`, `register` `.kun`, `base` 9. A sealed
 envelope carrying plaintext `args` is refused (`bad_args`): relays
 must never see both.
 
-Unknown fields in envelopes are **must-ignore** (§13) — but ignore
+Unknown fields in envelopes are **must-ignore** (§17) — but ignore
 never means unauthenticated: `sig`, origin signatures, and sealed
 AAD cover the whole object, so an unknown field still breaks
 verification if altered. Bundles, capability tokens, algorithm
@@ -186,11 +186,11 @@ integer parameter); a boolean is never an integer. Vectors:
 `validation/7` for coercion rules.
 
 Replies are always emitted as 0.2, including to 0.1 senders
-(§6.3, §18 item 1 — a 0.1-only peer refuses the reply version
-fail-closed; translate at the boundary with the §12.2 migration
+(§25 — a 0.1-only peer refuses the reply version
+fail-closed; translate at the boundary with the §22 migration
 rules if you must serve one).
 
-## Step 6 — Signing, identity, revocation (SPEC-v1.8 §8)
+## Step 6 — Signing, identity, revocation (SPEC-v3.0 §7)
 
 - `sig` is HMAC-SHA256 hex over the canonical JSON of every field
   except `sig`; `sig_bin` is the same over the canonical binary
@@ -198,10 +198,10 @@ rules if you must serve one).
   receiver configured with a secret or `require_signature` refuses
   unsigned or badly signed envelopes (`signature_error`). Unsigned
   operation is for loopback/trusted networks and grants no
-  authority beyond the spine (§18 item 6).
+  authority beyond the spine (§25).
 - Identity record `{name, backend, fingerprint, public_key}`;
   backends `ed25519-openssl` (real Ed25519) and `hmac` (weaker,
-  symmetric — labelled weaker everywhere, §18 item 7). Fingerprint
+  symmetric — labelled weaker everywhere, §25). Fingerprint
   is SHA-256 hex over backend name and public material. First
   handshake pins the fingerprint (TOFU); a changed fingerprint for
   a known name is `identity_changed`, never a silent update.
@@ -215,7 +215,7 @@ rules if you must serve one).
   (`sig`, `origin_sig`, `hop_sigs`, `hops`, `path`, `from`), so
   origin authentication survives forwarding; relays may append hop
   signatures.
-- Revocation and rotation records are signed as §8 defines;
+- Revocation and rotation records are signed as §7 defines;
   self-revocation verifies from the record alone, third-party only
   from a pinned issuer; revocations are ingested before identity
   pinning so a revoked identity is refused, never pinned. Vectors:
@@ -233,7 +233,7 @@ the hum-core profile. A core peer additionally refuses — never
 ignores — envelopes carrying `sealed` or `session_sealed` payloads
 it cannot open.
 
-## Step 7 — Capability tokens (SPEC-v1.8 §10, SPEC-v1.4-capability.md)
+## Step 7 — Capability tokens (SPEC-v3.0 §9, SPEC-v1.4-capability.md)
 
 Exact-field-set token `{hum_capability: "1", token_id, issuer,
 subject, audience, scope, effects, registers, caveats, parent,
@@ -252,7 +252,7 @@ approval, signing, identity, or encryption policy. Vectors:
 `capability/unknown-caveat-deny`, `capability/bad-signature-deny`,
 `capability/revoked-deny`.
 
-## Step 8 — Sealing and sessions (SPEC-v1.8 §9)
+## Step 8 — Sealing and sessions (SPEC-v3.0 §8)
 
 Sealed payload: ephemeral-static X25519, HKDF-SHA256, AES-256-CTR
 + HMAC-SHA256 encrypt-then-MAC; the tag verifies before any
@@ -276,12 +276,12 @@ identity-signed over every other field and verified against trust
 pins before key derivation. Shape-valid is not
 establishment-valid: a hello advertising no `session-v1`
 capability is shape-valid but refused at establishment
-(`bad_session`, §18 item 3). Vectors: `session/hello-valid`,
+(`bad_session`, §25). Vectors: `session/hello-valid`,
 `session/hello-version-bool`, `session/sealed-valid-first`,
 `session/sealed-seq-bool`, `session/v17-seq-overflow`, and the
 rest of the 24 `session/*` vectors.
 
-## Step 9 — Bundles and Rosetta (SPEC-v1.8 §17)
+## Step 9 — Bundles and Rosetta (SPEC-v3.0 §11, §16)
 
 Bundle/DTN (SPEC-v1.2-bundle.md): store-carry-forward with no
 shared wall clock. Immutable core, `bundle_id` = SHA-256 hex of
@@ -305,7 +305,7 @@ do not authenticate. Vectors: `rosetta/empty-archive`,
 `rosetta/xor-parity`, `rosetta/truncated`,
 `rosetta/parity-repair`.
 
-## Step 10 — Negotiation and migration (SPEC-v1.8 §11, §12)
+## Step 10 — Negotiation and migration (SPEC-v3.0 §10, §22)
 
 Handshakes advertise supported versions per format (`versions`,
 `supported_envelope_versions`, `spec_version`) and capabilities.
@@ -328,24 +328,35 @@ classical and post-quantum secrets via HKDF-SHA256; hybrid
 signatures require both components. ML-KEM/ML-DSA need a real
 backend (Go stdlib in the reference); without one they are
 reserved-only and negotiation refuses them (`pq_unavailable`).
-SLH-DSA is reserved, unimplemented. Vectors:
+SLH-DSA needs OpenSSL >= 3.5, detected independently. Backend
+discovery and the session-hello exchange (offer in hello,
+selection + transcript + signed confirmation verified by the
+initiator, in-binary for the compiled Go/Rust clients) are
+specified in SPEC-v2.3-pq-negotiation.md. Since v2.8 the Go
+compiled client offers and performs the hybrid PQ ids in-binary
+(`--pq-exchange` / `POST /hum/pq-exchange`, SPEC-v2.8-compiled-
+binary.md), the Rust compiled client offers classical ids only
+and refuses PQ operations `pq_unavailable`, and both binaries
+derive session-v2 transcript-bound keys in-binary
+(`--session-derive`, byte-identical to the Python reference).
+Vectors:
 `algorithms/classical-select`, `algorithms/strongest-common`,
 `algorithms/below-floor`, `algorithms/no-common`,
 `algorithms/unknown-id`, `algorithms/reserved-id`,
 `algorithms/hybrid-combiner`.
 
-Migration translators (§12.2) are pure functions returning the
+Migration translators (§22) are pure functions returning the
 artifact plus a report; every lossy step is listed, never silent;
 signatures never carry across a version translation;
 untranslatable input fails closed (`migration_failed`).
 
-## Errors, bounds, schemas (SPEC-v1.8 §14, §15, §16)
+## Errors, bounds, schemas (SPEC-v3.0 §17, §18, §20)
 
 Every structured refusal carries `{error, code, hint?}`; branch on
-`code`, never on prose. The registry has 236 codes, generated into
-§14 from `hum_errors.ERROR_REGISTRY` and drift-tested; emit only
+`code`, never on prose. The registry has 343 codes, generated into
+§18 from `hum_errors.ERROR_REGISTRY` and drift-tested; emit only
 registered codes, and never change a shipped code's meaning.
-Bounds (§16, normative table in SPEC-v1.7-hardening.md §2):
+Bounds (§17; historical table in SPEC-v1.7-hardening.md §2):
 envelope ≤ 1,000,000 chars, depth ≤ 64, nodes ≤ 100,000; names ≤
 256 chars; signatures/keys ≤ 8,192 chars; manifest ≤ 1,000,000
 chars and ≤ 4,096 tools; capability chain ≤ 17; bundle payload ≤
@@ -360,7 +371,7 @@ hash equality, signature validity, attenuation, or replay state.
    (or the hum-core subset in `conformance/profile-core.json`).
    Every selected vector must match its expectation exactly,
    including error codes. This is the conformance definition
-   (§19), together with the unknown-field rules, fail-closed
+   (§23), together with the unknown-field rules, fail-closed
    unknown versions, and registered error codes only.
 2. **Manifest round-trip.** Parse the reference demo manifest,
    render it, re-parse; definitions must be identical.
@@ -401,13 +412,13 @@ hash equality, signature validity, attenuation, or replay state.
   a lenient decoder (step 3).
 - Allocating from a declared length before checking it against
   caps and remaining bytes (steps 3, 5).
-- Treating schema-valid as validator-accepted (§15), or
-  shape-valid session hellos as establishment-valid (§18 item 3).
+- Treating schema-valid as validator-accepted (§20), or
+  shape-valid session hellos as establishment-valid (§25).
 - Ignoring unknown fields in must-reject artifacts, or treating
-  must-ignore envelope fields as unauthenticated (§13).
-- Downgrading protected envelopes to 0.1 for a legacy peer (§12).
+  must-ignore envelope fields as unauthenticated (§17).
+- Downgrading protected envelopes to 0.1 for a legacy peer (§22).
 - Silent repair: regenerating corrupt identity, resetting corrupt
   stores, guessing unknown versions. .hum refuses; so must you
-  (§1 rule 4).
+  (§2).
 - Hand-rolling a primitive your substrate lacks instead of
-  reporting `crypto_unavailable` / `pq_unavailable` (§1 rule 8).
+  reporting `crypto_unavailable` / `pq_unavailable` (§2).

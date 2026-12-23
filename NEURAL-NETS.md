@@ -13,7 +13,10 @@ For a realistic 20-tool agent set (files, web, mail, calendar, data):
 |---|---:|---:|---:|
 | **.hum manifest** | 1,550 | **450** | 1.00x |
 | JSON Schema | 3,310 | 1,276 | 2.84x |
-| MCP tools | 4,546 | 1,702 | 3.78x |
+| MCP tools (with annotations) | 5,847 | 2,132 | 4.74x |
+| Anthropic lossless (`x-hum`, v3.1) | 6,835 | 2,684 | 5.96x |
+| OpenAI lossless (`x-hum`, v3.1) | 7,475 | 2,929 | 6.51x |
+| MCP lossless (`_meta`, v3.1) | 8,456 | 3,244 | 7.21x |
 | Anthropic tools | 4,566 | 1,717 | 3.82x |
 | OpenAI functions | 5,206 | 1,962 | 4.36x |
 
@@ -82,7 +85,15 @@ quarantine is audit-logged.
 
 v0.3 adapters translate the canonical ToolDef to and from OpenAI
 function-calling, Anthropic tool, MCP tool, and plain JSON Schema
-formats (`to_openai_tools`, `from_mcp_tool`, ...). Tools emerge from
+formats (`to_openai_tools`, `from_mcp_tool`, ...). Since v3.1 the
+round-trip can be lossless: `preserve_hum=True` carries the
+register/effect/return semantics provider schemas have no field for
+(`x-hum` keyword, MCP `_meta`), property-tested manifest ->
+dialect -> manifest. And a .hum machine now serves as an MCP
+server itself (`hum_mcp`, `hum mcp`): any MCP host can list and
+call its registered tools, through the same approval spine — a
+write the owner did not approve does not run, whoever asks.
+Tools emerge from
 Python, JavaScript, and shell definitions after the fact. One
 definition serves every model; any model's tool list can be wrapped
 in .hum's validation/approval/audit spine.

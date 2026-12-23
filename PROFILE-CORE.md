@@ -2,12 +2,14 @@
 
 The smallest conforming .hum a tiny, embedded, or future machine
 can implement and still honestly call itself a .hum peer. A
-hum-core peer speaks the frozen SPEC-v1.8 wire formats, honors the
+hum-core peer speaks the frozen SPEC-v3.0 wire formats
+(unchanged from SPEC-v1.8; consolidated in v3.0), honors the
 constitutional spine, and interoperates with full peers for the
 operations it supports. Everything outside the profile is an
 extension it must refuse cleanly — never ignore, never guess.
 
-Profile id: `hum-core/1`. Spec: 1.8 (frozen). Conformance subset:
+Profile id: `hum-core/1`. Spec: 3.0 (frozen, consolidated;
+wire formats unchanged from 1.8). Conformance subset:
 `conformance/profile-core.json`, selecting **110 of the 173**
 vectors in `conformance/vectors.json` (the vectors file is
 unchanged; the profile is an additive manifest of vector names).
@@ -44,15 +46,15 @@ extensions, bounds).
 ### Envelope subset
 
 - Emit `"hum": "0.2"`; accept `"0.2"` and legacy `"0.1"`; refuse
-  anything else (`bad_version`). Replies are 0.2 (SPEC-v1.8 §6.3).
+  anything else (`bad_version`). Replies are 0.2 (SPEC-v3.0 §5).
 - Required validation: whole-envelope bounds first, then version,
   field shape, signature/identity/replay policy, tool lookup —
-  the §6.1 order, so error codes match full peers.
+  the SPEC-v3.0 §5 validation order, so error codes match full peers.
 - Defaults `args` `{}`, `register` `.kun`, `base` 9; lattice
   `cell` validated 0..80 when present (core peers may omit `cell`
   when sending; the 81-cell numbering is core: `lattice/0` …
   `lattice/3`).
-- Unknown envelope fields are must-ignore (§13) and still covered
+- Unknown envelope fields are must-ignore (SPEC-v3.0 §17) and still covered
   by signatures; unknown registers/effects/versions fail closed.
 - Argument validation with lossless coercion only; boolean is
   never an integer (`validation/0` … `validation/7`).
@@ -62,13 +64,13 @@ extensions, bounds).
 
 ### Canonical encodings — binary is mandatory
 
-- **Canonical binary (§7.2) is mandatory in core.** It is the
+- **Canonical binary (SPEC-v3.0 §6) is mandatory in core.** It is the
   pinned-float, byte-exact form with no host-encoder variance,
   which is precisely what a tiny or future machine needs; all 61
   `binary/*` vectors are core, including strict-decoder refusals
   (overlong varints, unsorted/duplicate keys, invalid UTF-8,
   reserved tags, non-canonical floats).
-- Canonical JSON (§7.1) is required for envelope `sig`
+- Canonical JSON (SPEC-v3.0 §6) is required for envelope `sig`
   compatibility with full peers, restricted to the safe
   interoperable subset (integers and short decimals) when signing.
   A core peer may prefer `sig_bin` (binary-form HMAC with domain
@@ -99,7 +101,7 @@ extensions, bounds).
 
 ### Bounds (core ceilings)
 
-Core peers enforce the SPEC-v1.8 §16 bounds; a tiny machine may
+Core peers enforce the SPEC-v3.0 §17 bounds; a tiny machine may
 enforce *tighter* local caps (refusing earlier with the same error
 codes) but never looser ones for externally influenced input.
 Headline ceilings: envelope ≤ 1,000,000 chars, depth ≤ 64, nodes
@@ -118,17 +120,17 @@ switch. A core peer that cannot audit must refuse writes
 
 | Extension | Vectors excluded | Core behavior |
 |---|---|---|
-| Sealed payloads (§9.1) | `sealed/*` (10) | Refuse envelopes carrying `sealed`; never execute their (empty) plaintext args |
-| Forward-secret sessions (§9.2) | `session/*` (24) | Refuse `session_sealed`; do not advertise `session-v1` |
-| Bundle/DTN carriage (§17) | `bundle/*` (8) | Directly reachable peers only; refuse bundle artifacts |
-| Rosetta archival (§17) | `rosetta/*` (8) | No archive creation/reading required |
-| Capability tokens (§10) | `capability/*` (8) | Authority is owner approval + signing; refuse token-gated requests it cannot verify |
+| Sealed payloads (SPEC-v3.0 §8) | `sealed/*` (10) | Refuse envelopes carrying `sealed`; never execute their (empty) plaintext args |
+| Forward-secret sessions (SPEC-v3.0 §8) | `session/*` (24) | Refuse `session_sealed`; do not advertise `session-v1` |
+| Bundle/DTN carriage (SPEC-v3.0 §11) | `bundle/*` (8) | Directly reachable peers only; refuse bundle artifacts |
+| Rosetta archival (SPEC-v3.0 §16) | `rosetta/*` (8) | No archive creation/reading required |
+| Capability tokens (SPEC-v3.0 §9) | `capability/*` (8) | Authority is owner approval + signing; refuse token-gated requests it cannot verify |
 | Hybrid/PQ algorithms | `algorithms/hybrid-*`, registry ids (5) | Classical only; refuse reserved/PQ offers, never fake them |
 | `.chan` streaming, `.hum` composition | — (behavioral) | Parse/validate, refuse execution |
 
 Refusal is the point: an extension a core peer silently ignored
 would be misinterpretation, the exact failure the version rules
-exist to prevent (§12). Full peers learn core-ness from the
+exist to prevent (SPEC-v3.0 §22). Full peers learn core-ness from the
 handshake capability/version advertisement and must not send
 protected envelopes a core peer would have to refuse — or must
 accept the refusal as correct behavior.
@@ -157,16 +159,34 @@ where independent implementations actually diverge; a core peer
 that passes all 61 binary vectors plus the envelope/identity/
 revocation shapes has proven the hard part. What the subset does
 not prove — approval, audit, sentinel, bounds under hostile
-input — is behavioral and must be tested against SPEC-v1.8 §1,
-§6, and §16 directly; the reference test suite
+input — is behavioral and must be tested against SPEC-v3.0 §2,
+§5, and §17 directly; the reference test suite
 (`test_hum_v17_bounds.py`, `test_hum_v17_chaos.py`) is the worked
 example.
 
 ## Claiming hum-core
 
-Say: "hum-core/1 (SPEC 1.8), 110/110 profile vectors" — with the
+Say: "hum-core/1 (SPEC 3.0), 110/110 profile vectors" — with the
 vector count measured, not asserted. Do not claim full .hum
-conformance (§19: all 173 vectors) for a core peer, and do not
+conformance (SPEC-v3.0 §23: all 173 vectors) for a core peer, and do not
 claim core for a peer that executes writes without approval,
 accepts unsigned envelopes across a trust boundary, or ignores
 extension payloads instead of refusing them.
+
+## Minimal-core measurement (3.0.0)
+
+Measured from the tree at 3.0.0 (SPEC-v3.0 §23 has the full
+table and guidance). The canonical binary codec — the one
+component every core peer must implement byte-exactly, all 61
+binary vectors — measures, per reference implementation:
+Rust 459 lines (434 non-blank, 16,368 bytes), TypeScript 465
+(437, 15,574), Go 528 (500, 13,225), Python 827 (737, 34,707),
+C++ 955 (895, 33,219), C 1,434 (1,381, 52,196). Vector counts:
+110 core of 173 full; binary alone is 61 of the 110. Budget
+roughly 450-550 lines for the codec in a Rust/TypeScript/Go core;
+canonical JSON, manifest parsing, and envelope validation are
+each smaller. No compiled-size or speed claim is made from line
+counts. A core peer needs no crypto beyond HMAC-SHA256 plus,
+where the substrate provides it from a real library, Ed25519,
+and may enforce tighter caps than SPEC-v3.0 §17 with the same
+error codes.

@@ -56,10 +56,11 @@ an inventory with per-file hashes, not a vulnerability scan.
 Details: docs/RELEASING.md.
 
 Optional backends, detected at runtime, never required: OpenSSL
-(Ed25519/X25519 identity and sealing; without it identity falls
-back to weaker HMAC and says so) and a Go toolchain with
-`crypto/mlkem` + `crypto/mldsa` (post-quantum; without it PQ
-algorithm ids are reserved-only and refused `pq_unavailable`).
+(Ed25519/X25519 identity and sealing, SLH-DSA if >= 3.5; without
+it identity falls back to weaker HMAC and says so) and a Go
+toolchain with `crypto/mlkem` + `crypto/mldsa` (post-quantum;
+without its backend a PQ id is reserved-only in practice and
+refused `pq_unavailable`).
 
 ## 2. Deploy a machine
 
@@ -90,12 +91,20 @@ bind with a signing secret and an approver; put TLS in front for
 confidentiality on untrusted networks (docs/SECURITY-IDENTITY.md).
 
 Health/readiness: `hum_observability.health_probe(metrics,
-version=…, audit_failed=…, kill_switch=…)` returns the
-`hum-health/1` shape (`ready` / `degraded` when audit writes have
-failed / `not_ready` when the kill switch is engaged) with
-summarized metrics only. Serve it from your own transport if you
-need a probe endpoint; the reference HTTP transport deliberately
-has no unauthenticated health route. `python3 -m hum doctor --url
+version=…, audit_failed=…, kill_switch=…, exporter=…)` returns
+the `hum-health/1` shape (`ready` / `degraded` when audit writes
+have failed or the exporter has dropped/errored / `not_ready`
+when the kill switch is engaged) with summarized metrics only.
+Serve it behind your own auth if you need a probe endpoint; the
+reference HTTP transport deliberately has no unauthenticated
+health route. OTLP export (v2.5): attach
+`OtlpFileExporter(path)` (default, no network) or
+`OtlpHttpExporter(endpoint)` (explicit owner endpoint,
+SSRF-guarded; `allow_private=True` only for a collector you run)
+via `Hum/Machine(observability_exporter=...)`, call `flush()`
+on your own cadence, and watch `exporter.health()` —
+`dropped`/`export_errors` above zero mean observability loss
+(counted, never silent; tool calls are never blocked by it). `python3 -m hum doctor --url
 <peer>` is the operator-side check (version, manifest, grammar,
 handshake).
 
@@ -254,6 +263,28 @@ time.
 
 ## 8. Backup and restore state
 
+Since 3.4 the state half is a command (SPEC-v3.4-deploy.md,
+docs/DEPLOY.md):
+
+```sh
+hum backup  --state-dir <state-dir> --out machine.hum-backup.json
+hum restore --backup machine.hum-backup.json \
+            --state-dir <state-dir> --yes
+```
+
+The archive is signed and hash-chained over `state.json`,
+`manifest.hum`, `ledger.jsonl`, `encyclopedia.jsonl` — and
+**excludes private identity files by design**, naming them in
+the archive. Restore verifies before writing a byte (tampered
+archives refuse `backup_tampered`), requires your explicit
+`--yes`, refuses a non-empty target without `--force`, and
+re-verifies audit-ledger continuity. Restoring without
+re-supplying `identity.json`/`encryption.json` from your own
+vault yields the same state under a new identity; peers re-pin
+out of band. The archive is integrity-protected, not encrypted:
+encrypt it at rest with your own tooling if you need
+confidentiality.
+
 Back up, per machine: the identity state directory (identity +
 encryption keys, trust pins, revocations, manifest), the audit
 ledger file, bundle store files, capability revocation records
@@ -369,3 +400,41 @@ A decommissioned machine that later reappears with the same
 fingerprint is, by definition, either restored from backup or an
 impostor with the key — treat it as an incident (§9), not a
 homecoming.
+
+## 12. Chaos drills (v3.4)
+
+`hum drills` runs four drills against the real code paths and
+prints measured outcomes as JSON (`hum-chaos-drill/1`). Run them
+after any host, disk, or packaging change. Measured on the 3.4.0
+build machine (all four passed; re-measure on yours — these
+numbers describe that host, not yours):
+
+- **kill_mid_write** — a torn temp file (10 bytes of a 38-byte
+  state file) beside the complete file: readers observed
+  old-complete, then new-complete after the atomic replace.
+  *Operator meaning:* a killed write never produces torn state;
+  if you ever see a `.hum-tmp-*` file after a crash, the state
+  file beside it is whole. Delete the temp, investigate the
+  crash, do not hand-repair state.
+- **disk_full_audit** — audit ledger unwritable: the write tool
+  refused `audit_unavailable` before execution; measured tool
+  executions 0. *Operator meaning:* writes never run unaudited.
+  Fix the disk/path; never disable auditing to get writes
+  flowing (§9).
+- **clock_jump** — backup-freshness decisions identical under
+  simulated wall offsets of -10 years, 0, +10 years; expiry is a
+  logical-tick decision and the wall clock is never consulted.
+  *Operator meaning:* NTP jumps and timezone travel do not grant
+  or revoke authority; if a peer claims clock-based refusal,
+  that is their policy, not .hum's.
+- **partition_heal** — diverged branches merged disjoint entries
+  (`ledger.jsonl`, `manifest.hum`, `state.json`) by hash-chain
+  union with no conflicts; the same file diverged on both sides
+  was named (`state.json`), never silently overwritten.
+  *Operator meaning:* on heal, expect named conflicts to resolve
+  by hand with both hashes in front of you; a silent
+  last-writer-wins would be a bug — report it.
+
+A drill failure is a stop-and-investigate: do not deploy, do not
+restore over live state, and do not downgrade past it
+(`downgrade_unsafe` exists precisely to refuse that move).

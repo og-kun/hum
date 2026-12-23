@@ -1,12 +1,13 @@
-include README.md CHANGELOG.md LICENSE NEURAL-NETS.md SECURITY.md CONTRIBUTING.md IMPLEMENTERS.md THREAT-MODEL.md RUNBOOK.md PROFILE-CORE.md CHECKLIST-AUDIT-v2.0.md SPEC-v0.2.md SPEC-v0.8.md SPEC-v1.2-bundle.md SPEC-v1.3-rosetta.md SPEC-v1.4-capability.md SPEC-v1.5-algorithms.md SPEC-v1.6-binary.md SPEC-v1.7-hardening.md SPEC-v1.8.md
+include README.md CHANGELOG.md LICENSE NEURAL-NETS.md SECURITY.md CONTRIBUTING.md IMPLEMENTERS.md THREAT-MODEL.md RUNBOOK.md PROFILE-CORE.md CHECKLIST-AUDIT-v2.0.md CHECKLIST-AUDIT-v2.2.md CHECKLIST-AUDIT-v2.3.md CHECKLIST-AUDIT-v2.4.md CHECKLIST-AUDIT-v2.5.md CHECKLIST-AUDIT-v2.6.md CHECKLIST-AUDIT-v2.7.md CHECKLIST-AUDIT-v2.8.md CHECKLIST-AUDIT-v2.9.md CHECKLIST-AUDIT-v3.0.md CHECKLIST-AUDIT-v3.1.md CHECKLIST-AUDIT-v3.2.md CHECKLIST-AUDIT-v3.3.md CHECKLIST-AUDIT-v3.4.md CHECKLIST-AUDIT-v3.5.md CHECKLIST-AUDIT-v3.6.md CHECKLIST-AUDIT-v3.7.md SPEC-v3.7-languages.md SPEC-v3.6-languages.md SPEC-v3.5-languages.md SPEC-v3.4-deploy.md SPEC-v3.3-evolve.md SPEC-v3.2-harness.md SPEC-v3.0.md SPEC-v2.9-efficiency-verification.md SPEC-v2.8-compiled-binary.md SPEC-v2.3-pq-negotiation.md SPEC-v2.4-sandbox-conformance.md SPEC-v2.5-observability-session.md SPEC-v2.6-poly-verbiage.md SPEC-v2.7-infras.md DIALECTS-san-kun.md SPEC-v2.2-routing.md SPEC-v0.2.md SPEC-v0.8.md SPEC-v1.2-bundle.md SPEC-v1.3-rosetta.md SPEC-v1.4-capability.md SPEC-v1.5-algorithms.md SPEC-v1.6-binary.md SPEC-v1.7-hardening.md SPEC-v1.8.md SPEC-v0.md
 include pyproject.toml mkdocs.yml sbom.spdx.json
 recursive-include docs *.md
-recursive-include examples *.py *.md *.hum *.ts *.rs *.go
+recursive-include deploy Dockerfile *.service *.plist
+recursive-include examples *.py *.md *.hum *.ts *.rs *.go *.h *.hpp *.php *.html *.rb *.sol *.move *.vy *.cairo *.json
 recursive-include grammar *.gbnf
-recursive-include sdk *.ts *.go *.rs *.mod
+recursive-include sdk *.ts *.go *.rs *.mod *.hpp *.h *.toml *.mjs *.md *.sh *.lock *.rb
 recursive-include conformance *.json
 recursive-include schema *.json
-recursive-include fuzz_corpus *.json *.hum *.bin
+recursive-include fuzz_corpus *.json *.hum *.b64
 recursive-include benchmarks *.py *.json
 recursive-include tools *.py
 recursive-include .github *.yml
@@ -19,5 +20,5 @@ prune build
 prune site
 # docs/ symlinks to root files + examples/ exist for the MkDocs site;
 # the sdist already carries the real files at their real paths.
-exclude docs/IMPLEMENTERS.md docs/THREAT-MODEL.md docs/RUNBOOK.md docs/PROFILE-CORE.md docs/CHECKLIST-AUDIT-v2.0.md docs/SPEC-v1.8.md docs/SPEC-v1.7-hardening.md docs/SPEC-v1.6-binary.md SPEC-v1.7-hardening.md docs/SPEC-v1.5-algorithms.md docs/SPEC-v1.4-capability.md docs/SPEC-v1.3-rosetta.md docs/SPEC-v1.2-bundle.md docs/CHANGELOG.md docs/CONTRIBUTING.md docs/DIALECTS-san-kun.md docs/MANIFEST-v0.1.md docs/NEURAL-NETS.md docs/ROADMAP-to-every-machine.md docs/SECURITY.md docs/SPEC-v0.2.md docs/SPEC-v0.8.md docs/SPEC-v0.md docs/THE-HUM-BIBLE.md docs/VISION-2026-12-12.md
+exclude docs/DRAFT-harness2-story.md docs/CHECKLIST-AUDIT-v3.7.md docs/SPEC-v3.7-languages.md docs/CHECKLIST-AUDIT-v3.6.md docs/SPEC-v3.6-languages.md docs/CHECKLIST-AUDIT-v3.5.md docs/SPEC-v3.5-languages.md docs/CHECKLIST-AUDIT-v3.4.md docs/SPEC-v3.4-deploy.md docs/CHECKLIST-AUDIT-v3.3.md docs/SPEC-v3.3-evolve.md docs/CHECKLIST-AUDIT-v3.2.md docs/SPEC-v3.2-harness.md docs/CHECKLIST-AUDIT-v3.1.md docs/CHECKLIST-AUDIT-v3.0.md docs/SPEC-v3.0.md docs/CHECKLIST-AUDIT-v2.9.md docs/SPEC-v2.9-efficiency-verification.md docs/CHECKLIST-AUDIT-v2.8.md docs/SPEC-v2.8-compiled-binary.md docs/CHECKLIST-AUDIT-v2.7.md docs/SPEC-v2.7-infras.md docs/CHECKLIST-AUDIT-v2.6.md docs/SPEC-v2.6-poly-verbiage.md docs/CHECKLIST-AUDIT-v2.3.md docs/CHECKLIST-AUDIT-v2.4.md docs/CHECKLIST-AUDIT-v2.5.md docs/SPEC-v2.3-pq-negotiation.md docs/SPEC-v2.4-sandbox-conformance.md docs/SPEC-v2.5-observability-session.md docs/CHECKLIST-AUDIT-v2.2.md docs/SPEC-v2.2-routing.md docs/IMPLEMENTERS.md docs/THREAT-MODEL.md docs/RUNBOOK.md docs/PROFILE-CORE.md docs/CHECKLIST-AUDIT-v2.0.md docs/SPEC-v1.8.md docs/SPEC-v1.7-hardening.md docs/SPEC-v1.6-binary.md SPEC-v1.7-hardening.md docs/SPEC-v1.5-algorithms.md docs/SPEC-v1.4-capability.md docs/SPEC-v1.3-rosetta.md docs/SPEC-v1.2-bundle.md docs/CHANGELOG.md docs/CONTRIBUTING.md docs/DIALECTS-san-kun.md docs/MANIFEST-v0.1.md docs/NEURAL-NETS.md docs/ROADMAP-to-every-machine.md docs/SECURITY.md docs/SPEC-v0.2.md docs/SPEC-v0.8.md docs/SPEC-v0.md docs/THE-HUM-BIBLE.md docs/VISION-2026-12-12.md
 prune docs/examples

@@ -71,7 +71,8 @@ Rules:
 | `ed25519` | signature | current | OpenSSL CLI; Go `crypto/ed25519`; Rust `ed25519-dalek` |
 | `ml-dsa-65` | signature | current, PQ | Go stdlib `crypto/mldsa` (FIPS 204), optional backend §6 |
 | `ed25519+ml-dsa-65` | signature | current, PQ hybrid | both components must verify (§5.2) |
-| `slh-dsa-sha2-128s` | signature | **reserved-future** | no library available (§6.2) |
+| `slh-dsa-sha2-128s` | signature | current, PQ | OpenSSL >= 3.5 CLI (FIPS 205), optional backend §6.2 |
+| `ed25519+slh-dsa-sha2-128s` | signature | current, PQ hybrid | both components must verify (§5.2) |
 | `x25519` | kem | current | OpenSSL CLI; Go `crypto/ecdh`; Rust `x25519-dalek` |
 | `ml-kem-768` | kem | current, PQ | Go stdlib `crypto/mlkem` (FIPS 203), optional backend §6 |
 | `ml-kem-1024` | kem | current, PQ | same |
@@ -264,16 +265,24 @@ ML-KEM-1024 ek/ct 1568 B; ML-DSA-65 public key 1952 B, signature
 tampered ciphertext yields an unrelated secret (implicit
 rejection), never an error oracle.
 
-### 6.2 Reserved: SLH-DSA
+### 6.2 Implemented: SLH-DSA-SHA2-128s (optional backend)
 
-`slh-dsa-sha2-128s` is reserved-only. No library in the supported
-toolchain set provides FIPS 205: OpenSSL 3.0.13 has no PQ at all,
-Go stdlib has ML-KEM/ML-DSA but not SLH-DSA, and no audited Rust
-crate is present offline. Dependency recorded: OpenSSL ≥ 3.5, a Go
-stdlib SLH-DSA package, or an audited crate — at which point the
-id flips to `current`/`implemented` behind the same registry and
-negotiation, with no format change. Until then it must not be
-offered, and offering it is refused by name.
+`slh-dsa-sha2-128s` is `current`/`implemented` behind an optional
+OpenSSL >= 3.5 CLI backend (FIPS 205; Go stdlib has ML-KEM/ML-DSA
+but no SLH-DSA package, and OpenSSL 3.0 has no PQ at all).
+Availability is detected by capability (`openssl list
+-signature-algorithms` must name `SLH-DSA-SHA2-128s`), independent
+of the Go ML-KEM/ML-DSA backend: either may be present without
+the other, and negotiation offers/selects each PQ id only where
+its own backend works (`pq_unavailable` otherwise, fail-closed).
+Key encodings are RFC 9909 (OID 2.16.840.1.101.3.4.3.20,
+parameters absent; PKCS#8 privateKey holds the raw 64-byte
+secret key, SPKI wraps the raw 32-byte public key); signatures
+are the raw 7,856-byte FIPS 205 form, pure mode, empty context.
+Hybrid `ed25519+slh-dsa-sha2-128s` (strength 290, below the
+category-3 ML-DSA hybrid at 300) requires both components to
+verify. Signing is slow and signatures are large -- that is the
+recorded cost of a hash-only security assumption.
 
 ## 7. Key rotation / revocation drill
 

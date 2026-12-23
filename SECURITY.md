@@ -17,7 +17,7 @@ private keys in a report. You can expect an acknowledgment and a fix
 or a documented mitigation before any public write-up. There is no bug
 bounty; credit is given in the changelog unless you prefer otherwise.
 
-Supported versions: the latest release (currently 2.1.x). Older
+Supported versions: the latest release (currently 3.7.x). Older
 versions receive fixes only when the issue also affects the latest
 release.
 
@@ -31,10 +31,21 @@ Hum assumes:
 - **Tool arguments are hostile input.** Whether they arrive from a
   peer envelope, a manifest-driven pipeline, or a model, argument
   values are treated as untrusted until validated.
-- **The owner's machine and registered code are trusted.** Hum wraps
-  code the owner chose to register; it is not a sandbox for running
-  untrusted code. Registering a callable, a shell template, or
-  JavaScript source is an act of trust in that code.
+- **The owner's machine and in-process registered code are
+  trusted.** A Python callable registered with `register()` runs
+  with the harness's privileges; registering one is an act of
+  trust. Subprocess tools (shell, JavaScript, sandboxed Python,
+  argv commands) can run under the OS-level sandbox in
+  `hum_sandbox.py` -- rlimits, no-new-privs, Landlock filesystem
+  confinement, seccomp denylist on Linux; a deny-by-default
+  Seatbelt profile via `sandbox-exec` on macOS; Job Object
+  resource limits on Windows -- with `required` mode failing
+  closed before execution when a mechanism is unavailable and
+  a mechanism x platform capability matrix reporting exactly
+  what each host enforces. The macOS/Windows invocation paths
+  are capability-detected with unit-tested pure parts but were
+  not exercised on macOS/Windows for 2.4. See docs/SANDBOX.md
+  and SPEC-v2.4-sandbox-conformance.md.
 - **The network is not trusted.** Plain HTTP remains available for
   loopback; v0.6 adds TLS transport (`serve_machine_tls`, verified
   clients, optional mutual TLS) and per-machine identity signatures
@@ -146,9 +157,11 @@ sealed/session payloads, capability chains, algorithm offers,
 binary notation, archives, HTTP handler concurrency (64, then
 explicit 503), remote reply sizes, and CLI inputs. Declared
 lengths are checked against caps and actual remaining bytes
-before allocating or decoding. A seeded mutational fuzzer
-(`hum_fuzz.py`, corpus in `fuzz_corpus/`) campaigns nine parser
-surfaces in the test suite, and a deterministic chaos suite
+before allocating or decoding. Seeded mutational and coverage-guided fuzzers
+(`hum_fuzz.py`, corpus in `fuzz_corpus/`, docs/FUZZING.md)
+campaign nine parser surfaces in the test suite and CI short
+mode, with a wall-clock soak runner and corpus minimization
+for longer runs, and a deterministic chaos suite
 proves exactly-once-or-explicit-failure under duplicated/
 corrupted/reordered messages, peer death, disk failure, corrupt
 security state, clock jumps, and floods. These limits blunt, but
@@ -215,15 +228,72 @@ classes, trust boundaries, mitigations mapped to mechanisms,
 ranked residual risks, explicit non-goals), consistent with this
 document and SPEC-v1.8 section 18. RUNBOOK.md is the operations
 companion (deploy, pin, rotate/revoke drill, incident response,
-decommission). Observability completion in 2.0
-(`hum_observability.py`) is additive and changes no wire format:
-versioned `hum-audit/1` event schema, tracing-context adapter
-(envelope field covered by signatures when attached before
-signing; bundle sidecar, since bundles reject unknown fields),
-`hum-health/1` probe shape, and log-injection-safe encoding.
-Trace ids are correlation only and grant no authority. Supported
-version is 2.1.x; the wire is unchanged from 1.9 and the spec
-remains frozen at 1.8.
+decommission). Observability in 2.0/2.5 (`hum_observability.py`) is additive
+and changes no wire format: versioned `hum-audit/1` event
+schema, tracing-context adapter (envelope field covered by
+signatures when attached before signing; bundle sidecar, since
+bundles reject unknown fields), `hum-health/1` probe shape
+(authenticated-by-design; no unauthenticated health endpoint),
+log-injection-safe encoding, and the v2.5 OTLP/JSON exporter
+(bounded queue, drop-counted, never blocks tool calls; file by
+default, HTTP only to an explicit owner endpoint SSRF-guarded
+like web.fetch, redirects refused, endpoint re-validated per
+flush; DNS-rebinding TOCTOU residual as web.fetch). Trace ids
+are correlation only and grant no authority. Session-v2 (v2.5)
+binds negotiated session keys to the algorithm-negotiation
+transcript with downgrade refusal; unnegotiated sessions are
+unchanged and labelled `session-v1-unnegotiated`. Supported
+version is 3.7.x; the wire is unchanged from 1.9 and the
+consolidated spec is frozen at 3.0 (SPEC-v3.0.md, superseding
+SPEC-v1.8.md as the current spec; wire formats unchanged).
+
+## Harness orchestration (v3.2)
+
+`hum_harness.py` coordinates registered agents and registered
+tools only: no autonomous external action, task/signal/vote
+records are data and are never executed, and execution runs only
+through the owner's executor under the owner's spine. Every
+harness write (register/revoke agent, add/delegate task,
+post/merge signals, cast/import vote, execute a write task)
+requires owner approval and fails closed without it. Delegation
+attenuates capability tokens, budgets, and expiry -- a child can
+never widen any dimension. Agent names pin to identity
+fingerprints; results and votes verify against the pin, and
+equivocating voters are detected, excluded, and kept as evidence.
+Budgets are abstract accounting units; the harness adds no token,
+sale, mainnet, or value promise, and INFRAS remains design plus
+testnet prototype only. Full profile: SPEC-v3.2-harness.md.
+
+## Recursive self-improvement (v3.3)
+
+`hum_evolve.py` improves the harness inside the spine: proposals
+for manifest/policy/prompt/tool-registration components are data,
+never code; they are probed in a sandbox against a scored suite
+before approval is requested; apply and rollback are `.san`
+writes requiring owner approval, fail-closed, with hash-chained
+version history and byte-identical rollback. Evolution never
+bypasses approval, never mints or widens a capability (proposer
+tokens are attenuated, budget/expiry enforced via harness
+delegation), and cannot redefine the reserved `evolve.*` surface.
+A policy component that says approval is off is inert text:
+nothing reads policy content to grant anything. Full profile:
+SPEC-v3.3-evolve.md.
+
+## Deployment + disaster recovery (v3.4)
+
+`hum_deploy.py` renders deployment templates and validates their
+shape (non-root, no build-time network beyond the base image, no
+personal paths, no baked secrets); rendering deploys nothing.
+`hum backup` archives machine state signed and hash-chained with
+private identity files **excluded by design** and named in the
+archive — a backup is never a key-exfiltration format, and there
+is no identity escrow. Restore is an owner-approved write that
+verifies before writing a byte; tampered archives refuse
+(`backup_tampered`), non-empty targets refuse without explicit
+force, and audit-ledger continuity is re-verified. Archives are
+integrity-protected, not encrypted. Downgrade that would
+silently drop features refuses (`downgrade_unsafe`). Full
+profile: SPEC-v3.4-deploy.md; guide: docs/DEPLOY.md.
 
 ## Deployment guidance
 
@@ -260,14 +330,27 @@ remains frozen at 1.8.
   algorithm explicit and negotiable with a local policy floor and
   identity-signed transcript confirmation, so stripping strong
   options in flight is detected (`downgrade_stripped`). Its limits:
-  ML-KEM/ML-DSA are an optional backend needing a Go toolchain with
-  `crypto/mlkem` + `crypto/mldsa` (without one, .hum is
-  classical-only and reports `pq_unavailable`; SLH-DSA is
-  reserved-only, no library available); PQ operations cross a
-  subprocess pipe like the OpenSSL CLI path; session integration is
-  adapter-level in 1.5 (offers bind into signed hellos, but
-  `SessionEndpoint` does not yet negotiate internally and session
-  keys do not yet mix the negotiation context); first contact is
+  ML-KEM/ML-DSA are an optional backend (v2.3 discovery chain:
+  `$HUM_PQ_HELPER`, an adjacent/bundled prebuilt helper, then
+  build-on-demand with a Go toolchain carrying `crypto/mlkem` +
+  `crypto/mldsa`; every candidate is self-test-verified before
+  use, and with none working .hum is classical-only and reports
+  `pq_unavailable`; SLH-DSA likewise needs OpenSSL >= 3.5,
+  detected independently); PQ operations cross a
+  subprocess pipe like the OpenSSL CLI path; session-hello
+  negotiation is wired end to end in 2.3 (`POST /hum/alg-hello`,
+  selection/transcript/confirmation verified by the Python
+  client and in-binary by the compiled Go/Rust clients); since
+  2.8 the Go binary also offers and performs the hybrid PQ ids
+  in-binary (`crypto/mlkem` + `crypto/mldsa`, `--pq-exchange`
+  against `POST /hum/pq-exchange`), while the Rust binary offers
+  classical ids only (no ML-KEM/ML-DSA backend in its offline
+  crate set) and refuses PQ operations `pq_unavailable`.
+  Session keys mix the negotiation transcript since 2.5
+  (session-v2), and since 2.8 both compiled binaries derive
+  those keys in-binary (`--session-derive`, byte-identical to
+  Python, unnegotiated derivation labelled session-v1). ML-DSA
+  exchange keys are ephemeral per exchange; first contact is
   still TOFU. Recorded classical-only traffic cannot be
   retro-protected — negotiate hybrid before a quantum break, not
   after. See SPEC-v1.5-algorithms.md sections 6 and 10.
@@ -311,8 +394,14 @@ remains frozen at 1.8.
   writes files, and entry names are validated against traversal.
   See SPEC-v1.3-rosetta.md section 9.
 
-- It does not sandbox registered code. A registered Python callable
-  runs with the process's full privileges.
+- It does not sandbox in-process registered code. A registered
+  Python callable runs with the process's full privileges; use
+  `register_sandboxed_python` / `register_sandboxed_command` or
+  `Hum(sandbox=...)` for subprocess isolation (docs/SANDBOX.md).
+  The seccomp layer is a denylist, not an allowlist;
+  Landlock/seccomp are Linux-only, Seatbelt macOS-only, Job
+  Objects Windows-only (resource limits only, no filesystem/
+  network confinement, brief post-spawn assignment window).
 - E2E sealing hides args, results, and (v0.8) streamed .chan
   items/errors from relays, but not metadata (tool, origin,
   recipient, timing, item count). Padding buckets hide exact size

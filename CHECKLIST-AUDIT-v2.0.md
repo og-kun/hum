@@ -135,7 +135,7 @@ implementing, operating, or archiving .hum, and none is hidden.
 - Deprecation policy + unknown-field rules explicit per artifact
   class (SPEC-v1.8 §12.3, §13).
 
-## §8 Poly-verbiage: implementations + codegen — partial
+## §8 Poly-verbiage: implementations + codegen — pass (IR + C landed post-audit)
 
 - Implementations: Python reference; Go/Rust compiled clients
   (`hum_compile.py`, `test_hum_compile.py`, `test_hum_v11_binaries.py`);
@@ -149,14 +149,17 @@ implementing, operating, or archiving .hum, and none is hidden.
   checker (v2.0) — this closes the checklist's third bullet.
 - Porting guide: IMPLEMENTERS.md (v2.0) is the "language that does
   not exist yet" path, step-by-step from spec + vectors.
-- **Gap:** no explicit language-agnostic codegen IR document —
-  codegen targets share ToolDef as the de facto IR, undocumented
-  as such; no fourth language target (no further toolchain in the
-  workspace); non-Python implementations prove conformance via
-  vectors in the test suite, not via a standalone multi-language
-  runner command.
+- **Closed post-audit:** explicit language-agnostic codegen IR
+  (`hum_ir.py`, `hum-ir/1`, docs/CODEGEN-IR.md) — manifest →
+  ToolDef → IR → emitters, type grammar parsed once into an
+  IRType tree, pre-IR output golden-pinned; fourth language
+  target C (header-only C11 skeleton, gcc/clang compile-verified
+  + runtime smoke; chosen over Zig because its toolchain exists
+  in the workspace). Remaining: non-Python implementations prove
+  conformance via vectors in the test suite, not via a standalone
+  multi-language runner command.
 
-## §9 Fuzz + property + chaos testing — partial
+## §9 Fuzz + property + chaos testing — pass (fuzz/soak landed post-audit)
 
 - Property tests: stdlib-only seeded harness (no downloaded
   hypothesis) over parser, canonicalizer, capability verifier,
@@ -168,8 +171,12 @@ implementing, operating, or archiving .hum, and none is hidden.
 - Chaos: 28 scenarios — dropped/duplicated/reordered/corrupted
   messages, peer death, disk-full/read-only audit, clock
   skew/jump — fail-closed (`test_hum_v17_chaos.py`).
-- **Gap:** fuzzing is mutational/seeded, not coverage-guided;
-  no long-duration soak run in the tree.
+- **Gap closed post-audit:** coverage-guided engine (line-edge
+  coverage via `sys.settrace`, AFL-style energy-scheduled corpus
+  pool, crossover), wall-clock soak runner with crash artifacts,
+  and greedy corpus minimization (edge set cover + delta-debug
+  shrink) in `hum_fuzz.py`; CI runs guided short mode, suite
+  covers it in `test_hum_fuzz_guided.py`; docs/FUZZING.md.
 
 ## §10 Resource bounds + sandboxing — partial
 
@@ -280,9 +287,9 @@ implementing, operating, or archiving .hum, and none is hidden.
 4. **Coverage-guided fuzzing + soak** (§9) — mutational seeded
    fuzz is strong; coverage guidance and long-duration chaos soak
    are the next proof level. Severity: medium-low.
-5. **Codegen IR documentation + fourth language** (§8) — document
-   ToolDef-as-IR; add a target only when its toolchain exists in
-   the workspace. Severity: low.
+5. ~~**Codegen IR documentation + fourth language** (§8)~~ —
+   landed post-audit: `hum_ir.py` + docs/CODEGEN-IR.md + C target
+   (gcc/clang in workspace). Severity: low.
 6. **Session-internal algorithm negotiation in compiled binaries**
    (§4/§18.10) — adapter-level today. Severity: low.
 7. **CI reproducible-build proof** (§11) — runs in unit suite;
