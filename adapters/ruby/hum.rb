@@ -9,6 +9,8 @@
 require "json"
 require "digest"
 require "bigdecimal"
+require "openssl"
+require "securerandom"
 
 module Hum
   class Error < StandardError
@@ -34,6 +36,10 @@ module Hum
           "#{JSON.generate(k)}: #{canonical(obj.key?(k) ? obj[k] : obj[k.to_sym])}"
         }.join(", ") + "}"
       when Array then "[" + obj.map { |v| canonical(v) }.join(", ") + "]"
+      when Rational then canonical({ "$rational" => [obj.numerator, obj.denominator] })
+      when Float
+        obj.finite? ? JSON.generate(obj)
+                    : canonical({ "$non_finite" => obj.nan? ? "nan" : "inf" })
       else JSON.generate(obj)
       end
     end
@@ -59,6 +65,99 @@ module Hum
     end
   end
 
+  # Owner approval grant, minted only by OwnerAuthority. Bound to
+  # (tool, exact normalized args hash, policy approval mode, approver,
+  # monotonic expiry, single-use nonce), HMAC'd with a per-authority
+  # secret. A caller-supplied boolean is not an approval.
+  ApprovalGrant = Struct.new(:tool, :args_hash, :mode, :approver,
+                             :nonce, :expires_ns, :mac, :manifest_hash)
+
+  class OwnerAuthority
+    APPROVAL_MODES = ["exact-args single-use", "exact-args",
+                      "each-time"].freeze
+    attr_reader :owner_id
+
+    # clock_ns: monotonic nanoseconds source (injectable for tests).
+    def initialize(owner_id, ttl_ns: 300_000_000_000, clock_ns: nil,
+                   verify: nil)
+      raise ArgumentError, "owner_id required" if owner_id.nil? || owner_id.to_s.empty?
+      raise ArgumentError, "ttl_ns must be positive Integer" unless ttl_ns.is_a?(Integer) && ttl_ns > 0
+      @owner_id = owner_id
+      @ttl_ns = ttl_ns
+      @clock_ns = clock_ns || -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
+      @verify = verify
+      @secret = SecureRandom.random_bytes(32)
+      @used_nonces = {}
+      @mutex = Mutex.new
+    end
+
+    def self.args_hash(normalized_args)
+      Digest::SHA256.hexdigest(AuditLog.canonical(normalized_args))
+    end
+
+    def mac(tool, args_hash, mode, approver, nonce, expires_ns,
+            manifest_hash = "")
+      msg = AuditLog.canonical([tool, args_hash, mode, approver, nonce,
+                                expires_ns, manifest_hash])
+      OpenSSL::HMAC.hexdigest("SHA256", @secret, msg)
+    end
+
+    # Mint a grant for one exact call. Mode comes from the compiled
+    # policy; approver must be the policy owner (authenticated by the
+    # harness transport, or by the verify callback).
+    def issue(doc, tool_name, args, approver, normalized_args)
+      tool = (doc["tools"] || []).find { |t| t["name"] == tool_name }
+      raise ArgumentError, "unknown_tool #{tool_name}" unless tool
+      pol = (doc["policy"] || {})[tool_name] || {}
+      mode = pol["approval"]
+      required = tool["effect"] == "write" || tool["register"] == ".san"
+      raise ArgumentError, "#{tool_name} needs no approval" unless required
+      unless APPROVAL_MODES.include?(mode)
+        raise ArgumentError, "#{tool_name} has no approval binding in policy"
+      end
+      if doc["owner"] && doc["owner"] != @owner_id
+        raise ArgumentError, "authority owner does not match policy owner"
+      end
+      authenticated = @verify ? @verify.call(approver, tool_name, args)
+                              : approver == @owner_id
+      raise ArgumentError, "approver is not the policy owner" unless authenticated
+      ah = self.class.args_hash(normalized_args)
+      manifest_hash = Digest::SHA256.hexdigest(AuditLog.canonical(doc))
+      nonce = SecureRandom.hex(16)
+      expires = @clock_ns.call + @ttl_ns
+      ApprovalGrant.new(tool_name, ah, mode, approver, nonce, expires,
+                        mac(tool_name, ah, mode, approver, nonce, expires,
+                            manifest_hash), manifest_hash)
+    end
+
+    # Returns [ok, reason]; consumes nonce for single-use modes.
+    def verify_and_consume(grant, tool_name, args_hash, mode,
+                           manifest_hash = nil)
+      return [false, "not_a_grant"] unless grant.is_a?(ApprovalGrant)
+      return [false, "mode_or_tool_mismatch"] if grant.tool != tool_name || grant.mode != mode
+      return [false, "args_mismatch"] if grant.args_hash != args_hash
+      return [false, "not_owner"] if grant.approver != @owner_id
+      if !manifest_hash.nil? && grant.manifest_hash != manifest_hash
+        return [false, "manifest_mismatch"]
+      end
+      expect = mac(grant.tool, grant.args_hash, grant.mode,
+                   grant.approver, grant.nonce, grant.expires_ns,
+                   grant.manifest_hash)
+      unless grant.mac.is_a?(String) && grant.mac.length == expect.length &&
+             OpenSSL.fixed_length_secure_compare(expect, grant.mac)
+        return [false, "forged"]
+      end
+      return [false, "expired"] if @clock_ns.call >= grant.expires_ns
+      if ["exact-args single-use", "each-time"].include?(mode)
+        @mutex.synchronize do
+          return [false, "replayed"] if @used_nonces[grant.nonce]
+          @used_nonces[grant.nonce] = true
+        end
+      end
+      [true, "ok"]
+    end
+  end
+
   class Gate
     attr_reader :audit
 
@@ -66,13 +165,54 @@ module Hum
 
     # clock: monotonic seconds source (injectable for tests).
     # Rate state lives in the Gate: one Gate = one counter domain.
-    def initialize(doc, audit: AuditLog.new, clock: nil)
+    def initialize(doc, audit: AuditLog.new, clock: nil, authority: nil)
       raise ArgumentError, "policy block missing — refusing" unless doc.is_a?(Hash) && doc.key?("policy")
-      @doc = doc
+      @doc = self.class.complete_defaults(doc)
+      @authority = authority
       @audit = audit
       @clock = clock || -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
       @rate_hits = Hash.new { |h, k| h[k] = [] } # [tool, per] => [times]
       @rate_mutex = Mutex.new
+    end
+
+    # Complete policy defaults: every tool carries approval/caps/
+    # guards/logos_params/errors explicitly; every param carries
+    # has_default + default. Older docs are filled, never guessed
+    # differently per adapter.
+    def self.complete_defaults(doc)
+      doc = Marshal.load(Marshal.dump(doc)) rescue JSON.parse(JSON.generate(doc))
+      doc["policy"] ||= {}
+      (doc["tools"] || []).each do |tool|
+        pol = (doc["policy"][tool["name"]] ||= {})
+        pol["approval"] = nil unless pol.key?("approval")
+        pol["caps"] ||= []
+        pol["guards"] ||= []
+        pol["logos_params"] ||= []
+        pol["errors"] = nil unless pol.key?("errors")
+        if pol["errors"].is_a?(Hash)
+          pol["errors"]["codes"] ||= []
+          pol["errors"]["on_err"] = nil unless pol["errors"].key?("on_err")
+        end
+        (tool["params"] || []).each do |param|
+          unless param.key?("has_default")
+            param["has_default"] = !param["default"].nil?
+          end
+          param["default"] = nil unless param.key?("default")
+        end
+      end
+      doc
+    end
+
+    # Harness helper: mint an owner grant for an exact call (args are
+    # normalized the same way call() normalizes them).
+    def issue_approval(tool_name, args, approver)
+      raise ArgumentError, "no authority configured" unless @authority
+      tool = (@doc["tools"] || []).find { |t| t["name"] == tool_name }
+      raise ArgumentError, "unknown_tool #{tool_name}" unless tool
+      pol = (@doc["policy"] || {})[tool_name] || {}
+      normalized, error = validate_args(tool, args, pol)
+      raise ArgumentError, "bad_args: #{error.inspect}" if error
+      @authority.issue(@doc, tool_name, args, approver, normalized)
     end
 
     def rate_count(tool_name, per, now = nil)
@@ -91,7 +231,7 @@ module Hum
     # after every check passes; raise Hum::Error, :code inside it to
     # return a structured error. Without a block this is a pure gate
     # decision (outcome_error simulates the tool body's error).
-    def call(tool_name, args, approved: false, outcome_error: nil, state: nil, now: nil)
+    def call(tool_name, args, approval: nil, outcome_error: nil, state: nil, now: nil)
       tool = (@doc["tools"] || []).find { |t| t["name"] == tool_name }
       args_hash = Digest::SHA256.hexdigest(AuditLog.canonical(args || {}))[0, 16]
       unless tool
@@ -117,16 +257,29 @@ module Hum
         return [false, "guard_failed",
                 "#{tool_name} refused: guard [#{guard_text(guard)}] does not hold — not run"]
       end
+      param_names = tool["params"].map { |pp| pp["name"] }
       (pol["caps"] || []).each do |cap|
+        unless %w[max allowlist calls].include?(cap["kind"]) &&
+               (cap["kind"] == "calls" || param_names.include?(cap["param"]))
+          @audit.record("refused", tool_name,
+                        { "code" => "cap_exceeded", "kind" => cap["kind"],
+                          "reason" => "unknown_cap_or_param",
+                          "args_sha256" => args_hash, "ran" => false })
+          return [false, "cap_exceeded",
+                  "#{tool_name} declares unknown cap #{cap['kind'].inspect} — refused fail-closed"]
+        end
         case cap["kind"]
         when "max"
           next unless normalized.key?(cap["param"])
           v = normalized[cap["param"]]
           size = (v.is_a?(String) || v.is_a?(Array)) ? v.length : v
-          if number?(size) && size > cap["max"]
+          cap_max = decode_rational(cap["max"]) || cap["max"]
+          # NaN/inf size or bound refuses explicitly: NaN compares
+          # false to every bound and must never pass by comparison.
+          if !number?(size) || !number?(cap_max) || exact_cmp(size, cap_max) > 0
             @audit.record("refused", tool_name,
-                          { "code" => "cap_exceeded", "param" => cap["param"], "max" => cap["max"] })
-            return [false, "cap_exceeded", "#{cap['param']} exceeds cap #{cap['max']}"]
+                          { "code" => "cap_exceeded", "param" => cap["param"], "max" => cap["max"].to_s })
+            return [false, "cap_exceeded", "#{cap['param']} exceeds cap #{cap_max}"]
           end
         when "allowlist"
           next unless normalized.key?(cap["param"])
@@ -145,6 +298,13 @@ module Hum
       rate_now = nil
       unless calls_caps.empty?
         rate_now = now.nil? ? @clock.call : now
+        unless rate_now.is_a?(Numeric) && !(rate_now.is_a?(Float) && !rate_now.finite?)
+          @audit.record("refused", tool_name,
+                        { "code" => "cap_exceeded", "kind" => "calls",
+                          "reason" => "non_finite_clock",
+                          "args_sha256" => args_hash, "ran" => false })
+          return [false, "cap_exceeded", "non-finite rate clock — refused"]
+        end
         violated = nil
         @rate_mutex.synchronize do
           # Independent counter per (tool, window).
@@ -169,7 +329,24 @@ module Hum
                   "#{tool_name} exceeds cap calls<=#{violated['max']}/#{violated['per']}"]
         end
       end
-      if tool["effect"] == "write" && !approved
+      approval_required = tool["effect"] == "write" ||
+                          tool["register"] == ".san"
+      mode = pol["approval"]
+      auth_ok = false
+      auth_reason = "no_grant"
+      if approval_required
+        if !OwnerAuthority::APPROVAL_MODES.include?(mode)
+          auth_reason = "no_approval_binding_in_policy"
+        elsif @authority.nil?
+          auth_reason = "no_authority"
+        else
+          auth_ok, auth_reason = @authority.verify_and_consume(
+            approval, tool_name,
+            OwnerAuthority.args_hash(normalized), mode,
+            Digest::SHA256.hexdigest(AuditLog.canonical(@doc)))
+        end
+      end
+      if approval_required && !auth_ok
         unless calls_caps.empty?
           @rate_mutex.synchronize do
             calls_caps.each do |cap|
@@ -179,10 +356,11 @@ module Hum
           end
         end
         @audit.record("refused", tool_name,
-                      { "code" => "approval_required", "approval" => pol["approval"],
+                      { "code" => "approval_required", "approval" => mode,
+                        "reason" => auth_reason,
                         "args_sha256" => args_hash, "ran" => false })
         return [false, "approval_required",
-                "#{tool_name} is a .san write; owner approval (#{pol['approval']}) required — not run"]
+                "#{tool_name} is a .san write; owner approval (#{mode}) required — not run (#{auth_reason})"]
       end
       if block_given?
         begin
@@ -225,7 +403,35 @@ module Hum
     end
 
     def number?(v)
-      (v.is_a?(Integer) || v.is_a?(Float)) && !(v.is_a?(Float) && !v.finite?)
+      return true if v.is_a?(Integer) || v.is_a?(Rational)
+      v.is_a?(Float) && v.finite?
+    end
+
+    def non_finite?(obj)
+      case obj
+      when Float then !obj.finite?
+      when BigDecimal then !obj.finite?
+      when Hash then obj.values.any? { |v| non_finite?(v) }
+      when Array then obj.any? { |v| non_finite?(v) }
+      else false
+      end
+    end
+
+    # {"$rational" => [num, den]} -> Rational (Integer when integral)
+    def decode_rational(v)
+      return v if v.is_a?(Rational)
+      return nil unless v.is_a?(Hash) && v.keys == ["$rational"]
+      pair = v["$rational"]
+      return nil unless pair.is_a?(Array) && pair.length == 2 &&
+                        pair.all? { |x| x.is_a?(Integer) } && pair[1] != 0
+      r = Rational(pair[0], pair[1])
+      r.denominator == 1 ? r.numerator : r
+    end
+
+    # Exact numeric comparison: rationals as rationals, a Float by its
+    # exact binary value (Float 0.1 is not 1/10).
+    def exact_cmp(a, b)
+      Rational(a) <=> Rational(b)
     end
 
     def type_ok?(value, type)
@@ -234,7 +440,8 @@ module Hum
       when "string" then value.is_a?(String)
       when "boolean" then value == true || value == false
       when "integer" then value.is_a?(Integer)
-      when "number", "logos" then number?(value)
+      when "number" then number?(value)
+      when "logos" then value.is_a?(Integer) || value.is_a?(Rational)
       when "decimal" then value.is_a?(Integer) || value.is_a?(BigDecimal) ||
         (value.is_a?(String) && value.match?(/\A-?\d+(\.\d+)?\z/))
       when "array" then value.is_a?(Array)
@@ -259,9 +466,11 @@ module Hum
       if digits.include?(".")
         whole, frac = digits.split(".", 2)
         return nil if whole.empty? || frac.nil? || frac.empty?
-        value = Integer(whole, base) +
-                frac.chars.each_with_index.sum { |d, i| Integer(d, base).to_f / (base**(i + 1)) }
-        sign * value
+        # Exact invariant: 0.1@3 == Rational(1, 3), never a Float.
+        value = Rational(Integer(whole, base)) +
+                frac.chars.each_with_index.sum { |d, i| Rational(Integer(d, base), base**(i + 1)) }
+        v = sign * value
+        v.denominator == 1 ? v.numerator : v
       else
         sign * Integer(digits, base)
       end
@@ -271,6 +480,7 @@ module Hum
 
     def validate_args(tool, args, pol)
       return [nil, [nil, "object", type_name(args)]] unless args.is_a?(Hash)
+      return [nil, [nil, "finite values only", "non_finite"]] if non_finite?(args)
       args = args.transform_keys(&:to_s)
       params = tool["params"].map { |p| [p["name"], p] }.to_h
       args.each_key do |k|
@@ -281,13 +491,25 @@ module Hum
       params.each do |name, param|
         unless args.key?(name)
           return [nil, [name, param["type"], "missing"]] if param["required"]
-          normalized[name] = param["default"] unless param["default"].nil?
+          if param["has_default"]
+            dv = decode_rational(param["default"])
+            normalized[name] = dv.nil? ? param["default"] : dv
+          end
           next
         end
         value = args[name]
-        if logos.include?(name) && value.is_a?(Hash)
+        if logos.include?(name) && value.is_a?(Hash) &&
+           value.keys != ["$rational"]
           value = parse_shadow(value["digits"].to_s, value["base"])
           return [nil, [name, "logos shadow {base, digits}", "object"]] if value.nil?
+        end
+        if logos.include?(name)
+          dv = decode_rational(value)
+          if !dv.nil?
+            value = dv
+          elsif value.is_a?(Float)
+            return [nil, [name, "logos exact rational", "float"]]
+          end
         end
         return [nil, [name, param["type"], type_name(value)]] unless type_ok?(value, param["type"])
         normalized[name] = value
@@ -297,13 +519,15 @@ module Hum
 
     def strict_in?(value, values)
       values.any? do |v|
+        dv = decode_rational(v)
+        v = dv unless dv.nil?
         if [true, false].include?(value) || [true, false].include?(v)
           value.class == v.class && value == v
         elsif decimalish?(value) || decimalish?(v)
           decimalish?(value) && decimalish?(v) &&
             BigDecimal(value.to_s) == BigDecimal(v.to_s)
         elsif number?(value) && number?(v)
-          value == v
+          exact_cmp(value, v) == 0
         else
           value.class == v.class && value == v
         end
@@ -314,6 +538,9 @@ module Hum
       source = guard["source"] == "state" ? state : args
       return false unless source.is_a?(Hash) && source.key?(guard["param"])
       left = source[guard["param"]]
+      dv = decode_rational(left)
+      left = dv unless dv.nil?
+      return false if non_finite?(left)
       op = guard["op"]
       return left == true if op == "truthy"
       return strict_in?(left, guard["values"]) if op == "in"
@@ -327,6 +554,9 @@ module Hum
         else
           guard["value"]
         end
+      dv = decode_rational(right)
+      right = dv unless dv.nil?
+      return false if non_finite?(right)
       return false if [true, false].include?(left) != [true, false].include?(right)
       # Incompatible types satisfy neither == nor !=.
       compat =
@@ -342,8 +572,12 @@ module Hum
       end
       if decimalish?(left) && decimalish?(right)
         left = BigDecimal(left.to_s); right = BigDecimal(right.to_s)
-      elsif !((number?(left) && number?(right)) ||
-             (left.is_a?(String) && right.is_a?(String)))
+        return false unless left.finite? && right.finite?
+      elsif number?(left) && number?(right)
+        cmp = exact_cmp(left, right)
+        return { "<=" => cmp <= 0, ">=" => cmp >= 0,
+                 "<" => cmp < 0, ">" => cmp > 0 }.fetch(op, false)
+      elsif !(left.is_a?(String) && right.is_a?(String))
         return false
       end
       case op

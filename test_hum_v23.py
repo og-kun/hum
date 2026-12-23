@@ -28,7 +28,9 @@ import hum  # noqa: E402
 import hum_algorithms as alg  # noqa: E402
 import hum_fuzz  # noqa: E402
 from hum import Machine, negotiate_algorithms_remote, serve_machine  # noqa: E402
-from hum_compile import _find, _remove_tree, compile_manifest  # noqa: E402
+from hum_compile import (_find, _remove_tree,
+                         compile_manifest,
+                         go_toolchain_supports_pq)  # noqa: E402
 from hum_identity import MachineIdentity  # noqa: E402
 
 FAKE_HELPER = """#!/usr/bin/env python3
@@ -157,7 +159,8 @@ class PQDiscoveryTest(unittest.TestCase):
                 [b for b in status["backends"] if b["ok"]][-1]
                 ["source"], status["active"])
 
-    @unittest.skipUnless(_find("go"), "Go toolchain not available")
+    @unittest.skipUnless(go_toolchain_supports_pq(),
+                         "Go 1.27+ PQ stdlib not available")
     def test_reproducible_build_and_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             manifests = []
@@ -386,6 +389,8 @@ class CompiledNegotiationTest(unittest.TestCase):
         for lang, compiler in (("go", "go"), ("rust", "cargo")):
             if not _find(compiler):
                 continue
+            if lang == "go" and not go_toolchain_supports_pq():
+                continue  # old Go: no crypto/mlkem+mldsa stdlib
             workdir = os.path.join(tmp, f"work-{lang}")
             os.makedirs(workdir, exist_ok=True)
             cls.bins[lang] = compile_manifest(

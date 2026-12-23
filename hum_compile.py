@@ -185,6 +185,33 @@ def _find(name):
     return None
 
 
+_GO_PQ_CACHE = {}
+
+
+def go_toolchain_supports_pq(go=None):
+    """True only if the Go toolchain's stdlib carries both
+    crypto/mlkem (Go 1.24+) and crypto/mldsa (Go 1.27+), which
+    the generated Go binary imports unconditionally. Presence of
+    a `go` binary is not enough: an older toolchain (e.g. a CI
+    runner's preinstalled Go) must be treated as unavailable for
+    Go compilation, not as a build failure. Probed once per
+    toolchain path; offline (GOPROXY=off, GOTOOLCHAIN=local)."""
+    go = go or _find("go")
+    if not go:
+        return False
+    if go not in _GO_PQ_CACHE:
+        env = dict(os.environ)
+        env.update(GOPROXY="off", GOTOOLCHAIN="local")
+        try:
+            proc = subprocess.run(
+                [go, "list", "crypto/mlkem", "crypto/mldsa"],
+                capture_output=True, text=True, timeout=60, env=env)
+            _GO_PQ_CACHE[go] = proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _GO_PQ_CACHE[go] = False
+    return _GO_PQ_CACHE[go]
+
+
 def _remove_tree(path, attempts=15):
     """Remove a build tree, retrying briefly.
 
@@ -6533,6 +6560,14 @@ def compile_manifest(manifest_text, lang, out_path, client="HumClient",
                        code="bad_language")
     target = _validate_target(lang, target)
     compiler = _find("go" if lang == "go" else "cargo")
+    if lang == "go" and compiler \
+            and not go_toolchain_supports_pq(compiler):
+        raise HumError(
+            "Go toolchain present but its standard library lacks "
+            "crypto/mlkem + crypto/mldsa (need Go 1.27+); the "
+            "generated Go binary imports both. Install Go 1.27+ "
+            "or point HUM_TOOLCHAINS at one.",
+            code="compiler_missing")
     if not compiler:
         raise HumError(
             f"{lang} compiler not found on PATH "

@@ -2,7 +2,7 @@
   "suite": "hum-l3-decision-vectors",
   "version": "0.1.0",
   "manifests": {
-    "l3": "agent l3 base 9\nowner approval exact-args single-use\n.chan log_skip(reason: string) -> object { stream skipped }\n.kun get_note(id: string, unlocked: boolean = false) -> object | err(not_found|locked) { read note } [guard unlocked, cap id<=8, on_err log_skip]\n.kun list_notes(limit: integer = 50) -> array { list notes } [cap limit<=100]\n.kun get_mode(mode: string) -> object { read mode } [guard mode in live|draft]\n.san write_note(title: string, body: string, mode: string) -> boolean | err { write note } [guard mode==live, cap title<=10, cap body<=20, on_err log_skip]\n.san move_value(account: string, amount: integer) -> boolean { move value } [guard amount<=state.balance, guard amount>0, cap amount<=1000]\n"
+    "l3": "agent l3 base 9\nowner approval exact-args single-use\n.chan log_skip(reason: string) -> object { stream skipped }\n.kun get_note(id: string, unlocked: boolean = false) -> object | err(not_found|locked) { read note } [guard unlocked, cap id<=8, on_err log_skip]\n.kun list_notes(limit: integer = 50) -> array { list notes } [cap limit<=100]\n.kun get_mode(mode: string) -> object { read mode } [guard mode in live|draft]\n.san write_note(title: string, body: string, mode: string) -> boolean | err { write note } [guard mode==live, cap title<=10, cap body<=20, on_err log_skip]\n.san move_value(account: string, amount: integer) -> boolean { move value } [guard amount<=state.quota, guard amount>0, cap amount<=1000]\n"
   },
   "ordering": [
     "unknown_tool",
@@ -97,7 +97,7 @@
       "tool": "list_notes",
       "args": {
         "limit": 1,
-        "balance": 999
+        "quota": 999
       },
       "approved": false,
       "expected": {
@@ -349,7 +349,7 @@
       },
       "note": "",
       "state": {
-        "balance": 50
+        "quota": 50
       }
     },
     {
@@ -369,7 +369,7 @@
       },
       "note": "",
       "state": {
-        "balance": 50
+        "quota": 50
       }
     },
     {
@@ -390,13 +390,13 @@
       "note": ""
     },
     {
-      "id": "caller-balance-refused",
+      "id": "caller-quota-refused",
       "manifest": "l3",
       "tool": "move_value",
       "args": {
         "account": "a",
         "amount": 1,
-        "balance": 999
+        "quota": 999
       },
       "approved": true,
       "expected": {
@@ -407,7 +407,7 @@
       },
       "note": "",
       "state": {
-        "balance": 0
+        "quota": 0
       }
     },
     {
@@ -427,7 +427,7 @@
       },
       "note": "",
       "state": {
-        "balance": 10
+        "quota": 10
       }
     },
     {
@@ -447,7 +447,7 @@
       },
       "note": "",
       "state": {
-        "balance": 10
+        "quota": 10
       }
     },
     {

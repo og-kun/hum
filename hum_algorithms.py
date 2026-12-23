@@ -1114,10 +1114,14 @@ def build_pq_helper(out_path, go=None) -> dict:
              source],
             capture_output=True, text=True, timeout=300, env=env)
         if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout)[:300]
+            missing = ("crypto/mlkem" in detail
+                       or "crypto/mldsa" in detail)
             _fail("go build of PQ helper failed (toolchain may "
                   "predate crypto/mlkem + crypto/mldsa): "
-                  + (proc.stderr or proc.stdout)[:300],
-                  code="pq_operation_failed")
+                  + detail,
+                  code=("pq_unavailable" if missing
+                        else "pq_operation_failed"))
         tmp_out = out_path + ".tmp-" + str(os.getpid())
         shutil.copyfile(staged, tmp_out)
         os.chmod(tmp_out, 0o755)

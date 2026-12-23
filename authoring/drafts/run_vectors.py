@@ -1,48 +1,62 @@
-"""Run TOCTOU/concurrency vectors against reference gate+locks."""
+"""Run TOCTOU/concurrency vectors against reference gate+locks.
+Auth is policy-derived: "move" is a write in the gate policy and
+prepare carries an owner grant minted by an OwnerAuthority — the
+vectors themselves (19) are unchanged.
+(c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT."""
 import json, pathlib, sys
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import humc
 from hum_errors import MonotonicClock
 from hum_toctou import TwoPhaseGate, LockManager
 
+DOC = humc.compile_source(
+    "owner alice\nowner approval exact-args single-use\n"
+    ".san move(amount: integer) -> boolean { move }\n")
+AUTH = humc.OwnerAuthority("alice")
+
 def check(tool, args, state):
-    if not state or args["amount"] > state.get("balance", -1): return "guard_failed"
+    if not state or args["amount"] > state.get("quota", -1): return "guard_failed"
     if args["amount"] <= 0: return "guard_failed"
     return None
 
 def run(v):
     kind, clock = v["kind"], MonotonicClock()
-    gate = TwoPhaseGate(check, clock=clock, ttl_ns=1_000_000_000)
+    gate = TwoPhaseGate(check, clock=clock, ttl_ns=1_000_000_000,
+                        policy=DOC, authority=AUTH)
     args = {"amount": v.get("amount", 50)}
     if kind == "toctou":
-        tok, code = gate.prepare("move", args, {"balance": v["balance_prepare"]})
+        tok, code = gate.prepare("move", args, {"quota": v["quota_prepare"]},
+                                 approval=AUTH.issue(DOC, "move", args, "alice"))
         if tok is None: return code, False
         ran = []
-        ok, out = gate.commit(tok, "move", args, {"balance": v["balance_commit"]},
+        ok, out = gate.commit(tok, "move", args, {"quota": v["quota_commit"]},
                               lambda: ran.append(1) or "done")
         return ("ok" if ok else out), bool(ran)
     if kind in ("replay", "replay_after_fail", "args_mismatch", "manifest_mismatch",
                 "expiry", "wall_jump", "wall_jump_back"):
-        tok, _ = gate.prepare("move", args, {"balance": 100}, manifest_hash="m1")
+        tok, _ = gate.prepare("move", args, {"quota": 100}, manifest_hash=gate.manifest_hash,
+                              approval=AUTH.issue(DOC, "move", args, "alice"))
         ran = []
         if kind == "replay":
-            gate.commit(tok, "move", args, {"balance": 100}, lambda: ran.append(1))
-            ok, out = gate.commit(tok, "move", args, {"balance": 100}, lambda: ran.append(1))
+            gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1))
+            ok, out = gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1))
             return out, len(ran) > 1
         if kind == "replay_after_fail":
-            gate.commit(tok, "move", args, {"balance": 1}, lambda: ran.append(1))
-            ok, out = gate.commit(tok, "move", args, {"balance": 100}, lambda: ran.append(1))
+            gate.commit(tok, "move", args, {"quota": 1}, lambda: ran.append(1))
+            ok, out = gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1))
             return out, bool(ran)
         if kind == "args_mismatch":
-            ok, out = gate.commit(tok, "move", {"amount": 51}, {"balance": 100}, lambda: ran.append(1), manifest_hash="m1")
+            ok, out = gate.commit(tok, "move", {"amount": 51}, {"quota": 100}, lambda: ran.append(1), manifest_hash=gate.manifest_hash)
             return out, bool(ran)
         if kind == "manifest_mismatch":
-            ok, out = gate.commit(tok, "move", args, {"balance": 100}, lambda: ran.append(1), manifest_hash="m2")
+            ok, out = gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1), manifest_hash="m2")
             return out, bool(ran)
         if kind == "expiry": clock.advance(1_000_000_001)
         if kind == "wall_jump": clock.wall_jump(10**15)
         if kind == "wall_jump_back":
             clock.advance(1_000_000_001); clock.wall_jump(-10**15)
-        ok, out = gate.commit(tok, "move", args, {"balance": 100}, lambda: ran.append(1), manifest_hash="m1")
+        ok, out = gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1), manifest_hash=gate.manifest_hash)
         return ("ok" if ok else out), bool(ran)
     lm = LockManager(clock=clock, ttl_ns=1_000_000_000)
     if kind == "lock_open":
@@ -65,7 +79,7 @@ def run(v):
     raise ValueError(kind)
 
 def main():
-    data = json.loads((pathlib.Path(__file__).parent / "vectors/toctou-concurrency.json").read_text())
+    data = json.loads((pathlib.Path(__file__).resolve().parent / "vectors/toctou-concurrency.json").read_text())
     fails = []
     for v in data["vectors"]:
         got, ran = run(v)

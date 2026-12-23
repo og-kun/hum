@@ -22,7 +22,9 @@ import hum
 import hum_algorithms as alg
 import hum_rosetta
 from hum import Machine, serve_machine
-from hum_compile import _find, _remove_tree, compile_manifest
+from hum_compile import (_find, _remove_tree,
+                         compile_manifest,
+                         go_toolchain_supports_pq)
 from hum_crypto import _generate_keypair
 from hum_identity import MachineIdentity
 from hum_session import SessionEndpoint
@@ -156,6 +158,8 @@ class CompiledV28Test(unittest.TestCase):
         for lang, compiler in (("go", "go"), ("rust", "cargo")):
             if not _find(compiler):
                 continue
+            if lang == "go" and not go_toolchain_supports_pq():
+                continue  # old Go: no crypto/mlkem+mldsa stdlib
             workdir = os.path.join(cls._tmp, f"work-{lang}")
             os.makedirs(workdir, exist_ok=True)
             cls.bins[lang] = compile_manifest(

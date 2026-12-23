@@ -1,72 +1,87 @@
-"""Binary framing draft: magic + version + flags + length + payload.
+"""Binary framing (draft) — ONE frame format, reconciled.
 
-Frame: MAGIC(4B "HUM\\x00") | version:varint | flags:varint |
-       payload_len:varint | payload (one canonical v2 value)
-All integers unsigned LEB128 varint (little-endian 7-bit groups);
-signed values zigzag inside payload. No fixed-width endian fields
-except MAGIC and hash bytes, which are byte strings.
-Flags: bit0 = critical-unknown-extension-present semantics inherited
-from payload; unknown flag bits: bit1..7 reserved-critical (refuse),
-bit8+ reserved-noncritical (preserve, ignore). Signing domain:
-"hum-frame-v2\\x00" + frame bytes (separate from v1/JSON domains).
-V1 compat: a buffer NOT starting with MAGIC is a v1 bare value; v2-only
-tags (0x09-0x0E) in a v1 buffer are refused schema_mismatch, never
-silently upgraded. A v2 peer receiving v1 must label it version=1.
+The earlier draft frame (magic "HUM\\0" + varint version/flags/length,
+signing domain "hum-frame-v2\\0") is SUPERSEDED by the reconciled
+frame in hum_binary_reconciled: "HUMB" + version byte + uvarint len.
+Two frame formats / two signing domains for the same payload was the
+defect; this module is now a thin, strict wrapper over the reconciled
+codec so there is exactly one wire format and one signing domain
+(".hum/binary-canonical/v{version}\\0" || frame bytes).
+
+Compat rule kept: a buffer NOT starting with "HUMB" is a v1 bare
+value, labeled version 1, and v2-only tags (0x09-0x0E) anywhere inside
+it refuse schema_mismatch — never silently upgraded. Flags: the
+reconciled frame has no flags field; nonzero flags refuse
+unknown_critical_extension rather than being dropped.
+(c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 """
-from hum_binary_v2 import encode, decode, Refuse, _varint
+import hum_binary_reconciled as _B
+from hum_binary_reconciled import Refuse
 
-MAGIC = b"HUM\x00"
+MAGIC = b"HUMB"
 SUPPORTED = (1, 2)
-MAX_PAYLOAD = 1 << 20
-SIGN_DOMAIN = b"hum-frame-v2\x00"
+MAX_PAYLOAD = _B.MAX_SIZE
+SIGN_DOMAIN = b".hum/binary-canonical/v2\x00"
 
 class FrameRefuse(Refuse):
-    def __init__(self, code, msg=""): super().__init__(msg or code); self.code = code
+    def __init__(self, code, msg=""):
+        super().__init__(code, msg or code)
 
 def frame(value, version=2, flags=0):
-    if version not in SUPPORTED: raise FrameRefuse("unsupported_version")
-    if flags & 0xFE: raise FrameRefuse("unknown_critical_extension", "reserved critical flag")
-    payload = encode(value)
-    if version == 1:
-        if payload and payload[0] >= 0x09:
+    if isinstance(version, bool) or version not in SUPPORTED:
+        raise FrameRefuse("unsupported_version")
+    if flags:
+        raise FrameRefuse("unknown_critical_extension",
+                          "reconciled frame has no flags field")
+    try:
+        return _B.frame(value, version=version)
+    except Refuse as e:
+        if version == 1 and e.code == "binary_bad_tag":
             raise FrameRefuse("schema_mismatch", "v2 tag in v1 frame")
-        return payload  # v1 is bare, no magic — that is the compat rule
-    if len(payload) > MAX_PAYLOAD: raise FrameRefuse("frame_oversize")
-    return MAGIC + _varint(version) + _varint(flags) + _varint(len(payload)) + payload
+        raise FrameRefuse(e.code, str(e))
 
-def _read_varint(b, i):
-    start, result, shift = i, 0, 0
-    while True:
-        if i >= len(b): raise FrameRefuse("frame_truncated")
-        x = b[i]; i += 1; result |= (x & 0x7F) << shift; shift += 7
-        if not x & 0x80: break
-        if shift > 63: raise FrameRefuse("non_canonical", "varint too long")
-    if _varint(result) != b[start:i]: raise FrameRefuse("non_canonical", "varint")
-    return result, i
-
-def unframe(data, known_extensions=(), max_payload=MAX_PAYLOAD):
-    """Return (version, flags, value). Fail-closed on every defect."""
+def unframe(data, known_extensions=(), max_payload=MAX_PAYLOAD,
+            expect_schema=None, known_schemas=None):
+    """Return (version, flags, value). flags is always 0 (no such
+    field); kept in the tuple so callers cannot invent flag semantics.
+    Fail-closed on every defect."""
+    if not isinstance(data, (bytes, bytearray)):
+        raise FrameRefuse("binary_type", "frame input must be bytes")
+    data = bytes(data)
+    if isinstance(max_payload, bool) or not isinstance(max_payload, int) \
+            or max_payload < 0:
+        raise FrameRefuse("frame_oversize", "bad max_payload")
     if not data.startswith(MAGIC):
         # v1 bare value; refuse v2 tags rather than guessing.
-        if data and data[0] >= 0x09:
-            raise FrameRefuse("schema_mismatch", "v2 tag without v2 frame")
-        try: return 1, 0, decode(data, known_extensions)
-        except Refuse as e: raise FrameRefuse("non_canonical", str(e))
-    i = len(MAGIC)
-    version, i = _read_varint(data, i)
-    if version not in SUPPORTED or version == 1:
-        raise FrameRefuse("unsupported_version", f"version {version}")
-    flags, i = _read_varint(data, i)
-    if flags & 0xFE: raise FrameRefuse("unknown_critical_extension", "reserved critical flag")
-    length, i = _read_varint(data, i)
-    if length > max_payload: raise FrameRefuse("frame_oversize")
-    payload = data[i:i + length]
-    if len(payload) < length: raise FrameRefuse("frame_truncated")
-    if i + length != len(data): raise FrameRefuse("non_canonical", "trailing bytes")
-    try: value = decode(payload, known_extensions)
+        if len(data) > max_payload:
+            raise FrameRefuse("frame_oversize")
+        try:
+            return 1, 0, _B.decode_v1(
+                data, known_extensions=known_extensions,
+                max_size=max_payload, expect_schema=expect_schema,
+                known_schemas=known_schemas)
+        except Refuse as e:
+            code = ("schema_mismatch" if e.code == "binary_bad_tag"
+                    else e.code)
+            raise FrameRefuse(code, str(e))
+    try:
+        version, value = _B.unframe(
+            data, known_extensions=known_extensions,
+            max_size=max_payload, expect_schema=expect_schema,
+                known_schemas=known_schemas)
     except Refuse as e:
-        code = "unknown_critical_extension" if "unknown critical" in str(e) else "non_canonical"
+        code = {"bad_binary_frame": "non_canonical",
+                "binary_truncated": "frame_truncated",
+                "binary_too_large": "frame_oversize"}.get(e.code, e.code)
+        # Length-field mismatch on a truncated frame reads as truncated.
+        if e.code == "bad_binary_frame" and "truncated" in str(e):
+            code = "frame_truncated"
         raise FrameRefuse(code, str(e))
-    return version, flags, value
+    return version, 0, value
 
-def signing_bytes(frame_bytes): return SIGN_DOMAIN + frame_bytes
+def signing_bytes(frame_bytes):
+    """Signing bytes for an already-framed value: the frame is parsed
+    and re-framed canonically first, so non-canonical or mis-versioned
+    bytes can never be signed under this domain."""
+    version, _flags, value = unframe(frame_bytes)
+    return _B.signing_bytes(value, version=version)

@@ -16,7 +16,9 @@ import unittest
 from pathlib import Path
 
 from hum import HumError, Machine, serve_machine
-from hum_compile import _find, _remove_tree, compile_manifest
+from hum_compile import (_find, _remove_tree,
+                         compile_manifest,
+                         go_toolchain_supports_pq)
 
 MANIFEST = (Path(__file__).parent / "examples" / "typescript"
             / "sample.hum").read_text(encoding="utf-8")
@@ -65,6 +67,8 @@ class TestCompile(unittest.TestCase):
         for lang, compiler in (("go", "go"), ("rust", "cargo")):
             if not _find(compiler):
                 continue
+            if lang == "go" and not go_toolchain_supports_pq():
+                continue  # old Go: no crypto/mlkem+mldsa stdlib
             workdir = os.path.join(tmp, f"work-{lang}")
             os.makedirs(workdir, exist_ok=True)
             cls.bins[(lang, "sample")] = compile_manifest(
@@ -188,7 +192,7 @@ class TestCompile(unittest.TestCase):
     # -- cross-compilation ---------------------------------------------
 
     def test_cross_compile_go_matrix(self):
-        if not _find("go"):
+        if not go_toolchain_supports_pq():
             self.skipTest("go compiler not available")
         workdir = self.bins[("go", "workdir")]
         # target -> (magic prefix, extra arch check)

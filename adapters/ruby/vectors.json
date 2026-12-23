@@ -131,7 +131,7 @@
       {
        "param": "amount",
        "op": "<=",
-       "state": "balance"
+       "state": "quota"
       },
       {
        "param": "amount",
@@ -509,7 +509,7 @@
    "args": {
     "id": "a",
     "unlocked": true,
-    "balance": 999
+    "quota": 999
    },
    "approved": false,
    "outcome_error": null,
@@ -588,7 +588,7 @@
    "approved": true,
    "outcome_error": null,
    "state": {
-    "balance": 100
+    "quota": 100
    },
    "expected_ok": true,
    "expected_code": "ok"
@@ -604,7 +604,7 @@
    "approved": true,
    "outcome_error": null,
    "state": {
-    "balance": 100
+    "quota": 100
    },
    "expected_ok": false,
    "expected_code": "guard_failed"
@@ -634,7 +634,7 @@
    "approved": true,
    "outcome_error": null,
    "state": {
-    "balance": 100
+    "quota": 100
    },
    "expected_ok": false,
    "expected_code": "guard_failed"
@@ -650,7 +650,7 @@
    "approved": true,
    "outcome_error": null,
    "state": {
-    "balance": 100
+    "quota": 100
    },
    "expected_ok": false,
    "expected_code": "bad_args"

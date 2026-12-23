@@ -1,7 +1,8 @@
-import sys, threading, time, unittest
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+# Restored suite (20 tests): prior closures, adapted to round-3
+# policy-derived auth (grants, not caller booleans). Count unchanged.
+import pathlib, sys, threading, time, unittest
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 import humc, hum_binary_reconciled as B, hum_decimal as D
 import policy_translation as PT
 from hum_errors import MonotonicClock, Deadline
@@ -9,6 +10,7 @@ from hum_toctou import TwoPhaseGate, LockManager
 
 SRC = """
 agent test base 9
+owner alice
 owner approval exact-args single-use
 .chan log_skip(reason: string) -> object { stream skipped work }
 .kun get_note(id: string) -> object | err(not_found|locked) { read } [cap id<=64, on_err log_skip]
@@ -16,37 +18,46 @@ owner approval exact-args single-use
 .kun pick(mode: string) -> object { pick } [guard mode!=live]
 """
 
+AUTH = humc.OwnerAuthority("alice")
+def grant(doc, tool, args):
+    return AUTH.issue(doc, tool, args, "alice")
+
 class ErrorUnion(unittest.TestCase):
     def setUp(self): self.doc = humc.compile_source(SRC)
     def test_declared_undeclared_bare_approval_first(self):
         a = humc.AuditLog()
         self.assertEqual(humc.simulate_call(self.doc, "get_note",
-            {"id": "x"}, False, a, outcome={"error": "not_found"})[1],
+            {"id": "x"}, a, outcome={"error": "not_found"})[1],
             "err:not_found")
         self.assertEqual(humc.simulate_call(self.doc, "get_note",
-            {"id": "x"}, False, a, outcome={"error": "bogus"})[1],
+            {"id": "x"}, a, outcome={"error": "bogus"})[1],
             "undeclared_error")
         # approval before error path: unapproved write never reaches err
         self.assertEqual(humc.simulate_call(self.doc, "write_note",
-            {"title": "t", "body": "b"}, False, a,
+            {"title": "t", "body": "b"}, a,
             outcome={"error": "disk_full"},
             rate_state=humc.RateCounter(), now=0.0)[1], "approval_required")
         # bare | err accepts any code once approved (rate counter given)
+        args = {"title": "t", "body": "b"}
         self.assertEqual(humc.simulate_call(self.doc, "write_note",
-            {"title": "t", "body": "b"}, True, a,
-            outcome={"error": "disk_full"},
+            args, a, approval=grant(self.doc, "write_note", args),
+            authority=AUTH, outcome={"error": "disk_full"},
             rate_state=humc.RateCounter(), now=0.0)[1], "err:disk_full")
 
 class RateCaps(unittest.TestCase):
     def setUp(self): self.doc = humc.compile_source(SRC)
     def call(self, rc, now, approved=True):
-        return humc.simulate_call(self.doc, "write_note",
-            {"title": "t", "body": "b"}, approved, humc.AuditLog(),
-            rate_state=rc, now=now)[1]
+        args = {"title": "t", "body": "b"}
+        return humc.simulate_call(
+            self.doc, "write_note", args, humc.AuditLog(),
+            approval=grant(self.doc, "write_note", args) if approved else None,
+            authority=AUTH, rate_state=rc, now=now)[1]
     def test_no_counter_fails_closed(self):
-        self.assertEqual(humc.simulate_call(self.doc, "write_note",
-            {"title": "t", "body": "b"}, True, humc.AuditLog())[1],
-            "cap_exceeded")
+        args = {"title": "t", "body": "b"}
+        self.assertEqual(humc.simulate_call(
+            self.doc, "write_note", args, humc.AuditLog(),
+            approval=grant(self.doc, "write_note", args),
+            authority=AUTH)[1], "cap_exceeded")
     def test_exact_boundary_and_window_expiry(self):
         rc = humc.RateCounter()
         self.assertEqual([self.call(rc, 0.0), self.call(rc, 1.0),
@@ -92,9 +103,12 @@ class MonotonicReal(unittest.TestCase):
 
 class TwoPhase(unittest.TestCase):
     def gate(self, clock=None):
+        doc = humc.compile_source(
+            "owner owner-1\nowner approval exact-args single-use\n"
+            ".san w(a: integer = 0) -> boolean { write }\n")
         return TwoPhaseGate(lambda t, a, s: None if s.get("ok", True)
                             else "guard_failed",
-                            clock=clock, owner="owner-1")
+                            clock=clock, policy=doc, owner="owner-1")
     def test_prepare_requires_owner_approval(self):
         g = self.gate()
         self.assertEqual(g.prepare("w", {}, {})[1], "approval_required")

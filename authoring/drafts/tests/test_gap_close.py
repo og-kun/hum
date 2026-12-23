@@ -1,7 +1,11 @@
+# Restored suite (7 tests): gap-close L3 + binary, adapted to the
+# reconciled codec (core tags are v1; the renumbered v2 draft tags
+# were the defect). Count unchanged.
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 from run_l3 import run
-from hum_binary_v2 import *
+from hum_binary_reconciled import *
 
 class L3Tests(unittest.TestCase):
     def test_vectors(self):
@@ -22,7 +26,9 @@ class BinaryV2Tests(unittest.TestCase):
         with self.assertRaises(Refuse): encode(Time(0, 9999))
     def test_schema_bound(self):
         v = SchemaBound(manifest_hash(b"manifest"), "write_note", 1, {"title": "t"})
-        self.rt(v)
+        self.assertEqual(decode(encode(v), expect_schema=(
+            manifest_hash(b"manifest"), "write_note", 1)), v)
+        with self.assertRaises(Refuse): decode(encode(v))  # unknown manifest
         with self.assertRaises(Refuse): encode(SchemaBound(b"short", "x", 1, None))
     def test_error_value(self):
         self.rt(ErrorValue("not_found", {"id": "a"})); self.rt(ErrorValue("locked"))

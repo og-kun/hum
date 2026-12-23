@@ -19,7 +19,7 @@ Fail-closed rules the current line parser does not enforce:
     changes register/effect, and removing OR weakening one in a
     diff (or replacing it with anything not provably at least as
     strong) is a privilege escalation for owner review. Guards may
-    read authoritative harness state (`state.balance`) that the
+    read authoritative harness state (`state.quota`) that the
     caller can never supply as an argument;
   * argument types are validated before guards/caps/approval —
     wrong type, unknown arg, bool-as-int: refused `bad_args`;
@@ -40,12 +40,15 @@ Manifests are data, never code. This compiler never executes source.
 © 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE. MIT License.
 """
 import hashlib
+import hmac
 import json
 import math
 import re
+import secrets
 import sys
 import threading
 import time
+from fractions import Fraction
 
 REGISTERS = (".san", ".kun", ".chan", ".hum")
 REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
@@ -98,6 +101,7 @@ _LINE = re.compile(
     r"(?:\[(?P<clauses>[^\]]*)\])?\s*$")
 _AGENT = re.compile(r"^agent\s+(?P<name>[\w.-]+)(?:\s+base\s+(?P<base>\d+|logos))?\s*$")
 _DEFAULT_APPROVAL = re.compile(r"^owner\s+approval\s+(?P<mode>.+?)\s*$")
+_OWNER = re.compile(r"^owner\s+(?P<id>[\w.-]+)\s*$")
 _PARAM = re.compile(
     r"^(?P<name>[A-Za-z_]\w*)\s*(?::\s*(?P<type>[\w.\[\]]+))?"
     r"(?:\s*=\s*(?P<default>.+))?$")
@@ -109,7 +113,7 @@ _CAP_CALLS = re.compile(r"^cap\s+calls\s*<=\s*(?P<max>\d+)/(?P<per>hour|day)$")
 # Guard: [guard param], [guard param <op> literal|param|state.x],
 # [guard param in a|b], [guard state.flag]. `state.*` is
 # authoritative harness state, resolved by the harness — never a
-# caller argument, so a caller cannot lie about e.g. a balance.
+# caller argument, so a caller cannot lie about e.g. a quota.
 # One condition per clause; several guard clauses AND together.
 # No or/not/calls — a guard is data.
 _GUARD_LHS = r"(?P<param>(?:state\.)?[A-Za-z_]\w*)"
@@ -202,11 +206,70 @@ def _parse_returns(raw, line_no):
     return success, codes
 
 
+def _exact(value):
+    """Collapse an exact rational to int when integral. Fractions are
+    the Logos invariant: 0.1@3 is exactly 1/3, never a float."""
+    if isinstance(value, Fraction) and value.denominator == 1:
+        return value.numerator
+    return value
+
+def rational_json(value):
+    """JSON form of an exact rational: {"$rational": [num, den]}."""
+    f = Fraction(value)
+    return {"$rational": [f.numerator, f.denominator]}
+
+def _decode_rational(value):
+    """Accept Fraction/int or the {"$rational":[num,den]} JSON form.
+    Returns Fraction/int, or None if not an exact rational spelling.
+    Floats (incl. NaN/inf) are never exact rationals here."""
+    if isinstance(value, Fraction):
+        return _exact(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, dict) and set(value) == {"$rational"}:
+        pair = value["$rational"]
+        if (isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(x, int) and not isinstance(x, bool)
+                        for x in pair) and pair[1] != 0):
+            return _exact(Fraction(pair[0], pair[1]))
+    return None
+
+def _canon_obj(obj):
+    """Canonical JSON-able form: Fractions become $rational, non-finite
+    floats become distinct markers (hashing must neither crash nor
+    conflate NaN with a number), dict keys sorted by the dumps call."""
+    if isinstance(obj, Fraction):
+        return rational_json(obj)
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return {"$non_finite": "nan" if math.isnan(obj)
+                else ("inf" if obj > 0 else "-inf")}
+    if isinstance(obj, dict):
+        return {str(k): _canon_obj(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_canon_obj(v) for v in obj]
+    return obj
+
+def _canon_json(obj):
+    return json.dumps(_canon_obj(obj), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False)
+
+def _has_non_finite(obj):
+    if isinstance(obj, float):
+        return not math.isfinite(obj)
+    if isinstance(obj, dict):
+        return any(_has_non_finite(v) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_has_non_finite(v) for v in obj)
+    return False
+
 def parse_shadow(raw, line_no):
     """A number as a shadow of the whole: `digits@base` is the value
     whose base-`base` projection is `digits`. The value is invariant;
     the base is only the view it was written in. Plain digits are
-    base 10. Returns the invariant integer value."""
+    base 10. Returns the invariant EXACT value: int when integral,
+    otherwise a Fraction (0.1@3 == 1/3 exactly, 1.1@2 == 3/2).
+    No float ever enters: a decimal shadow is a rational with
+    denominator base**len(frac), reduced."""
     if "@" in raw:
         digits, _, base_s = raw.partition("@")
         if not base_s.isdigit() or not 2 <= int(base_s) <= 36:
@@ -220,16 +283,18 @@ def parse_shadow(raw, line_no):
                 whole, _, frac = digits.partition(".")
                 if not whole or not frac:
                     raise ValueError
-                value = int(whole, base) + sum(
-                    int(d, base) / base ** (i + 1)
+                value = Fraction(int(whole, base)) + sum(
+                    Fraction(int(d, base), base ** (i + 1))
                     for i, d in enumerate(frac))
-                return sign * value
+                return _exact(sign * value)
             return sign * int(digits, base)
         except ValueError:
             raise CompileError(line_no, f"bad shadow literal: {raw!r} "
                                "(digits must exist in that base)")
     if "." in raw:
-        return float(raw)
+        whole, _, frac = raw.lstrip("-").partition(".")
+        sign = -1 if raw.startswith("-") else 1
+        return _exact(sign * Fraction(int(whole + frac), 10 ** len(frac)))
     return int(raw)
 
 
@@ -244,7 +309,7 @@ def _parse_default(raw, line_no):
     if re.fullmatch(r"-?\d+", raw):
         return int(raw)
     if re.fullmatch(r"-?\d+\.\d+", raw):
-        return float(raw)
+        return parse_shadow(raw, line_no)  # exact rational, never float
     if len(raw) >= 2 and raw[0] == raw[-1] == '"':
         return raw[1:-1]
     raise CompileError(line_no, f"bad default literal: {raw!r} "
@@ -278,14 +343,36 @@ def _parse_allowlist(raw, line_no):
     return vals
 
 
+def _is_number(v):
+    """Finite numbers only: int, Fraction, finite float. NaN/inf are
+    not numbers for any guard/cap/allowlist purpose — NaN is neither
+    <= nor > a bound, so treating it as a number lets it slip past
+    every comparison. (Defined here; used throughout.)"""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, (int, Fraction)):
+        return True
+    return isinstance(v, float) and math.isfinite(v)
+
+def _exact_eq(a, b):
+    """Exact numeric equality. A float equals a rational only when the
+    float's exact binary value is that rational (0.5 == 1/2, but the
+    float 0.1 != 1/10)."""
+    if not (_is_number(a) and _is_number(b)):
+        return False
+    return Fraction(a) == Fraction(b)
+
 def _strict_in(value, values):
     for v in values:
+        # $rational JSON spellings decode before comparison.
+        dv = _decode_rational(v)
+        if dv is not None:
+            v = dv
         if isinstance(value, bool) or isinstance(v, bool):
             if type(value) is type(v) and value == v:
                 return True
-        elif isinstance(value, (int, float)) and \
-                isinstance(v, (int, float)):
-            if value == v:
+        elif _is_number(value) and _is_number(v):
+            if _exact_eq(value, v):
                 return True
         elif type(value) is type(v) and value == v:
             return True
@@ -303,9 +390,13 @@ def _type_ok(value, type_name):
         return isinstance(value, bool)
     if type_name == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
-    if type_name in ("number", "logos"):
-        return isinstance(value, (int, float)) and \
-            not isinstance(value, bool) and math.isfinite(value)
+    if type_name == "number":
+        return _is_number(value)
+    if type_name == "logos":
+        # Exact invariant only: int/Fraction/shadow. A float (even a
+        # finite one) cannot state the invariant exactly — bad_args.
+        return isinstance(value, (int, Fraction)) and \
+            not isinstance(value, bool)
     if type_name == "array":
         return isinstance(value, list)
     if type_name == "object":
@@ -321,7 +412,7 @@ def _literal_fits(value, type_name):
     if type_name in (None, "any"):
         return True
     if type_name in ("integer", "number", "logos"):
-        return _type_ok(value, "number")
+        return _is_number(value) and not isinstance(value, float)
     return _type_ok(value, type_name)
 
 
@@ -355,6 +446,10 @@ def _parse_params(raw, line_no):
             "name": name,
             "type": type_name,
             "required": not has_default,
+            # Complete defaults: has_default distinguishes "no default"
+            # from an explicit `= null` default. default is always
+            # present (null when has_default is false).
+            "has_default": has_default,
             "default": default,
         })
     return params
@@ -434,7 +529,7 @@ def _parse_guard(clause, line_no, param_types):
         return {**fields, "op": "truthy"}
     raise CompileError(
         line_no, f"malformed guard: {clause!r} (shapes: "
-        "[guard flag], [guard amount<=state.balance], "
+        "[guard flag], [guard amount<=state.quota], "
         "[guard mode==live], [guard region in home|away])")
 
 
@@ -528,6 +623,7 @@ def compile_source(text):
     """
     agent = {"name": None, "base": 9}
     default_approval = None
+    owner = None
     tools, policy, seen, on_err_lines = [], {}, set(), {}
     for line_no, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -552,6 +648,15 @@ def compile_source(text):
                     raise CompileError(line_no, f"base must be 2..36, "
                                        f"got {base}")
                 agent["base"] = base
+            continue
+        m = _OWNER.match(line)
+        if m and not line.startswith("owner approval"):
+            if owner is not None:
+                raise CompileError(line_no, "duplicate owner line")
+            if tools:
+                raise CompileError(line_no, "owner line must come "
+                                   "before tool lines")
+            owner = m.group("id")
             continue
         m = _DEFAULT_APPROVAL.match(line)
         if m:
@@ -637,31 +742,28 @@ def compile_source(text):
             "rhythm": {},
             "layers": _layers(effect, guards),
         })
-        entry = {}
         logos_params = [p["name"] for p in params if p["type"] == "logos"]
         for p in params:
             if p["type"] == "logos":
                 p["type"] = "number"
-        if logos_params:
-            # A logos-typed number accepts a plain integer or a
-            # {base, digits} shadow in any base 2..36; the harness
-            # decodes losslessly to the invariant value.
-            entry["logos_params"] = logos_params
-        if approval:
-            entry["approval"] = approval
-        if caps:
-            entry["caps"] = caps
-        if guards:
-            entry["guards"] = guards
+        # Complete policy defaults: EVERY tool carries every policy
+        # field, explicitly. approval null means "no approval binding"
+        # (only legal for read/channel; writes fail closed at call
+        # time if a hand-built doc omits it). errors null means no
+        # error path declared; on_err null means no routing. Nothing
+        # is left for an adapter to guess or default differently.
+        entry = {
+            "approval": approval,
+            "caps": caps,
+            "guards": guards,
+            "logos_params": logos_params,
+            "errors": None,
+        }
         if error_codes is not None:
-            # Structured error path. Success type stays in the
-            # canonical projection; codes/routing are policy.
-            entry["errors"] = {"codes": error_codes}
+            entry["errors"] = {"codes": error_codes, "on_err": on_err}
             if on_err is not None:
-                entry["errors"]["on_err"] = on_err
                 on_err_lines[name] = line_no
-        if entry:
-            policy[name] = entry
+        policy[name] = entry
     if not tools:
         raise CompileError(0, "no tools declared")
     # on_err targets resolve after the whole file is read (forward
@@ -684,6 +786,8 @@ def compile_source(text):
     return {
         "hum": "0.2",
         "agent": agent,
+        "owner": owner,
+        "default_approval": default_approval,
         "tools": tools,
         "policy": policy,
     }
@@ -700,8 +804,11 @@ def canonical_tools_json(doc):
         raise ValueError(
             "refusing canonical projection: policy block missing — "
             "tools without their approval/caps/guards must not travel")
-    return json.dumps({"tools": doc["tools"],
-                       "policy": doc["policy"]}, indent=2) + "\n"
+    return json.dumps(_canon_obj({
+        "agent": doc.get("agent"), "owner": doc.get("owner"),
+        "default_approval": doc.get("default_approval"),
+        "tools": doc["tools"], "policy": doc["policy"]}),
+        indent=2, ensure_ascii=False) + "\n"
 
 
 def _guard_rhs_key(guard):
@@ -710,10 +817,6 @@ def _guard_rhs_key(guard):
     if "other_param" in guard:
         return ("param", guard["other_param"])
     return ("value", guard.get("value"))
-
-
-def _is_number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def _guard_implies(new, old):
@@ -813,7 +916,7 @@ def diff_manifests(old, new):
     for name in sorted(set(n) - set(o)):
         t = n[name]
         pol = new.get("policy", {}).get(name, {})
-        extra = f", approval {pol['approval']}" if "approval" in pol else ""
+        extra = f", approval {pol['approval']}" if pol.get("approval") else ""
         details.append(f"+ {t['register']} {name} ({t['effect']}{extra})")
         if t["effect"] == "write":
             escalated = True
@@ -833,8 +936,8 @@ def diff_manifests(old, new):
         np_ = new.get("policy", {}).get(name, {})
         if op != np_:
             details.append(f"~ {name}: policy {op or '{}'} -> {np_ or '{}'}")
-            if "approval" in op and (
-                    "approval" not in np_ or
+            if op.get("approval") and (
+                    not np_.get("approval") or
                     _APPROVAL_RANK.get(np_["approval"], 0) <
                     _APPROVAL_RANK.get(op["approval"], 0)):
                 escalated = True
@@ -882,7 +985,7 @@ class AuditLog:
     def record(self, event, tool, detail):
         entry = {"seq": len(self.entries), "event": event, "tool": tool,
                  "detail": detail, "prev": self._prev}
-        blob = json.dumps(entry, sort_keys=True).encode()
+        blob = _canon_json(entry).encode()
         entry["hash"] = hashlib.sha256(blob).hexdigest()
         self._prev = entry["hash"]
         self.entries.append(entry)
@@ -899,6 +1002,11 @@ def _guard_holds(guard, args, state=None):
     if not isinstance(source, dict) or guard["param"] not in source:
         return False
     left = source[guard["param"]]
+    dec = _decode_rational(left)
+    if dec is not None:
+        left = dec
+    if _has_non_finite(left):
+        return False  # NaN/inf satisfies no guard, not even !=
     op = guard["op"]
     if op == "truthy":
         return left is True
@@ -914,6 +1022,11 @@ def _guard_holds(guard, args, state=None):
         right = args[guard["other_param"]]
     else:
         right = guard["value"]
+    dec = _decode_rational(right)
+    if dec is not None:
+        right = dec
+    if _has_non_finite(right):
+        return False
     # bool is an int subclass; keep the types honest.
     if isinstance(left, bool) != isinstance(right, bool):
         return False
@@ -933,6 +1046,11 @@ def _guard_holds(guard, args, state=None):
         # Ordering is numeric only; strings/bools do not order.
         if not (isinstance(left, str) and isinstance(right, str)):
             return False
+    if _is_number(left) and _is_number(right):
+        # Exact ordering: rationals compare as rationals; a float
+        # compares by its exact binary value. No float rounding of
+        # 1/3 can make it <= a bound it truly exceeds.
+        left, right = Fraction(left), Fraction(right)
     try:
         if op == "<=":
             return left <= right
@@ -971,7 +1089,7 @@ def _validate_args(tool, args, pol):
     """Typed argument validation, run before guards/caps/approval.
     Returns (normalized_args, error) where error is
     (param, expected, got_type) or None. Unknown args refused —
-    a caller-supplied `balance` cannot sneak past a state guard.
+    a caller-supplied `quota` cannot sneak past a state guard.
     Defaults fill in; logos shadow dicts decode to the value."""
     if not isinstance(args, dict):
         return None, (None, "object", type(args).__name__)
@@ -979,17 +1097,24 @@ def _validate_args(tool, args, pol):
     for key in args:
         if key not in params:
             return None, (key, "no such param", type(args[key]).__name__)
+    if _has_non_finite(args):
+        return None, (None, "finite values only", "non_finite")
     normalized = {}
     logos = set(pol.get("logos_params", []))
     for name, param in params.items():
         if name not in args:
             if param["required"]:
                 return None, (name, param["type"], "missing")
-            if param["default"] is not None:
-                normalized[name] = param["default"]
+            # has_default distinguishes explicit null from no default;
+            # older docs without the field fall back to default!=null.
+            if param.get("has_default", param.get("default") is not None):
+                dv = _decode_rational(param.get("default"))
+                normalized[name] = dv if dv is not None \
+                    else param.get("default")
             continue
         value = args[name]
-        if name in logos and isinstance(value, dict):
+        if name in logos and isinstance(value, dict) \
+                and set(value) != {"$rational"}:
             # {base, digits} shadow of the whole; decode losslessly.
             try:
                 base, digits = value["base"], str(value["digits"])
@@ -1000,6 +1125,12 @@ def _validate_args(tool, args, pol):
             except (KeyError, TypeError, ValueError, CompileError):
                 return None, (name, "logos shadow {base, digits}",
                               "object")
+        if name in logos:
+            dec = _decode_rational(value)
+            if dec is not None:
+                value = dec
+            elif isinstance(value, float):
+                return None, (name, "logos exact rational", "float")
         if not _type_ok(value, param["type"]):
             return None, (name, param["type"], type(value).__name__)
         normalized[name] = value
@@ -1031,6 +1162,8 @@ class RateCounter:
         calls = [c for c in caps if c.get("kind") == "calls"]
         if not calls:
             return None
+        if not _is_number(now) or isinstance(now, Fraction):
+            return calls[0]  # NaN/inf clock: fail closed, never prune
         with self._lock:
             # Independent counter per (tool, window): an hour cap and
             # a day cap never share/prune each other's history.
@@ -1065,14 +1198,140 @@ class RateCounter:
                        if t > now - window)
 
 
-def simulate_call(doc, tool_name, args, approved, audit,
+class ApprovalGrant:
+    """An owner approval proof, minted only by OwnerAuthority.
+    Bound to (tool, exact normalized args hash, policy approval mode,
+    approver, monotonic expiry, single-use nonce). A caller-supplied
+    boolean is not an approval and is refused as approval_required:
+    whether approval is needed, and of what mode, is derived from the
+    compiled policy — never from the caller."""
+    __slots__ = ("tool", "args_hash", "mode", "approver", "nonce",
+                 "expires_ns", "mac", "manifest_hash")
+    def __init__(self, tool, args_hash, mode, approver, nonce,
+                 expires_ns, mac, manifest_hash=""):
+        self.tool, self.args_hash, self.mode = tool, args_hash, mode
+        self.approver, self.nonce = approver, nonce
+        self.expires_ns, self.mac = expires_ns, mac
+        self.manifest_hash = manifest_hash
+
+class OwnerAuthority:
+    """Harness-side owner authority. The harness constructs this with
+    the owner identity from the compiled policy (doc["owner"]) or its
+    own trusted configuration, and issues grants only after the owner
+    actually approved through an authenticated channel. `verify`
+    callback, if given, is the harness's authentication check
+    (signature/session); without it, approver must equal owner_id
+    exactly — that identity must come from the authenticated
+    transport, never from request data. Grants are HMAC-bound with a
+    per-authority secret, so a grant cannot be forged or transplanted
+    to other args/tools/modes, and single-use nonces are consumed
+    here. Expiry is monotonic (time.monotonic_ns), never wall."""
+    def __init__(self, owner_id, verify=None, ttl_ns=300_000_000_000,
+                 clock_ns=None):
+        if not owner_id or not isinstance(owner_id, str):
+            raise ValueError("owner_id required")
+        if isinstance(ttl_ns, bool) or not isinstance(ttl_ns, int) \
+                or ttl_ns <= 0:
+            raise ValueError("ttl_ns must be positive integer ns")
+        self.owner_id, self.verify_cb = owner_id, verify
+        self.ttl_ns = ttl_ns
+        self._clock_ns = clock_ns or time.monotonic_ns
+        self._secret = secrets.token_bytes(32)
+        self._used_nonces = set()
+        self._lock = threading.Lock()
+
+    def _mac(self, tool, args_hash, mode, approver, nonce, expires_ns,
+             manifest_hash=""):
+        msg = _canon_json([tool, args_hash, mode, approver, nonce,
+                           expires_ns, manifest_hash]).encode()
+        return hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
+
+    def issue(self, doc, tool_name, args, approver):
+        """Mint a grant for one exact call, or raise ValueError.
+        The approval MODE comes from the compiled policy; a tool the
+        policy does not bind approval for gets no grant."""
+        tool = next((t for t in doc.get("tools", [])
+                     if t["name"] == tool_name), None)
+        if tool is None:
+            raise ValueError(f"unknown_tool {tool_name}")
+        pol = doc.get("policy", {}).get(tool_name, {})
+        mode = pol.get("approval")
+        if not _approval_required(tool, pol):
+            raise ValueError(f"{tool_name} needs no approval")
+        if not mode or mode not in APPROVAL_MODES:
+            raise ValueError(f"{tool_name} has no approval binding "
+                             "in policy — fail closed")
+        if doc.get("owner") and doc["owner"] != self.owner_id:
+            raise ValueError("authority owner does not match policy owner")
+        if self.verify_cb is not None:
+            if not self.verify_cb(approver, tool_name, args):
+                raise ValueError("approver not authenticated as owner")
+        elif approver != self.owner_id:
+            raise ValueError("approver is not the policy owner")
+        normalized, error = _validate_args(tool, args, pol)
+        if error is not None:
+            raise ValueError(f"bad_args: {error}")
+        args_hash = _args_hash(normalized)
+        manifest_hash = hashlib.sha256(
+            _canon_json(doc).encode()).hexdigest()
+        nonce = secrets.token_hex(16)
+        expires = self._clock_ns() + self.ttl_ns
+        return ApprovalGrant(
+            tool_name, args_hash, mode, approver, nonce, expires,
+            self._mac(tool_name, args_hash, mode, approver, nonce,
+                      expires, manifest_hash), manifest_hash)
+
+    def verify_and_consume(self, grant, tool_name, args_hash, mode,
+                           manifest_hash=None):
+        """(ok, reason). Consumes the nonce for single-use modes
+        (exact-args single-use, each-time) on success; exact-args
+        grants are reusable until monotonic expiry."""
+        if not isinstance(grant, ApprovalGrant):
+            return False, "not_a_grant"
+        if grant.tool != tool_name or grant.mode != mode:
+            return False, "mode_or_tool_mismatch"
+        if grant.args_hash != args_hash:
+            return False, "args_mismatch"
+        if grant.approver != self.owner_id:
+            return False, "not_owner"
+        if manifest_hash is not None \
+                and grant.manifest_hash != manifest_hash:
+            return False, "manifest_mismatch"
+        expect = self._mac(grant.tool, grant.args_hash, grant.mode,
+                           grant.approver, grant.nonce, grant.expires_ns,
+                           grant.manifest_hash)
+        if not hmac.compare_digest(expect, grant.mac or ""):
+            return False, "forged"
+        if self._clock_ns() >= grant.expires_ns:
+            return False, "expired"
+        if mode in ("exact-args single-use", "each-time"):
+            with self._lock:
+                if grant.nonce in self._used_nonces:
+                    return False, "replayed"
+                self._used_nonces.add(grant.nonce)
+        return True, "ok"
+
+def _approval_required(tool, pol):
+    """Derived from policy/register, never the caller: a .san register
+    or write effect requires approval even if a hand-built doc claims
+    effect=read for a .san tool."""
+    return tool.get("effect") == "write" or tool.get("register") == ".san"
+
+def _args_hash(normalized_args):
+    return hashlib.sha256(_canon_json(normalized_args).encode()).hexdigest()
+
+def simulate_call(doc, tool_name, args, audit, approval=None,
+                  authority=None,
                   outcome=None, state=None, rate_state=None,
                   now=None):
     """Simulate one envelope against a compiled manifest.
 
     Returns (ok, code, message). Registered tools only; argument
-    types validated before guards/caps/approval; .san writes need
-    approval; caps enforced fail-closed. Nothing executes.
+    types validated before guards/caps/approval; caps enforced
+    fail-closed. Nothing executes. Approval is derived from the
+    compiled policy: a write needs an ApprovalGrant minted by an
+    OwnerAuthority for these exact args under the policy's mode.
+    approval=True (or any caller boolean) is refused.
     `state` is authoritative harness state for `state.*` guards —
     resolved by the harness, never taken from caller args.
     `outcome={"error": code}` simulates the tool body returning a
@@ -1081,8 +1340,8 @@ def simulate_call(doc, tool_name, args, approved, audit,
     refused fail-closed as `undeclared_error`.
     """
     tool = next((t for t in doc["tools"] if t["name"] == tool_name), None)
-    args_hash = hashlib.sha256(
-        json.dumps(args, sort_keys=True).encode()).hexdigest()[:16]
+    args_hash = _args_hash(args if isinstance(args, dict) else
+                           {"_args": str(type(args).__name__)})[:16]
     if tool is None:
         audit.record("refused", tool_name,
                      {"code": "unknown_tool", "args_sha256": args_hash})
@@ -1112,16 +1371,40 @@ def simulate_call(doc, tool_name, args, approved, audit,
             return False, "guard_failed", (
                 f"{tool_name} refused: guard "
                 f"[{_guard_text(guard)}] does not hold — not run")
+    param_names = {pp["name"] for pp in tool["params"]}
     for cap in pol.get("caps", []):
+        if cap.get("kind") not in ("max", "allowlist", "calls"):
+            audit.record("refused", tool_name,
+                         {"code": "cap_exceeded", "kind": cap.get("kind"),
+                          "reason": "unknown_cap_kind",
+                          "args_sha256": args_hash, "ran": False})
+            return False, "cap_exceeded", (
+                f"{tool_name} declares unknown cap kind "
+                f"{cap.get('kind')!r} — refused fail-closed")
+        if cap["kind"] in ("max", "allowlist") \
+                and cap.get("param") not in param_names:
+            audit.record("refused", tool_name,
+                         {"code": "cap_exceeded", "param": cap.get("param"),
+                          "reason": "cap_names_unknown_param",
+                          "args_sha256": args_hash, "ran": False})
+            return False, "cap_exceeded", (
+                f"{tool_name} cap names unknown param "
+                f"{cap.get('param')!r} — refused fail-closed")
         if cap["kind"] == "max" and cap["param"] in args:
             v = args[cap["param"]]
             size = len(v) if isinstance(v, (str, list)) else v
-            if _is_number(size) and size > cap["max"]:
+            cap_max = _decode_rational(cap.get("max"))
+            if cap_max is None:
+                cap_max = cap.get("max")
+            # Non-finite size or bound: NaN is neither <= nor > max,
+            # so it must refuse explicitly, never pass by comparison.
+            if not _is_number(size) or not _is_number(cap_max) \
+                    or Fraction(size) > Fraction(cap_max):
                 audit.record("refused", tool_name,
                              {"code": "cap_exceeded", "param": cap["param"],
-                              "max": cap["max"]})
+                              "max": _canon_obj(cap_max)})
                 return False, "cap_exceeded", (
-                    f"{cap['param']} exceeds cap {cap['max']}")
+                    f"{cap['param']} exceeds cap {cap_max}")
         if cap["kind"] == "allowlist" and cap["param"] in args:
             if not _strict_in(args[cap["param"]], cap["values"]):
                 audit.record("refused", tool_name,
@@ -1154,17 +1437,29 @@ def simulate_call(doc, tool_name, args, approved, audit,
             return False, "cap_exceeded", (
                 f"{tool_name} exceeds cap calls<={violated.get('max')}"
                 f"/{violated.get('per')}")
-    if tool["effect"] == "write" and not approved:
-        if calls_caps:
-            rate_state.refund(tool_name, rate_now, calls_caps)
-        audit.record("refused", tool_name,
-                     {"code": "approval_required",
-                      "approval": pol.get("approval"),
-                      "args_sha256": args_hash,
-                      "ran": False})
-        return False, "approval_required", (
-            f"{tool_name} is a .san write; owner approval "
-            f"({pol.get('approval')}) required — not run")
+    if _approval_required(tool, pol):
+        mode = pol.get("approval")
+        ok, reason = False, "no_grant"
+        if not mode or mode not in APPROVAL_MODES:
+            reason = "no_approval_binding_in_policy"
+        elif authority is None:
+            reason = "no_authority"
+        else:
+            ok, reason = authority.verify_and_consume(
+                approval, tool_name, _args_hash(args), mode,
+                manifest_hash=hashlib.sha256(
+                    _canon_json(doc).encode()).hexdigest())
+        if not ok:
+            if calls_caps:
+                rate_state.refund(tool_name, rate_now, calls_caps)
+            audit.record("refused", tool_name,
+                         {"code": "approval_required",
+                          "approval": mode, "reason": reason,
+                          "args_sha256": args_hash,
+                          "ran": False})
+            return False, "approval_required", (
+                f"{tool_name} is a .san write; owner approval "
+                f"({mode}) required — not run ({reason})")
     if outcome and "error" in outcome:
         code = outcome["error"]
         declared = pol.get("errors")
@@ -1197,7 +1492,8 @@ def main(argv=None):
         print(__doc__.splitlines()[0])
         print("usage: humc.py compile FILE.hum [--tools-only]")
         print("       humc.py check OLD.hum NEW.hum [--fail-on-escalation]")
-        print("       humc.py call FILE.hum TOOL [--approved] [--args JSON]")
+        print("       humc.py call FILE.hum TOOL [--approve-as OWNER_ID]")
+        print("              [--args JSON]  owner grant minted by authority")
         print("              [--error CODE]  simulate a structured error")
         print("              [--state JSON]  authoritative harness state")
         print("       humc.py verbs   print the verb->effect table")
@@ -1221,9 +1517,10 @@ def main(argv=None):
                           "compile without the flag", file=sys.stderr)
                     return 1
                 sys.stdout.write(json.dumps(
-                    {"tools": doc["tools"]}, indent=2) + "\n")
+                    _canon_obj({"tools": doc["tools"]}), indent=2) + "\n")
             else:
-                print(json.dumps(doc, indent=2))
+                print(json.dumps(_canon_obj(doc), indent=2,
+                                 ensure_ascii=False))
             return 0
         if cmd == "check":
             fail = "--fail-on-escalation" in rest
@@ -1236,10 +1533,17 @@ def main(argv=None):
                 print(" ", d)
             return 1 if (fail and escalated) else 0
         if cmd == "call":
-            approved = "--approved" in rest
+            # No --approved boolean: approval is a grant minted by an
+            # OwnerAuthority for the policy owner. --approve-as names
+            # the approver identity the (simulating) harness asserts;
+            # it must match doc["owner"] when the policy declares one.
+            approve_as = None
             args, paths, outcome, state, i = {}, [], None, None, 0
             while i < len(rest):
-                if rest[i] == "--args":
+                if rest[i] == "--approve-as":
+                    approve_as = rest[i + 1]
+                    i += 2
+                elif rest[i] == "--args":
                     args = json.loads(rest[i + 1])
                     i += 2
                 elif rest[i] == "--error":
@@ -1255,11 +1559,20 @@ def main(argv=None):
                     i += 1
             doc = compile_source(open(paths[0]).read())
             audit = AuditLog()
-            ok, code, msg = simulate_call(doc, paths[1], args, approved,
-                                          audit, outcome=outcome, state=state)
+            authority = grant = None
+            if approve_as is not None:
+                authority = OwnerAuthority(doc.get("owner") or approve_as)
+                try:
+                    grant = authority.issue(doc, paths[1], args, approve_as)
+                except ValueError as e:
+                    print(f"REFUSED [approval_required] {e}")
+                    return 1
+            ok, code, msg = simulate_call(
+                doc, paths[1], args, audit, approval=grant,
+                authority=authority, outcome=outcome, state=state)
             print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
             for e in audit.entries:
-                print("audit:", json.dumps(e, sort_keys=True))
+                print("audit:", _canon_json(e))
             return 0 if ok else 1
     except CompileError as e:
         print(f"compile error: {e}", file=sys.stderr)
