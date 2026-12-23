@@ -145,6 +145,7 @@ def check_json(value, *, max_depth=MAX_CANONICAL_DEPTH,
     stack = [(value, 0)]
     pop = stack.pop
     append = stack.append
+    isfinite = math.isfinite
     while stack:
         item, depth = pop()
         nodes += 1
@@ -158,25 +159,28 @@ def check_json(value, *, max_depth=MAX_CANONICAL_DEPTH,
                 code="too_deep")
         kind = type(item)
         if kind is dict:
+            child_depth = depth + 1
             for key, sub in item.items():
                 if type(key) is not str:
                     if not isinstance(key, str):
                         raise LimitsError(
                             "object keys must be strings",
                             code="bad_envelope")
-                if len(key) > max_key_chars:
+                key_len = len(key)
+                if key_len > max_key_chars:
                     raise LimitsError(
                         "object key too long", code="too_large")
-                total_chars += len(key)
+                total_chars += key_len
                 if total_chars > max_total_chars:
                     raise LimitsError(
                         "value exceeds total size bound",
                         code="too_large")
-                append((sub, depth + 1))
+                append((sub, child_depth))
         elif kind is str:
-            if len(item) > max_string_chars:
+            item_len = len(item)
+            if item_len > max_string_chars:
                 raise LimitsError("string too long", code="too_large")
-            total_chars += len(item)
+            total_chars += item_len
             if total_chars > max_total_chars:
                 raise LimitsError(
                     "value exceeds total size bound",
@@ -185,36 +189,41 @@ def check_json(value, *, max_depth=MAX_CANONICAL_DEPTH,
             if item.bit_length() > max_int_bits:
                 raise LimitsError("integer too large", code="too_large")
         elif kind is list or kind is tuple:
+            child_depth = depth + 1
             for sub in item:
-                append((sub, depth + 1))
+                append((sub, child_depth))
         elif kind is bool or item is None:
             pass
         elif kind is float:
-            if not math.isfinite(item):
+            if not isfinite(item):
                 raise LimitsError(
                     "numbers must be finite", code="bad_envelope")
         elif isinstance(item, dict):
+            child_depth = depth + 1
             for key, sub in item.items():
                 if not isinstance(key, str):
                     raise LimitsError(
                         "object keys must be strings",
                         code="bad_envelope")
-                if len(key) > max_key_chars:
+                key_len = len(key)
+                if key_len > max_key_chars:
                     raise LimitsError(
                         "object key too long", code="too_large")
-                total_chars += len(key)
+                total_chars += key_len
                 if total_chars > max_total_chars:
                     raise LimitsError(
                         "value exceeds total size bound",
                         code="too_large")
-                stack.append((sub, depth + 1))
+                append((sub, child_depth))
         elif isinstance(item, (list, tuple)):
+            child_depth = depth + 1
             for sub in item:
-                stack.append((sub, depth + 1))
+                append((sub, child_depth))
         elif isinstance(item, str):
-            if len(item) > max_string_chars:
+            item_len = len(item)
+            if item_len > max_string_chars:
                 raise LimitsError("string too long", code="too_large")
-            total_chars += len(item)
+            total_chars += item_len
             if total_chars > max_total_chars:
                 raise LimitsError(
                     "value exceeds total size bound", code="too_large")
@@ -224,7 +233,7 @@ def check_json(value, *, max_depth=MAX_CANONICAL_DEPTH,
             if item.bit_length() > max_int_bits:
                 raise LimitsError("integer too large", code="too_large")
         elif isinstance(item, float):
-            if not math.isfinite(item):
+            if not isfinite(item):
                 raise LimitsError(
                     "numbers must be finite", code="bad_envelope")
         else:

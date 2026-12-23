@@ -67,13 +67,13 @@ except ImportError:  # pragma: no cover - package-relative fallback
     from .hum_rosetta import ROSETTA_VERSION
     from .hum_session import SESSION_VERSION
 
-SPEC_VERSION = "1.8"
+SPEC_VERSION = "3.0"
 
 # Every versioned format, the versions this build reads, and the
 # version it emits. Generated from the owning modules' constants;
 # a drift test pins the literal values.
 SUPPORTED_VERSIONS = {
-    "spec": ("1.8",),
+    "spec": ("1.8", "3.0"),
     "envelope": tuple(SUPPORTED_ENVELOPE_VERSIONS),
     "bundle": (BUNDLE_VERSION,),
     "capability": (CAPABILITY_VERSION,),

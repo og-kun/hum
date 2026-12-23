@@ -62,7 +62,7 @@ except ImportError:  # pragma: no cover
     from .hum_limits import LimitsError, check_json
 
 ROSETTA_VERSION = "1"
-HUM_VERSION = "2.1.0"
+HUM_VERSION = "3.7.0"
 
 # Resource caps: a hostile archive must not allocate unboundedly.
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -406,7 +406,7 @@ identity-signed, so stripping strong options in flight is detected
 (x25519+ml-kem-768) combines both shared secrets via HKDF-SHA256;
 hybrid signatures (ed25519+ml-dsa-65) require both to verify.
 ML-KEM/ML-DSA come from a real library backend where available
-(Go stdlib) and are reserved-only where not; SLH-DSA is reserved.
+(Go stdlib; SLH-DSA via OpenSSL >= 3.5) and are reserved-only where not.
 No hand-rolled cryptography, ever: an unavailable primitive is a
 recorded dependency, not a fake.
 
@@ -538,6 +538,234 @@ store_corrupt) and never silently resets. Logical clocks govern
 bundle lifetime and capability expiry; wall hints never grant
 authority. Floods meet rate limits/quotas (rate_limited,
 quota_exceeded, store_full) with legitimate peers still served.
+
+12. SPEC-v3.0 CONSOLIDATION + HUM-CORE PRIMER (v3.3.0)
+-------------------------------------------------------
+SPEC-v3.0.md is the single frozen consolidated specification. It
+supersedes SPEC-v1.8.md and the per-feature specs v1.2-v2.9 as the
+current spec; those files remain as historical record and are
+normative only where SPEC-v3.0 incorporates them by reference. No
+wire format changed in the consolidation: envelope 0.2 (0.1 read),
+bundle/capability/session/sealed/binary/algorithms/Rosetta format
+1, schema set 1.8, error registry and algorithm registry ids,
+strengths, and statuses are exactly as in 2.9.0. Handshakes now
+advertise spec versions ["1.8", "3.0"] and current spec "3.0"; a
+2.x peer and a 3.0 peer negotiate spec 1.8 and exchange identical
+bytes on every wire surface. Migration v2.x to v3.0 is therefore:
+upgrade the package, keep every artifact, key, pin, ledger, store,
+and token; nothing is re-issued and no signature is invalidated.
+The only bytes that change are self-describing ones that name the
+version: handshake spec_version/versions, Rosetta manifest
+hum_version, and these essentials (archive format still 1).
+Surfaces consolidated in SPEC-v3.0: envelope and replies, manifest
+grammar and GBNF, canonical JSON and canonical binary, signing,
+identity, sealing, sessions (v1 and transcript-bound session-v2),
+capability tokens, algorithm registry and PQ negotiation, bundles
+and routing/custody, sandbox capability matrix, observability
+(OTLP/JSON, health), poly-verbiage codegen and compiled binaries,
+INFRAS testnet design layer, Rosetta archive, resource bounds,
+unknown-field rules, error/algorithm/schema/grammar registries,
+version negotiation and migration, conformance and hum-core.
+INFRAS remains design plus testnet prototype only: no token
+launch, no sale, no mainnet, no promise of value to anyone. Its
+ledger entries, Merkle proofs, commitments, nullifiers, metering
+hooks, and finality reporting are specified so a stranger can
+audit a testnet trace end to end; finality reporting is not
+consensus, and privacy is commitment privacy, not zero-knowledge
+proofs. Sandbox mechanisms are capability-detected per platform
+and fail closed when a required mechanism is unavailable;
+observability export is bounded, drop-counted, and never blocks a
+tool call, and health/readiness stays authenticated-by-design.
+
+HUM-CORE/1 STRANGER PRIMER: the smallest honest .hum peer. To
+reimplement hum-core from this archive alone, build in this order
+and prove each step against the examples section and, if you have
+them, the 110 hum-core conformance vectors (of 173 full):
+(1) Canonical JSON (primer section 7) and canonical binary
+(section 5 above): one value, one byte string, strict decoder.
+All 61 binary vectors are core; byte-exactness is the hard part.
+(2) Manifest parser for the four registers (.san/.kun/.chan/.hum)
+with round-trip rendering; manifests are data, never code.
+(3) Envelope validation in order: bounds, version (emit 0.2,
+accept 0.1/0.2, else bad_version), field shape, signature/
+identity/replay policy, tool lookup (unknown_tool). Defaults
+args {}, register .kun, base 9; cell 0..80 when present; unknown
+envelope fields must-ignore but signature-covered; argument
+validation lossless-coercion only, boolean is never an integer.
+(4) HMAC-SHA256 signing (sig over canonical JSON, sig_bin over
+domain-prefixed canonical binary), constant-time compare, refuse
+unsigned across a trust boundary (signature_error); identity
+records, fingerprint pinning, identity_changed refusal,
+revocation shape, nonce+timestamp replay guard. Ed25519 only
+from a real library; HMAC identity is the labelled weaker
+fallback. No hand-rolled cryptography, in core or anywhere.
+(5) The spine, with no core exemption: registered tools only,
+owner approval for every write (no approver, no write), audit
+every call/denial (cannot audit, refuse writes,
+audit_unavailable), fail closed with registered error codes,
+kill switch, defensive sentinel only inside your own harness.
+Execute read/write in .san/.kun; parse but refuse to execute
+.chan streaming and .hum composition. Refuse, never ignore,
+extensions you do not implement: sealed payloads, sessions,
+bundles, Rosetta, capability tokens, PQ/hybrid algorithm offers
+(classical ids only, below-floor/unknown/reserved refused).
+Enforce the section 10 bounds or tighter local caps with the same
+error codes, never looser for externally influenced input.
+Claim exactly what you proved: "hum-core/1 (SPEC 3.0), 110/110
+profile vectors" only when measured; never claim full .hum
+conformance (173/173) for a core peer.
+
+13. HARNESS ORCHESTRATION (v3.2.0)
+------------------------------------------
+SPEC-v3.2-harness.md is the additive harness profile beside the
+frozen SPEC-v3.0: SPEC_VERSION stays 3.0 and every pre-3.2 wire
+format is byte-unchanged. hum_harness.py coordinates registered
+agents and registered tools only -- no autonomous external
+action, task/signal/vote records are data never code, execution
+only through the owner's executor under the owner's spine.
+Agent records bind a name to a pinned identity fingerprint and
+are signed proof of possession. Delegated tasks carry a
+capability token narrowed by attenuation (scope, effects,
+registers, expiry, uses, depth only shrink), a budget deducted
+from the parent's remaining budget, and an expiry no later than
+the parent's. The task graph schedules deterministically
+(topological, lexicographic tie-break), refuses cycles, and
+blocks dependents of failed tasks without executing them.
+Results are signed attestation envelopes verified against the
+registered fingerprint; unsigned results never verify. The
+stigmergy signal board holds signed signals whose integer
+milliunit strength decays linearly over logical ticks (no wall
+clock); merge is verified set union and boards cross partitions
+inside DTN bundles. Quorum voting is m-of-n signed votes with
+equivocation detection: a voter signing two choices is excluded
+from the tally and both votes are kept as evidence -- attributable
+agreement, not Byzantine consensus. Every harness write needs
+owner approval, is audited by hash, and fails closed. Budgets
+are abstract accounting units; no token, sale, mainnet, or value
+promise is added by the harness.
+
+14. RECURSIVE SELF-IMPROVEMENT (v3.3.0)
+------------------------------------------
+SPEC-v3.3-evolve.md is the additive evolve profile beside the
+frozen SPEC-v3.0: SPEC_VERSION stays 3.0 and every pre-3.3 wire
+format is byte-unchanged. hum_evolve.py is the harness improving
+the harness inside the spine. Components (manifests, policies,
+prompts-as-data, tool registrations) are versioned data. A
+proposal is signed, capability-attenuated data -- never code --
+probed in a sandbox against a scored declarative task suite
+before approval is requested; only a stored passing probe lets
+apply ask. Apply and rollback are .san writes requiring owner
+approval, fail-closed: evolution never bypasses approval, never
+mints or widens a capability, and cannot redefine the reserved
+evolve.* surface. Proposer tokens cover evolve.propose only;
+budget and expiry are enforced via hum_harness delegation
+(attenuated token, deducted budget, narrowed expiry). Applied
+versions form an append-only hash-chained history; rollback to
+any prior version appends a new version with byte-identical
+component bytes, and tampered history refuses. Self-description
+(hum-self-description/1) generates the .hum manifest describing
+.hum itself -- tools, registers, capabilities, modules, error
+registry, schemas -- from the registries, drift-tested; a
+machine can handshake with itself and enumerate its own surface.
+No token, sale, mainnet, or value promise is added by evolution.
+
+15. DEPLOYMENT + DISASTER RECOVERY (v3.4.0)
+------------------------------------------
+SPEC-v3.4-deploy.md is the additive deploy profile beside the
+frozen SPEC-v3.0: SPEC_VERSION stays 3.0 and every pre-3.4 wire
+format is byte-unchanged. hum_deploy.py generates and validates
+deployment templates (minimal non-root Dockerfile fetching only
+its base image at build, hardened systemd unit, launchd plist;
+no personal paths, no baked secrets; rendering deploys nothing).
+hum backup produces a signed, hash-chained hum-backup/1 archive
+of machine state (state, manifest, audit ledger, encyclopedia);
+private identity files are excluded by design and named in the
+archive, so a backup is never a key-exfiltration format --
+restore without the owner re-supplying identity from their own
+vault yields the same state under a new identity, labelled, and
+peers re-pin out of band. Restore is an owner-approved write:
+tampered archives refuse before any byte lands, non-empty
+targets refuse without explicit force, files land atomically,
+and audit-ledger chain continuity is re-verified. Upgrade from
+v2.1-era artifacts runs the real migration translators with
+lossy steps reported; downgrade that would silently drop
+features refuses (downgrade_unsafe). The chaos drill suite
+(kill-mid-write, disk-full audit, clock jump, partition heal)
+measures the real code paths; runbook entries carry the
+measured outcomes. No token, sale, mainnet, or value promise is
+added by deployment maturity.
+
+16. LANGUAGE EXPANSION TIER (v3.5.0)
+-----------------------------------
+SPEC-v3.5-languages.md is the additive language profile beside
+the frozen SPEC-v3.0: SPEC_VERSION stays 3.0 and every pre-3.5
+wire format is byte-unchanged. docs/LANGUAGES.md is the tier
+table: Python reference; TypeScript/Go/Rust/C/C++ executed
+(binary codec 61/61 vectors each); PHP/Ruby/Solidity/HTML
+golden-or-declarative with toolchains absent on the build host,
+listed unavailable-with-reason by the conformance runner, never
+counted as pass. Ruby (owner direction: Ruby first) is a typed
+skeleton client over caller transport callables plus a canonical
+binary codec (sdk/ruby/hum_binary.rb) mirroring Python semantics
+and error codes; serialisation fails closed. Solidity/EVM is
+the first blockchain-imperative target: a contract interface
+plus an abstract spine-adapter contract where a .san write
+function never executes the write -- it records a pending
+request, owner approval is recorded on-chain (onlyOwner,
+capability never substitutes), and executeWrite requires that
+approval plus a capability check before the derived hook runs;
+the capability hook defaults to false, every call emits an
+audit event, and no function accepts or moves Ether or tokens.
+Planned blockchain-imperative languages (Move, Cairo, Vyper,
+Tact, Anchor, CosmWasm) follow the same spine-adapter pattern
+and claim nothing until implemented and measured. No token
+launch, sale, mainnet, or value promise is added by language
+expansion; INFRAS remains design/spec/testnet only.
+
+17. LANGUAGE EXPANSION BATCH 2 (v3.6.0)
+--------------------------------------
+SPEC-v3.6-languages.md is the additive profile for Move
+(Aptos-style module + spine resource; Sui's object model
+differs and no Sui claim is made), Vyper (contract; internal
+hooks fail closed, no inheritance), and Cairo (Starknet
+interface trait + contract module). SPEC_VERSION stays 3.0 and
+every pre-3.6 wire format is byte-unchanged. Each target
+follows the Solidity spine-adapter pattern: a .san write
+function never executes the write -- it records a pending
+request, owner approval is recorded in state (owner-only,
+capability never substitutes), and execute_write requires that
+approval plus a capability check before the operator hook
+runs; the capability hook defaults to false, every call emits
+an audit event, ownership transfer is two-step, and no
+function accepts or moves coins, Ether, tokens, or value. All
+three are golden/structure tested only on the build host (no
+Move, Vyper, or Cairo toolchain), listed
+unavailable-with-reason by the conformance runner, never
+counted as pass. Tact and Anchor remain planned
+and claim nothing. No token launch, sale, mainnet, or value
+promise is added; INFRAS remains design/spec/testnet only.
+
+18. LANGUAGE EXPANSION BATCH 3 (v3.7.0)
+--------------------------------------
+SPEC-v3.7-languages.md is the additive profile for CosmWasm
+(Rust entry points: instantiate/execute/query; ExecuteMsg one
+variant per tool plus spine variants, QueryMsg getters only).
+SPEC_VERSION stays 3.0 and every pre-3.7 wire format is
+byte-unchanged. Execute rejects attached funds outright; a
+.san write variant never executes the write -- it records a
+pending request, owner approval is recorded in state
+(owner-only, capability never substitutes), and ExecuteWrite
+requires that approval plus a capability check before the
+operator hook runs; the capability hook defaults to false,
+every execute emits an audit event, ownership transfer is
+two-step, reads run through execute so they are capability-
+checked and audit-logged, and no function accepts or moves
+tokens or value. Golden/structure tested only on the build
+host (no CosmWasm toolchain/deps), listed
+unavailable-with-reason by the conformance runner, never
+counted as pass. Tact and Anchor remain planned and claim
+nothing. No token launch, sale, mainnet, or value promise is
+added; INFRAS remains design/spec/testnet only.
 """
 
 # Section 11 is generated from the authoritative registry
@@ -545,14 +773,14 @@ quota_exceeded, store_full) with legitimate peers still served.
 # codes the code emits; a test asserts every registered code
 # appears here and no unregistered code is listed as registered.
 def _error_registry_section() -> str:
-    lines = ["", "11. ERROR CODE REGISTRY (v1.8, complete)",
+    lines = ["", "11. ERROR CODE REGISTRY (v3.0, complete)",
              "------------------------------------------",
              "Every structured code this build emits, generated from",
              "the registry. Branch on code, not prose. Retryable",
              "means retrying the same request later may succeed",
              "(transient conditions only). Meanings, retryability,",
-             "and emitting layer per code are in SPEC-v1.8.md",
-             "section 14; the code list itself is:"]
+             "and emitting layer per code are in SPEC-v3.0.md",
+             "section 18; the code list itself is:"]
     current = ""
     for code in ERROR_CODES:
         piece = code if not current else current + ", " + code
