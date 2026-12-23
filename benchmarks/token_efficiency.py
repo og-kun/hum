@@ -46,7 +46,8 @@ def main():
     print(f"{'dialect':<16}{'chars':>8}{'est. tokens':>14}{'vs .hum':>10}")
     base = report["hum_manifest"]["est_tokens"]
     for label in ("hum_manifest", "json_schema", "openai",
-                  "anthropic", "mcp"):
+                  "anthropic", "mcp", "openai_lossless",
+                  "anthropic_lossless", "mcp_lossless"):
         r = report[label]
         print(f"{label:<16}{r['chars']:>8}{r['est_tokens']:>14}"
               f"{r['est_tokens'] / base:>9.2f}x")

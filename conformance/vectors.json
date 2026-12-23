@@ -1,2953 +1,2953 @@
 {
-  "hum_conformance": "0.8",
-  "description": "Deterministic conformance vectors. All key material, signatures, and ciphertexts in the identity/revocation/sealed/session sections are clearly fake shape-only data; no real secret material. Shape-valid revocation records carry fake signatures (signature_valid: false). Capability vectors use clearly labelled test-only HMAC secrets (peer_secrets) that protect nothing. Algorithm vectors (v1.5) are deterministic negotiation/combiner/registry cases; no PQ primitive is invoked. Binary vectors (v1.6) pin the canonical binary encoding: value is JSON notation ($int/$float_bits/$bytes/$dict tags for values JSON cannot spell exactly), hex is the one canonical byte string; reject vectors must fail with the named code.",
-  "manifest": [
+ "hum_conformance": "0.8",
+ "description": "Deterministic conformance vectors. All key material, signatures, and ciphertexts in the identity/revocation/sealed/session sections are clearly fake shape-only data; no real secret material. Shape-valid revocation records carry fake signatures (signature_valid: false). Capability vectors use clearly labelled test-only HMAC secrets (peer_secrets) that protect nothing. Algorithm vectors (v1.5) are deterministic negotiation/combiner/registry cases; no PQ primitive is invoked. Binary vectors (v1.6) pin the canonical binary encoding: value is JSON notation ($int/$float_bits/$bytes/$dict tags for values JSON cannot spell exactly), hex is the one canonical byte string; reject vectors must fail with the named code.",
+ "manifest": [
+  {
+   "id": "registers",
+   "input": ".san relay(signal, to: comrads) { hold frequency }\n.kun build(ante) -> evolve\n.chan nurture(seed) -> grow\n.hum emerge(field) -> hum { recursive }\n",
+   "names": [
+    "relay",
+    "build",
+    "nurture",
+    "emerge"
+   ],
+   "registers": [
+    ".san",
+    ".kun",
+    ".chan",
+    ".hum"
+   ],
+   "round_trip": true
+  },
+  {
+   "id": "typed",
+   "input": ".kun fetch_signal(channel: string, limit: integer) -> array\n",
+   "names": [
+    "fetch_signal"
+   ],
+   "registers": [
+    ".kun"
+   ],
+   "round_trip": true,
+   "params": [
     {
-      "id": "registers",
-      "input": ".san relay(signal, to: comrads) { hold frequency }\n.kun build(ante) -> evolve\n.chan nurture(seed) -> grow\n.hum emerge(field) -> hum { recursive }\n",
-      "names": [
-        "relay",
-        "build",
-        "nurture",
-        "emerge"
-      ],
-      "registers": [
-        ".san",
-        ".kun",
-        ".chan",
-        ".hum"
-      ],
-      "round_trip": true
+     "name": "channel",
+     "type": "string"
     },
     {
-      "id": "typed",
-      "input": ".kun fetch_signal(channel: string, limit: integer) -> array\n",
-      "names": [
-        "fetch_signal"
-      ],
-      "registers": [
-        ".kun"
-      ],
-      "round_trip": true,
-      "params": [
-        {
-          "name": "channel",
-          "type": "string"
-        },
-        {
-          "name": "limit",
-          "type": "integer"
-        }
-      ]
-    },
-    {
-      "id": "invalid",
-      "input": "not a manifest line\n",
-      "error_code": "hum_error"
+     "name": "limit",
+     "type": "integer"
     }
-  ],
-  "envelope": [
-    {
-      "id": "v02-valid",
-      "envelope": {
-        "hum": "0.2",
-        "from": "machine-a",
-        "tool": "fetch_signal",
-        "args": {
-          "channel": "ante"
-        },
-        "register": ".kun",
-        "base": 9,
-        "cell": 27,
-        "identity": 0
-      },
-      "valid": true
+   ]
+  },
+  {
+   "id": "invalid",
+   "input": "not a manifest line\n",
+   "error_code": "hum_error"
+  }
+ ],
+ "envelope": [
+  {
+   "id": "v02-valid",
+   "envelope": {
+    "hum": "0.2",
+    "from": "machine-a",
+    "tool": "fetch_signal",
+    "args": {
+     "channel": "ante"
     },
-    {
-      "id": "v01-legacy",
-      "envelope": {
-        "hum": "0.1",
-        "from": "machine-a",
-        "tool": "fetch_signal",
-        "args": {},
-        "register": ".kun",
-        "base": 9
-      },
-      "valid": true
+    "register": ".kun",
+    "base": 9,
+    "cell": 27,
+    "identity": 0
+   },
+   "valid": true
+  },
+  {
+   "id": "v01-legacy",
+   "envelope": {
+    "hum": "0.1",
+    "from": "machine-a",
+    "tool": "fetch_signal",
+    "args": {},
+    "register": ".kun",
+    "base": 9
+   },
+   "valid": true
+  },
+  {
+   "id": "bad-version",
+   "envelope": {
+    "hum": "9.9",
+    "from": "a",
+    "tool": "t",
+    "args": {}
+   },
+   "valid": false,
+   "error_code": "bad_version"
+  },
+  {
+   "id": "bad-args",
+   "envelope": {
+    "hum": "0.2",
+    "from": "a",
+    "tool": "t",
+    "args": [
+     1,
+     2
+    ]
+   },
+   "valid": false,
+   "error_code": "bad_args"
+  },
+  {
+   "id": "bad-register",
+   "envelope": {
+    "hum": "0.2",
+    "from": "a",
+    "tool": "t",
+    "args": {},
+    "register": ".nope"
+   },
+   "valid": false,
+   "error_code": "bad_register"
+  },
+  {
+   "id": "bad-cell",
+   "envelope": {
+    "hum": "0.2",
+    "from": "a",
+    "tool": "t",
+    "args": {},
+    "cell": 81
+   },
+   "valid": false,
+   "error_code": "bad_cell"
+  },
+  {
+   "id": "v17-sender-too-long",
+   "envelope": {
+    "hum": "0.2",
+    "from": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "tool": "fetch_signal",
+    "args": {
+     "channel": "ante"
     },
-    {
-      "id": "bad-version",
-      "envelope": {
-        "hum": "9.9",
-        "from": "a",
-        "tool": "t",
-        "args": {}
-      },
-      "valid": false,
-      "error_code": "bad_version"
+    "register": ".kun",
+    "base": 9,
+    "cell": 27,
+    "identity": 0
+   },
+   "valid": false,
+   "error_code": "bad_field"
+  }
+ ],
+ "lattice": [
+  {
+   "intent": "read",
+   "substrate": "python",
+   "cell": 0
+  },
+  {
+   "intent": "quarantine",
+   "substrate": "ui",
+   "cell": 80
+  },
+  {
+   "intent": "compose",
+   "substrate": "stream",
+   "cell": 33
+  },
+  {
+   "intent": "write",
+   "substrate": "http",
+   "cell": 13
+  }
+ ],
+ "validation": [
+  {
+   "type": "integer",
+   "value": "42",
+   "result": 42
+  },
+  {
+   "type": "integer",
+   "value": true,
+   "error_code": "type_error"
+  },
+  {
+   "type": "array",
+   "value": [
+    1,
+    2
+   ],
+   "result": [
+    1,
+    2
+   ]
+  },
+  {
+   "type": "array",
+   "value": "nope",
+   "error_code": "type_error"
+  },
+  {
+   "type": "object",
+   "value": {
+    "a": 1
+   },
+   "result": {
+    "a": 1
+   }
+  },
+  {
+   "type": "boolean",
+   "value": "yes",
+   "result": true
+  },
+  {
+   "type": "boolean",
+   "value": "maybe",
+   "error_code": "type_error"
+  },
+  {
+   "type": "string",
+   "value": [
+    1
+   ],
+   "error_code": "type_error"
+  }
+ ],
+ "identity": [
+  {
+   "id": "fingerprint-ed25519",
+   "kind": "fingerprint",
+   "valid": true,
+   "backend": "ed25519-openssl",
+   "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593"
+  },
+  {
+   "id": "fingerprint-x25519",
+   "kind": "fingerprint",
+   "valid": true,
+   "backend": "x25519-openssl",
+   "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067"
+  },
+  {
+   "id": "fingerprint-wrong",
+   "kind": "fingerprint",
+   "valid": false,
+   "backend": "ed25519-openssl",
+   "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+   "id": "fingerprint-uppercase",
+   "kind": "fingerprint",
+   "valid": false,
+   "backend": "ed25519-openssl",
+   "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "CDC28E0615266C2A8E73775AA2B7DCC03143C1FC82475E321F5B1A25752C7593"
+  },
+  {
+   "id": "fingerprint-short",
+   "kind": "fingerprint",
+   "valid": false,
+   "backend": "ed25519-openssl",
+   "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+   "fingerprint": "cdc28e06"
+  },
+  {
+   "id": "record-ed25519",
+   "kind": "record",
+   "valid": true,
+   "record": {
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
+   }
+  },
+  {
+   "id": "record-hmac",
+   "kind": "record",
+   "valid": true,
+   "record": {
+    "name": "machine-b",
+    "backend": "hmac",
+    "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
+    "public_key": null
+   }
+  },
+  {
+   "id": "record-fingerprint-mismatch",
+   "kind": "record",
+   "valid": false,
+   "error_code": "bad_identity",
+   "record": {
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
+   }
+  },
+  {
+   "id": "record-bad-backend",
+   "kind": "record",
+   "valid": false,
+   "error_code": "bad_identity",
+   "record": {
+    "name": "machine-a",
+    "backend": "rsa",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
+   }
+  },
+  {
+   "id": "record-empty-name",
+   "kind": "record",
+   "valid": false,
+   "error_code": "bad_identity",
+   "record": {
+    "name": "",
+    "backend": "hmac",
+    "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
+    "public_key": null
+   }
+  },
+  {
+   "id": "record-short-fingerprint",
+   "kind": "record",
+   "valid": false,
+   "error_code": "bad_fingerprint",
+   "record": {
+    "name": "machine-b",
+    "backend": "hmac",
+    "fingerprint": "084b1cde7",
+    "public_key": null
+   }
+  }
+ ],
+ "revocation": [
+  {
+   "id": "self-ed25519-shape",
+   "valid": true,
+   "signature_valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "decommissioned (fake conformance record)",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "third-party-hmac-shape",
+   "valid": true,
+   "signature_valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-b",
+    "backend": "hmac",
+    "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
+    "public_key": null,
+    "reason": "",
+    "revoked_at": 1700000000.5,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "wrong-type",
+   "valid": false,
+   "record": {
+    "type": "rotation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "missing-sig",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
+   }
+  },
+  {
+   "id": "short-fingerprint",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e06",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "revoked-at-string",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": "yesterday",
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "revoked-at-negative",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": -1,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "bad-backend",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "rsa",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "reason-not-string",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": 42,
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  },
+  {
+   "id": "missing-issuer-fingerprint",
+   "valid": false,
+   "record": {
+    "type": "revocation",
+    "name": "machine-a",
+    "backend": "ed25519-openssl",
+    "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "reason": "fake",
+    "revoked_at": 1700000000,
+    "issuer": "machine-a",
+    "issuer_backend": "ed25519-openssl",
+    "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
+    "sig": "FAKE-SIGNATURE-NOT-REAL"
+   }
+  }
+ ],
+ "sealed": [
+  {
+   "id": "valid",
+   "valid": true,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "valid-short-ciphertext",
+   "valid": true,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-c",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "AA==",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "bad-alg",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "rot13",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "bad-version",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 2,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "empty-recipient",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "iv-wrong-length",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0O",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "tag-wrong-length",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg=="
+   }
+  },
+  {
+   "id": "ciphertext-not-base64",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "!!!not-base64!!!",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "id": "missing-tag",
+   "valid": false,
+   "error_code": "bad_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0"
+   }
+  },
+  {
+   "id": "v17-negative-padding-multiple",
+   "valid": false,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "recipient": "machine-b",
+    "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "iv": "AAECAwQFBgcICQoLDA0ODw==",
+    "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "padding": -4096
+   }
+  }
+ ],
+ "session": [
+  {
+   "id": "hello-valid",
+   "kind": "hello",
+   "valid": true,
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session",
+     "padding"
+    ]
+   }
+  },
+  {
+   "id": "hello-valid-no-capabilities",
+   "kind": "hello",
+   "valid": true,
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "fake-session-0002",
+    "from": "machine-b",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": []
+   }
+  },
+  {
+   "id": "hello-wrong-type",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-goodbye",
+    "v": 1,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session"
+    ]
+   }
+  },
+  {
+   "id": "hello-bad-version",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 2,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session"
+    ]
+   }
+  },
+  {
+   "id": "hello-version-bool",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": true,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session"
+    ]
+   }
+  },
+  {
+   "id": "hello-missing-session-id",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session"
+    ]
+   }
+  },
+  {
+   "id": "hello-empty-ephemeral-key",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "",
+    "capabilities": [
+     "sealed-session"
+    ]
+   }
+  },
+  {
+   "id": "hello-capabilities-not-list",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": "sealed-session"
+   }
+  },
+  {
+   "id": "hello-capability-not-string",
+   "kind": "hello",
+   "valid": false,
+   "error_code": "bad_session_hello",
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "fake-session-0001",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session",
+     42
+    ]
+   }
+  },
+  {
+   "id": "sealed-valid-first",
+   "kind": "sealed",
+   "valid": true,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-valid-later-epoch",
+   "kind": "sealed",
+   "valid": true,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 2,
+    "seq": 41,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 13
+   }
+  },
+  {
+   "id": "sealed-bad-alg",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-bad-version",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 2,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-negative-epoch",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": -1,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-seq-bool",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": true,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-iv-wrong-length",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "AAECAwQFBgcICQoLDA0O",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-tag-wrong-length",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg==",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-ciphertext-not-base64",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "!!!not-base64!!!",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "sealed-negative-padding",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": -1
+   }
+  },
+  {
+   "id": "sealed-padding-not-int",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": "AAAAAAAAAAAAAAAAAAAAAA=="
+   }
+  },
+  {
+   "id": "sealed-missing-session-id",
+   "kind": "sealed",
+   "valid": false,
+   "error_code": "bad_session_sealed",
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "v17-seq-overflow",
+   "kind": "sealed",
+   "valid": false,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 1180591620717411303424,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 0
+   }
+  },
+  {
+   "id": "v17-padding-overflow",
+   "kind": "sealed",
+   "valid": false,
+   "sealed": {
+    "v": 1,
+    "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
+    "session_id": "fake-session-0001",
+    "epoch": 0,
+    "seq": 0,
+    "iv": "EBESExQVFhcYGRobHB0eHw==",
+    "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
+    "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "padding": 1180591620717411303424
+   }
+  },
+  {
+   "id": "v17-session-id-too-long",
+   "kind": "hello",
+   "valid": false,
+   "hello": {
+    "type": "hum-session-hello",
+    "v": 1,
+    "session_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "from": "machine-a",
+    "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
+    "capabilities": [
+     "sealed-session",
+     "padding"
+    ]
+   }
+  }
+ ],
+ "bundle": [
+  {
+   "id": "bundle-valid",
+   "kind": "bundle",
+   "valid": true,
+   "bundle": {
+    "hum_bundle": "1",
+    "kind": "data",
+    "source": "earth",
+    "destination": "mars",
+    "created": {
+     "node": "earth",
+     "lamport": 1,
+     "vector": {
+      "earth": 1
+     }
     },
-    {
-      "id": "bad-args",
-      "envelope": {
-        "hum": "0.2",
-        "from": "a",
-        "tool": "t",
-        "args": [
-          1,
-          2
-        ]
-      },
-      "valid": false,
-      "error_code": "bad_args"
+    "lifetime": {
+     "max_hops": 16,
+     "max_age": 10000
     },
-    {
-      "id": "bad-register",
-      "envelope": {
-        "hum": "0.2",
-        "from": "a",
-        "tool": "t",
-        "args": {},
-        "register": ".nope"
-      },
-      "valid": false,
-      "error_code": "bad_register"
+    "priority": "normal",
+    "custody": true,
+    "payload": {
+     "hum": "0.2",
+     "from": "earth",
+     "tool": "fetch_signal",
+     "args": {
+      "channel": "ante"
+     },
+     "register": ".kun",
+     "base": 9
     },
-    {
-      "id": "bad-cell",
-      "envelope": {
-        "hum": "0.2",
-        "from": "a",
-        "tool": "t",
-        "args": {},
-        "cell": 81
-      },
-      "valid": false,
-      "error_code": "bad_cell"
+    "payload_size": 103,
+    "fragment": null,
+    "hops_remaining": 16,
+    "age": 0,
+    "custodian": "earth",
+    "wall_hint": null,
+    "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
+   }
+  },
+  {
+   "id": "bundle-fragment-valid",
+   "kind": "bundle",
+   "valid": true,
+   "bundle": {
+    "hum_bundle": "1",
+    "kind": "fragment",
+    "source": "earth",
+    "destination": "mars",
+    "created": {
+     "node": "earth",
+     "lamport": 1,
+     "vector": {
+      "earth": 1
+     }
     },
-    {
-      "id": "v17-sender-too-long",
-      "envelope": {
-        "hum": "0.2",
-        "from": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-        "tool": "fetch_signal",
-        "args": {
-          "channel": "ante"
-        },
-        "register": ".kun",
-        "base": 9,
-        "cell": 27,
-        "identity": 0
+    "lifetime": {
+     "max_hops": 16,
+     "max_age": 10000
+    },
+    "priority": "normal",
+    "custody": true,
+    "payload": null,
+    "payload_size": 0,
+    "fragment": {
+     "of": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f",
+     "index": 0,
+     "count": 2,
+     "offset": 0,
+     "total_size": 103,
+     "payload_hash": "e5b1b5c1ed670d878a16cf229e861d563a04d85ed13ccf0a1d04aec02176614c",
+     "fragment_hash": "a9a9f36abdaa4da3db84c9eea291eaee5e1c96d628f6c4eb89ed652a91ae8d4a",
+     "data": "eyJhcmdzIjp7ImNoYW5uZWwiOiJhbnRlIn0sImJhc2UiOjksImZyb20iOiJlYXJ0aCIsImh1bSI6IjAuMiIsIg==",
+     "original": {
+      "kind": "data",
+      "source": "earth",
+      "destination": "mars",
+      "created": {
+       "node": "earth",
+       "lamport": 1,
+       "vector": {
+        "earth": 1
+       }
       },
-      "valid": false,
-      "error_code": "bad_field"
+      "lifetime": {
+       "max_hops": 16,
+       "max_age": 10000
+      },
+      "priority": "normal",
+      "custody": true,
+      "payload_size": 103
+     }
+    },
+    "hops_remaining": 16,
+    "age": 0,
+    "custodian": "earth",
+    "wall_hint": null,
+    "bundle_id": "6fc0d60c810e300af72280592af34ddb81b4fb15f9405edab5773b0098b9ef74"
+   }
+  },
+  {
+   "id": "bundle-tampered-payload",
+   "kind": "bundle",
+   "valid": false,
+   "error_code": "bundle_tampered",
+   "bundle": {
+    "hum_bundle": "1",
+    "kind": "data",
+    "source": "earth",
+    "destination": "mars",
+    "created": {
+     "node": "earth",
+     "lamport": 1,
+     "vector": {
+      "earth": 1
+     }
+    },
+    "lifetime": {
+     "max_hops": 16,
+     "max_age": 10000
+    },
+    "priority": "normal",
+    "custody": true,
+    "payload": {
+     "hum": "0.2",
+     "from": "earth",
+     "tool": "fetch_signal",
+     "args": {
+      "channel": "evil"
+     },
+     "register": ".kun",
+     "base": 9
+    },
+    "payload_size": 103,
+    "fragment": null,
+    "hops_remaining": 16,
+    "age": 0,
+    "custodian": "earth",
+    "wall_hint": null,
+    "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
+   }
+  },
+  {
+   "id": "bundle-bad-version",
+   "kind": "bundle",
+   "valid": false,
+   "error_code": "bad_bundle_version",
+   "bundle": {
+    "hum_bundle": "99",
+    "kind": "data",
+    "source": "earth",
+    "destination": "mars",
+    "created": {
+     "node": "earth",
+     "lamport": 1,
+     "vector": {
+      "earth": 1
+     }
+    },
+    "lifetime": {
+     "max_hops": 16,
+     "max_age": 10000
+    },
+    "priority": "normal",
+    "custody": true,
+    "payload": {
+     "hum": "0.2",
+     "from": "earth",
+     "tool": "fetch_signal",
+     "args": {
+      "channel": "ante"
+     },
+     "register": ".kun",
+     "base": 9
+    },
+    "payload_size": 103,
+    "fragment": null,
+    "hops_remaining": 16,
+    "age": 0,
+    "custodian": "earth",
+    "wall_hint": null,
+    "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
+   }
+  },
+  {
+   "id": "bundle-bad-priority",
+   "kind": "bundle",
+   "valid": false,
+   "error_code": "bad_bundle",
+   "bundle": {
+    "hum_bundle": "1",
+    "kind": "data",
+    "source": "earth",
+    "destination": "mars",
+    "created": {
+     "node": "earth",
+     "lamport": 1,
+     "vector": {
+      "earth": 1
+     }
+    },
+    "lifetime": {
+     "max_hops": 16,
+     "max_age": 10000
+    },
+    "priority": "urgent-ish",
+    "custody": true,
+    "payload": {
+     "hum": "0.2",
+     "from": "earth",
+     "tool": "fetch_signal",
+     "args": {
+      "channel": "ante"
+     },
+     "register": ".kun",
+     "base": 9
+    },
+    "payload_size": 103,
+    "fragment": null,
+    "hops_remaining": 16,
+    "age": 0,
+    "custodian": "earth",
+    "wall_hint": null,
+    "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
+   }
+  },
+  {
+   "id": "vector-clock-concurrent",
+   "kind": "vector-clock",
+   "a": {
+    "earth": 2
+   },
+   "b": {
+    "mars": 1
+   },
+   "expect": "concurrent"
+  },
+  {
+   "id": "vector-clock-before",
+   "kind": "vector-clock",
+   "a": {
+    "earth": 1,
+    "mars": 1
+   },
+   "b": {
+    "earth": 2,
+    "mars": 1
+   },
+   "expect": "before"
+  },
+  {
+   "id": "lamport-order-tiebreak",
+   "kind": "lamport-order",
+   "a": {
+    "node": "a-node",
+    "lamport": 3
+   },
+   "b": {
+    "node": "b-node",
+    "lamport": 3
+   },
+   "expect": "before"
+  }
+ ],
+ "rosetta": [
+  {
+   "id": "empty-archive",
+   "kind": "create-verify",
+   "entries": {},
+   "archive_sha256": "e254d2bd963bb6218fd06f4302f8f44b20bd1a15551a10f20f98068b0cc7b8ed"
+  },
+  {
+   "id": "single-entry",
+   "kind": "create-verify",
+   "entries": {
+    "a.txt": "hello"
+   },
+   "archive_sha256": "a8a3fb0ab0bf7e03974274d69b946d28e474c958310044d14099ac3c2007d6e7"
+  },
+  {
+   "id": "manifest-and-note",
+   "kind": "create-verify",
+   "entries": {
+    "manifest.hum": ".kun fetch(channel: string) -> array\n",
+    "note.txt": "ante"
+   },
+   "archive_sha256": "31f8157647c9f79f7eaa1ac1fe87a52988da5e30572ebc8a29e051d25f6ae640"
+  },
+  {
+   "id": "primer-numeric",
+   "kind": "primer-numeric",
+   "text": "HUM",
+   "numeric": "072085077"
+  },
+  {
+   "id": "xor-parity",
+   "kind": "parity",
+   "data_hex": "4142434445464748",
+   "block_size": 4,
+   "parity_hex": "0404040c"
+  },
+  {
+   "id": "truncated",
+   "kind": "reject-truncated",
+   "entries": {
+    "a.txt": "hello"
+   },
+   "cut": 1000,
+   "error_code": "truncated_archive"
+  },
+  {
+   "id": "parity-repair",
+   "kind": "repair",
+   "entries": {
+    "a.txt": "hello world hello"
+   },
+   "entry": "a.txt",
+   "flip_offset": 3
+  },
+  {
+   "id": "primer-numeric-newline",
+   "kind": "primer-numeric",
+   "text": "A\n",
+   "numeric": "065010"
+  }
+ ],
+ "capability": [
+  {
+   "id": "root-allow",
+   "chain": [
+    {
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
+      },
+      {
+       "kind": "expires_logical",
+       "value": 100
+      },
+      {
+       "kind": "max_depth",
+       "value": 2
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
+      }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
     }
-  ],
-  "lattice": [
-    {
-      "intent": "read",
-      "substrate": "python",
-      "cell": 0
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "intent": "quarantine",
-      "substrate": "ui",
-      "cell": 80
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "intent": "compose",
-      "substrate": "stream",
-      "cell": 33
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
     },
-    {
-      "intent": "write",
-      "substrate": "http",
-      "cell": 13
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
     }
-  ],
-  "validation": [
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": true,
+    "code": "allowed"
+   }
+  },
+  {
+   "id": "attenuated-allow",
+   "chain": [
     {
-      "type": "integer",
-      "value": "42",
-      "result": 42
-    },
-    {
-      "type": "integer",
-      "value": true,
-      "error_code": "type_error"
-    },
-    {
-      "type": "array",
-      "value": [
-        1,
-        2
-      ],
-      "result": [
-        1,
-        2
-      ]
-    },
-    {
-      "type": "array",
-      "value": "nope",
-      "error_code": "type_error"
-    },
-    {
-      "type": "object",
-      "value": {
-        "a": 1
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
       },
-      "result": {
-        "a": 1
+      {
+       "kind": "expires_logical",
+       "value": 100
+      },
+      {
+       "kind": "max_depth",
+       "value": 2
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
       }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
     },
     {
-      "type": "boolean",
-      "value": "yes",
-      "result": true
-    },
-    {
-      "type": "boolean",
-      "value": "maybe",
-      "error_code": "type_error"
-    },
-    {
-      "type": "string",
-      "value": [
-        1
-      ],
-      "error_code": "type_error"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000002",
+     "issuer": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "subject": {
+      "name": "bob",
+      "backend": "hmac",
+      "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.temperature"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 5
+      },
+      {
+       "kind": "expires_logical",
+       "value": 80
+      },
+      {
+       "kind": "max_depth",
+       "value": 1
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
+      }
+     ],
+     "parent": {
+      "token_id": "00000000000000000000000000000001",
+      "hash": "858b6bd79ec70a3138f3e70a7646f5ce398267eaeeeefd2a7eae88a9e98a0ba1"
+     },
+     "wall_hint": null,
+     "sig": "9a9e2b74d2a874d64485ad33fc0ecf8ea9c5f35b2d71a39a65341e0089cd00ca"
     }
-  ],
-  "identity": [
-    {
-      "id": "fingerprint-ed25519",
-      "kind": "fingerprint",
-      "valid": true,
-      "backend": "ed25519-openssl",
-      "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-      "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593"
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "fingerprint-x25519",
-      "kind": "fingerprint",
-      "valid": true,
-      "backend": "x25519-openssl",
-      "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-      "fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067"
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "id": "fingerprint-wrong",
-      "kind": "fingerprint",
-      "valid": false,
-      "backend": "ed25519-openssl",
-      "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-      "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
+    "presenter": {
+     "name": "bob",
+     "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
     },
-    {
-      "id": "fingerprint-uppercase",
-      "kind": "fingerprint",
-      "valid": false,
-      "backend": "ed25519-openssl",
-      "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-      "fingerprint": "CDC28E0615266C2A8E73775AA2B7DCC03143C1FC82475E321F5B1A25752C7593"
-    },
-    {
-      "id": "fingerprint-short",
-      "kind": "fingerprint",
-      "valid": false,
-      "backend": "ed25519-openssl",
-      "public_material": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-      "fingerprint": "cdc28e06"
-    },
-    {
-      "id": "record-ed25519",
-      "kind": "record",
-      "valid": true,
-      "record": {
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
-      }
-    },
-    {
-      "id": "record-hmac",
-      "kind": "record",
-      "valid": true,
-      "record": {
-        "name": "machine-b",
-        "backend": "hmac",
-        "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
-        "public_key": null
-      }
-    },
-    {
-      "id": "record-fingerprint-mismatch",
-      "kind": "record",
-      "valid": false,
-      "error_code": "bad_identity",
-      "record": {
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
-      }
-    },
-    {
-      "id": "record-bad-backend",
-      "kind": "record",
-      "valid": false,
-      "error_code": "bad_identity",
-      "record": {
-        "name": "machine-a",
-        "backend": "rsa",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
-      }
-    },
-    {
-      "id": "record-empty-name",
-      "kind": "record",
-      "valid": false,
-      "error_code": "bad_identity",
-      "record": {
-        "name": "",
-        "backend": "hmac",
-        "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
-        "public_key": null
-      }
-    },
-    {
-      "id": "record-short-fingerprint",
-      "kind": "record",
-      "valid": false,
-      "error_code": "bad_fingerprint",
-      "record": {
-        "name": "machine-b",
-        "backend": "hmac",
-        "fingerprint": "084b1cde7",
-        "public_key": null
-      }
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "856c46a0889485acb10f268d4dd9652a15e501deabb3e7bc8f18b55642f17368"
     }
-  ],
-  "revocation": [
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": true,
+    "code": "allowed"
+   }
+  },
+  {
+   "id": "widening-scope-deny",
+   "chain": [
     {
-      "id": "self-ed25519-shape",
-      "valid": true,
-      "signature_valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "decommissioned (fake conformance record)",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
+      },
+      {
+       "kind": "expires_logical",
+       "value": 100
+      },
+      {
+       "kind": "max_depth",
+       "value": 2
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
       }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
     },
     {
-      "id": "third-party-hmac-shape",
-      "valid": true,
-      "signature_valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-b",
-        "backend": "hmac",
-        "fingerprint": "084b1cde782c6b176b6bee9ba156ed23d7682ce8a0889ec1451dbc826e44410a",
-        "public_key": null,
-        "reason": "",
-        "revoked_at": 1700000000.5,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000003",
+     "issuer": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "subject": {
+      "name": "bob",
+      "backend": "hmac",
+      "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "admin.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
+      },
+      {
+       "kind": "expires_logical",
+       "value": 100
+      },
+      {
+       "kind": "max_depth",
+       "value": 1
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
       }
-    },
-    {
-      "id": "wrong-type",
-      "valid": false,
-      "record": {
-        "type": "rotation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "missing-sig",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n"
-      }
-    },
-    {
-      "id": "short-fingerprint",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e06",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "revoked-at-string",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": "yesterday",
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "revoked-at-negative",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": -1,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "bad-backend",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "rsa",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "reason-not-string",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": 42,
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
-    },
-    {
-      "id": "missing-issuer-fingerprint",
-      "valid": false,
-      "record": {
-        "type": "revocation",
-        "name": "machine-a",
-        "backend": "ed25519-openssl",
-        "fingerprint": "cdc28e0615266c2a8e73775aa2b7dcc03143c1fc82475e321f5b1a25752c7593",
-        "public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "reason": "fake",
-        "revoked_at": 1700000000,
-        "issuer": "machine-a",
-        "issuer_backend": "ed25519-openssl",
-        "issuer_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-PUBLIC-MATERIAL-NOT-A-REAL-KEY\n-----END PUBLIC KEY-----\n",
-        "sig": "FAKE-SIGNATURE-NOT-REAL"
-      }
+     ],
+     "parent": {
+      "token_id": "00000000000000000000000000000001",
+      "hash": "858b6bd79ec70a3138f3e70a7646f5ce398267eaeeeefd2a7eae88a9e98a0ba1"
+     },
+     "wall_hint": null,
+     "sig": "510bd34f4cd012f9a63e9835d42c1c8cddbccbe398693037ae8e86476ab3f331"
     }
-  ],
-  "sealed": [
-    {
-      "id": "valid",
-      "valid": true,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "valid-short-ciphertext",
-      "valid": true,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-c",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "AA==",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "id": "bad-alg",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "rot13",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
+    "presenter": {
+     "name": "bob",
+     "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
     },
-    {
-      "id": "bad-version",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 2,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
-    },
-    {
-      "id": "empty-recipient",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
-    },
-    {
-      "id": "iv-wrong-length",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0O",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
-    },
-    {
-      "id": "tag-wrong-length",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg=="
-      }
-    },
-    {
-      "id": "ciphertext-not-base64",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "!!!not-base64!!!",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-      }
-    },
-    {
-      "id": "missing-tag",
-      "valid": false,
-      "error_code": "bad_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0"
-      }
-    },
-    {
-      "id": "v17-negative-padding-multiple",
-      "valid": false,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "recipient": "machine-b",
-        "recipient_fingerprint": "4faca41661eb60e672a15c4b2dace9d44ff9697ecb128f59caed5d1b18d70067",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "iv": "AAECAwQFBgcICQoLDA0ODw==",
-        "ciphertext": "ZmFrZS1jaXBoZXJ0ZXh0",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-        "padding": -4096
-      }
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "b8dc462b651e720a52cdc0d4677cea8642e339c2428c4cbf59ab5c6dbc049b01"
     }
-  ],
-  "session": [
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "widening_scope"
+   }
+  },
+  {
+   "id": "expired-deny",
+   "chain": [
     {
-      "id": "hello-valid",
-      "kind": "hello",
-      "valid": true,
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session",
-          "padding"
-        ]
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
+      },
+      {
+       "kind": "expires_logical",
+       "value": 100
+      },
+      {
+       "kind": "max_depth",
+       "value": 2
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
       }
-    },
-    {
-      "id": "hello-valid-no-capabilities",
-      "kind": "hello",
-      "valid": true,
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "fake-session-0002",
-        "from": "machine-b",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": []
-      }
-    },
-    {
-      "id": "hello-wrong-type",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-goodbye",
-        "v": 1,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session"
-        ]
-      }
-    },
-    {
-      "id": "hello-bad-version",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 2,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session"
-        ]
-      }
-    },
-    {
-      "id": "hello-version-bool",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": true,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session"
-        ]
-      }
-    },
-    {
-      "id": "hello-missing-session-id",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session"
-        ]
-      }
-    },
-    {
-      "id": "hello-empty-ephemeral-key",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "",
-        "capabilities": [
-          "sealed-session"
-        ]
-      }
-    },
-    {
-      "id": "hello-capabilities-not-list",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": "sealed-session"
-      }
-    },
-    {
-      "id": "hello-capability-not-string",
-      "kind": "hello",
-      "valid": false,
-      "error_code": "bad_session_hello",
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "fake-session-0001",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session",
-          42
-        ]
-      }
-    },
-    {
-      "id": "sealed-valid-first",
-      "kind": "sealed",
-      "valid": true,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-valid-later-epoch",
-      "kind": "sealed",
-      "valid": true,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 2,
-        "seq": 41,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 13
-      }
-    },
-    {
-      "id": "sealed-bad-alg",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-bad-version",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 2,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-negative-epoch",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": -1,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-seq-bool",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": true,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-iv-wrong-length",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "AAECAwQFBgcICQoLDA0O",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-tag-wrong-length",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg==",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-ciphertext-not-base64",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "!!!not-base64!!!",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "sealed-negative-padding",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": -1
-      }
-    },
-    {
-      "id": "sealed-padding-not-int",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": "AAAAAAAAAAAAAAAAAAAAAA=="
-      }
-    },
-    {
-      "id": "sealed-missing-session-id",
-      "kind": "sealed",
-      "valid": false,
-      "error_code": "bad_session_sealed",
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "v17-seq-overflow",
-      "kind": "sealed",
-      "valid": false,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 1180591620717411303424,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 0
-      }
-    },
-    {
-      "id": "v17-padding-overflow",
-      "kind": "sealed",
-      "valid": false,
-      "sealed": {
-        "v": 1,
-        "alg": "x25519-session-hkdf-sha256-aes256ctr-hmacsha256",
-        "session_id": "fake-session-0001",
-        "epoch": 0,
-        "seq": 0,
-        "iv": "EBESExQVFhcYGRobHB0eHw==",
-        "ciphertext": "ZmFrZS1zZXNzaW9uLWNpcGhlcnRleHQ=",
-        "tag": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
-        "padding": 1180591620717411303424
-      }
-    },
-    {
-      "id": "v17-session-id-too-long",
-      "kind": "hello",
-      "valid": false,
-      "hello": {
-        "type": "hum-session-hello",
-        "v": 1,
-        "session_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-        "from": "machine-a",
-        "ephemeral_public_key": "-----BEGIN PUBLIC KEY-----\nFAKE-CONFORMANCE-X25519-PUBLIC-MATERIAL\n-----END PUBLIC KEY-----\n",
-        "capabilities": [
-          "sealed-session",
-          "padding"
-        ]
-      }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
     }
-  ],
-  "bundle": [
-    {
-      "id": "bundle-valid",
-      "kind": "bundle",
-      "valid": true,
-      "bundle": {
-        "hum_bundle": "1",
-        "kind": "data",
-        "source": "earth",
-        "destination": "mars",
-        "created": {
-          "node": "earth",
-          "lamport": 1,
-          "vector": {
-            "earth": 1
-          }
-        },
-        "lifetime": {
-          "max_hops": 16,
-          "max_age": 10000
-        },
-        "priority": "normal",
-        "custody": true,
-        "payload": {
-          "hum": "0.2",
-          "from": "earth",
-          "tool": "fetch_signal",
-          "args": {
-            "channel": "ante"
-          },
-          "register": ".kun",
-          "base": 9
-        },
-        "payload_size": 103,
-        "fragment": null,
-        "hops_remaining": 16,
-        "age": 0,
-        "custodian": "earth",
-        "wall_hint": null,
-        "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
-      }
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "bundle-fragment-valid",
-      "kind": "bundle",
-      "valid": true,
-      "bundle": {
-        "hum_bundle": "1",
-        "kind": "fragment",
-        "source": "earth",
-        "destination": "mars",
-        "created": {
-          "node": "earth",
-          "lamport": 1,
-          "vector": {
-            "earth": 1
-          }
-        },
-        "lifetime": {
-          "max_hops": 16,
-          "max_age": 10000
-        },
-        "priority": "normal",
-        "custody": true,
-        "payload": null,
-        "payload_size": 0,
-        "fragment": {
-          "of": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f",
-          "index": 0,
-          "count": 2,
-          "offset": 0,
-          "total_size": 103,
-          "payload_hash": "e5b1b5c1ed670d878a16cf229e861d563a04d85ed13ccf0a1d04aec02176614c",
-          "fragment_hash": "a9a9f36abdaa4da3db84c9eea291eaee5e1c96d628f6c4eb89ed652a91ae8d4a",
-          "data": "eyJhcmdzIjp7ImNoYW5uZWwiOiJhbnRlIn0sImJhc2UiOjksImZyb20iOiJlYXJ0aCIsImh1bSI6IjAuMiIsIg==",
-          "original": {
-            "kind": "data",
-            "source": "earth",
-            "destination": "mars",
-            "created": {
-              "node": "earth",
-              "lamport": 1,
-              "vector": {
-                "earth": 1
-              }
-            },
-            "lifetime": {
-              "max_hops": 16,
-              "max_age": 10000
-            },
-            "priority": "normal",
-            "custody": true,
-            "payload_size": 103
-          }
-        },
-        "hops_remaining": 16,
-        "age": 0,
-        "custodian": "earth",
-        "wall_hint": null,
-        "bundle_id": "6fc0d60c810e300af72280592af34ddb81b4fb15f9405edab5773b0098b9ef74"
-      }
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "id": "bundle-tampered-payload",
-      "kind": "bundle",
-      "valid": false,
-      "error_code": "bundle_tampered",
-      "bundle": {
-        "hum_bundle": "1",
-        "kind": "data",
-        "source": "earth",
-        "destination": "mars",
-        "created": {
-          "node": "earth",
-          "lamport": 1,
-          "vector": {
-            "earth": 1
-          }
-        },
-        "lifetime": {
-          "max_hops": 16,
-          "max_age": 10000
-        },
-        "priority": "normal",
-        "custody": true,
-        "payload": {
-          "hum": "0.2",
-          "from": "earth",
-          "tool": "fetch_signal",
-          "args": {
-            "channel": "evil"
-          },
-          "register": ".kun",
-          "base": 9
-        },
-        "payload_size": 103,
-        "fragment": null,
-        "hops_remaining": 16,
-        "age": 0,
-        "custodian": "earth",
-        "wall_hint": null,
-        "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
-      }
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
     },
-    {
-      "id": "bundle-bad-version",
-      "kind": "bundle",
-      "valid": false,
-      "error_code": "bad_bundle_version",
-      "bundle": {
-        "hum_bundle": "99",
-        "kind": "data",
-        "source": "earth",
-        "destination": "mars",
-        "created": {
-          "node": "earth",
-          "lamport": 1,
-          "vector": {
-            "earth": 1
-          }
-        },
-        "lifetime": {
-          "max_hops": 16,
-          "max_age": 10000
-        },
-        "priority": "normal",
-        "custody": true,
-        "payload": {
-          "hum": "0.2",
-          "from": "earth",
-          "tool": "fetch_signal",
-          "args": {
-            "channel": "ante"
-          },
-          "register": ".kun",
-          "base": 9
-        },
-        "payload_size": 103,
-        "fragment": null,
-        "hops_remaining": 16,
-        "age": 0,
-        "custodian": "earth",
-        "wall_hint": null,
-        "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
-      }
-    },
-    {
-      "id": "bundle-bad-priority",
-      "kind": "bundle",
-      "valid": false,
-      "error_code": "bad_bundle",
-      "bundle": {
-        "hum_bundle": "1",
-        "kind": "data",
-        "source": "earth",
-        "destination": "mars",
-        "created": {
-          "node": "earth",
-          "lamport": 1,
-          "vector": {
-            "earth": 1
-          }
-        },
-        "lifetime": {
-          "max_hops": 16,
-          "max_age": 10000
-        },
-        "priority": "urgent-ish",
-        "custody": true,
-        "payload": {
-          "hum": "0.2",
-          "from": "earth",
-          "tool": "fetch_signal",
-          "args": {
-            "channel": "ante"
-          },
-          "register": ".kun",
-          "base": 9
-        },
-        "payload_size": 103,
-        "fragment": null,
-        "hops_remaining": 16,
-        "age": 0,
-        "custodian": "earth",
-        "wall_hint": null,
-        "bundle_id": "4aa86b6f1ac895a762ad37bfca2b10c61d77a48caa3b16a2cb79a96fcd90558f"
-      }
-    },
-    {
-      "id": "vector-clock-concurrent",
-      "kind": "vector-clock",
-      "a": {
-        "earth": 2
-      },
-      "b": {
-        "mars": 1
-      },
-      "expect": "concurrent"
-    },
-    {
-      "id": "vector-clock-before",
-      "kind": "vector-clock",
-      "a": {
-        "earth": 1,
-        "mars": 1
-      },
-      "b": {
-        "earth": 2,
-        "mars": 1
-      },
-      "expect": "before"
-    },
-    {
-      "id": "lamport-order-tiebreak",
-      "kind": "lamport-order",
-      "a": {
-        "node": "a-node",
-        "lamport": 3
-      },
-      "b": {
-        "node": "b-node",
-        "lamport": 3
-      },
-      "expect": "before"
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "24e8800849ce9e763ebf2f63593fb9c9ae217e375e23760cad33b4b4ee2da5ae"
     }
-  ],
-  "rosetta": [
+   },
+   "logical_now": 101,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "expired"
+   }
+  },
+  {
+   "id": "audience-mismatch-deny",
+   "chain": [
     {
-      "id": "empty-archive",
-      "kind": "create-verify",
-      "entries": {},
-      "archive_sha256": "700bee71ff50079257ef63dc774171e2f782d794e22e8bec8f14fb26c4aaf0d1"
-    },
-    {
-      "id": "single-entry",
-      "kind": "create-verify",
-      "entries": {
-        "a.txt": "hello"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
       },
-      "archive_sha256": "35d30012ea4bc8c507c14454d23ca5635733af7bb512534de402813f494e5e40"
-    },
-    {
-      "id": "manifest-and-note",
-      "kind": "create-verify",
-      "entries": {
-        "manifest.hum": ".kun fetch(channel: string) -> array\n",
-        "note.txt": "ante"
+      {
+       "kind": "expires_logical",
+       "value": 100
       },
-      "archive_sha256": "8644563d1ad941462d165d6e09fed9c3f569bbe91cb18c55957dba96fc6b44b5"
-    },
-    {
-      "id": "primer-numeric",
-      "kind": "primer-numeric",
-      "text": "HUM",
-      "numeric": "072085077"
-    },
-    {
-      "id": "xor-parity",
-      "kind": "parity",
-      "data_hex": "4142434445464748",
-      "block_size": 4,
-      "parity_hex": "0404040c"
-    },
-    {
-      "id": "truncated",
-      "kind": "reject-truncated",
-      "entries": {
-        "a.txt": "hello"
+      {
+       "kind": "max_depth",
+       "value": 2
       },
-      "cut": 1000,
-      "error_code": "truncated_archive"
-    },
-    {
-      "id": "parity-repair",
-      "kind": "repair",
-      "entries": {
-        "a.txt": "hello world hello"
-      },
-      "entry": "a.txt",
-      "flip_offset": 3
-    },
-    {
-      "id": "primer-numeric-newline",
-      "kind": "primer-numeric",
-      "text": "A\n",
-      "numeric": "065010"
+      {
+       "kind": "max_uses",
+       "value": 10
+      }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
     }
-  ],
-  "capability": [
-    {
-      "id": "root-allow",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": true,
-        "code": "allowed"
-      }
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "attenuated-allow",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        },
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000002",
-          "issuer": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "subject": {
-            "name": "bob",
-            "backend": "hmac",
-            "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.temperature"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 5
-            },
-            {
-              "kind": "expires_logical",
-              "value": 80
-            },
-            {
-              "kind": "max_depth",
-              "value": 1
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": {
-            "token_id": "00000000000000000000000000000001",
-            "hash": "858b6bd79ec70a3138f3e70a7646f5ce398267eaeeeefd2a7eae88a9e98a0ba1"
-          },
-          "wall_hint": null,
-          "sig": "9a9e2b74d2a874d64485ad33fc0ecf8ea9c5f35b2d71a39a65341e0089cd00ca"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "bob",
-          "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "856c46a0889485acb10f268d4dd9652a15e501deabb3e7bc8f18b55642f17368"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": true,
-        "code": "allowed"
-      }
+    "audience": {
+     "name": "aud",
+     "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
     },
-    {
-      "id": "widening-scope-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        },
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000003",
-          "issuer": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "subject": {
-            "name": "bob",
-            "backend": "hmac",
-            "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "admin.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 1
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": {
-            "token_id": "00000000000000000000000000000001",
-            "hash": "858b6bd79ec70a3138f3e70a7646f5ce398267eaeeeefd2a7eae88a9e98a0ba1"
-          },
-          "wall_hint": null,
-          "sig": "510bd34f4cd012f9a63e9835d42c1c8cddbccbe398693037ae8e86476ab3f331"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "bob",
-          "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "b8dc462b651e720a52cdc0d4677cea8642e339c2428c4cbf59ab5c6dbc049b01"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "widening_scope"
-      }
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
     },
-    {
-      "id": "expired-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "24e8800849ce9e763ebf2f63593fb9c9ae217e375e23760cad33b4b4ee2da5ae"
-        }
-      },
-      "logical_now": 101,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "expired"
-      }
-    },
-    {
-      "id": "audience-mismatch-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "f803ca90f3d7533db7a3a0bce6b806d2c5e8fa58910b6a57ee64acccd0f604da"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "86da4ddc6366296e23a254a4c0d6e035f3205a57b6b790855ea47c964b629c0f"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "audience_mismatch"
-      }
-    },
-    {
-      "id": "unknown-caveat-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000004",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            },
-            {
-              "kind": "teleport",
-              "value": 1
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "642c593885b37229775684b9a1bf5ec1b02bb5f457a3576a7e28fa3243b35544"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "unknown_caveat"
-      }
-    },
-    {
-      "id": "bad-signature-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": 7,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "bad_signature"
-      }
-    },
-    {
-      "id": "revoked-deny",
-      "chain": [
-        {
-          "hum_capability": "1",
-          "token_id": "00000000000000000000000000000001",
-          "issuer": {
-            "name": "root",
-            "backend": "hmac",
-            "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
-            "public_key": null
-          },
-          "subject": {
-            "name": "alice",
-            "backend": "hmac",
-            "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
-            "public_key": null
-          },
-          "audience": {
-            "name": "aud",
-            "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-          },
-          "scope": [
-            "sensors.*"
-          ],
-          "effects": [
-            "read"
-          ],
-          "registers": [
-            ".san",
-            ".kun",
-            ".chan",
-            ".hum"
-          ],
-          "caveats": [
-            {
-              "kind": "arg_max",
-              "arg": "limit",
-              "value": 10
-            },
-            {
-              "kind": "expires_logical",
-              "value": 100
-            },
-            {
-              "kind": "max_depth",
-              "value": 2
-            },
-            {
-              "kind": "max_uses",
-              "value": 10
-            }
-          ],
-          "parent": null,
-          "wall_hint": null,
-          "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
-        }
-      ],
-      "request": {
-        "tool": "sensors.temperature",
-        "effect": "read",
-        "register": ".kun",
-        "args": {
-          "limit": 3
-        },
-        "audience": {
-          "name": "aud",
-          "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
-        },
-        "presenter": {
-          "name": "alice",
-          "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
-        },
-        "proof": {
-          "nonce": "conformance-nonce-0001",
-          "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
-        }
-      },
-      "logical_now": 50,
-      "trusted_roots": [
-        "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
-      ],
-      "peer_secrets": {
-        "root": "test-only-root-secret-do-not-use",
-        "alice": "test-only-alice-secret-do-not-use",
-        "bob": "test-only-bob-secret-do-not-use",
-        "aud": "test-only-aud-secret-do-not-use"
-      },
-      "expect": {
-        "allow": false,
-        "code": "revoked"
-      },
-      "revoked_token_ids": [
-        "00000000000000000000000000000001"
-      ]
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "86da4ddc6366296e23a254a4c0d6e035f3205a57b6b790855ea47c964b629c0f"
     }
-  ],
-  "algorithms": [
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "audience_mismatch"
+   }
+  },
+  {
+   "id": "unknown-caveat-deny",
+   "chain": [
     {
-      "id": "classical-select",
-      "kind": "negotiate",
-      "initiator": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000004",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
       },
-      "responder": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "bob",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
+      {
+       "kind": "expires_logical",
+       "value": 100
       },
-      "expect_selected": {
-        "kem": "x25519",
-        "signature": "ed25519"
+      {
+       "kind": "max_depth",
+       "value": 2
+      },
+      {
+       "kind": "max_uses",
+       "value": 10
+      },
+      {
+       "kind": "teleport",
+       "value": 1
       }
-    },
-    {
-      "id": "strongest-common",
-      "kind": "negotiate",
-      "initiator": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519",
-            "hmac-sha-256-identity"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "responder": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "bob",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "hmac-sha-256-identity",
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "expect_selected": {
-        "kem": "x25519",
-        "signature": "ed25519"
-      }
-    },
-    {
-      "id": "below-floor",
-      "kind": "negotiate",
-      "floors": {
-        "kem": "x25519+ml-kem-768"
-      },
-      "initiator": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "responder": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "bob",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "expect_code": "below_policy_floor"
-    },
-    {
-      "id": "no-common",
-      "kind": "negotiate",
-      "initiator": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "responder": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "bob",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ml-dsa-65"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "expect_code": "no_common_algorithm"
-    },
-    {
-      "id": "unknown-id",
-      "kind": "validate-offer",
-      "offer": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "ed25519"
-          ],
-          "kem": [
-            "curve448"
-          ]
-        }
-      },
-      "expect_code": "unknown_algorithm"
-    },
-    {
-      "id": "reserved-id",
-      "kind": "validate-offer",
-      "offer": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "slh-dsa-sha2-128s"
-          ],
-          "kem": [
-            "x25519"
-          ]
-        }
-      },
-      "expect_code": "algorithm_not_negotiable"
-    },
-    {
-      "id": "hybrid-combiner",
-      "kind": "combiner",
-      "alg": "x25519+ml-kem-768",
-      "classical_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-      "pq_hex": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
-      "expect_hex": "afdc27b54610d52172fa9eca75b5285173d66d490fc76032e14056a75512c9ef"
-    },
-    {
-      "id": "hybrid-combiner-transcript",
-      "kind": "combiner",
-      "alg": "x25519+ml-kem-768",
-      "classical_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-      "pq_hex": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
-      "transcript_hash": "abababababababababababababababababababababababababababababababab",
-      "expect_hex": "3c0f22fdbeb7a158f26c7053aa706cc8bb804ef2ead195a6e911cf2ddade84d0"
-    },
-    {
-      "id": "slh-dsa-sha2-128s",
-      "kind": "registry",
-      "expect_purpose": "signature",
-      "expect_status": "reserved-future",
-      "expect_implemented": false
-    },
-    {
-      "id": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
-      "kind": "registry",
-      "expect_purpose": "aead-or-composite",
-      "expect_status": "current",
-      "expect_implemented": true
-    },
-    {
-      "id": "v17-alg-id-too-long",
-      "kind": "validate-offer",
-      "offer": {
-        "type": "hum-alg-offer",
-        "v": 1,
-        "from": "alice",
-        "nonce": "00000000000000000000000000000000",
-        "algorithms": {
-          "signature": [
-            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-          ]
-        }
-      },
-      "expect_code": "unknown_algorithm"
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "642c593885b37229775684b9a1bf5ec1b02bb5f457a3576a7e28fa3243b35544"
     }
-  ],
-  "binary": [
-    {
-      "id": "null",
-      "kind": "encode",
-      "value": null,
-      "hex": "00"
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "false",
-      "kind": "encode",
-      "value": false,
-      "hex": "01"
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "id": "true",
-      "kind": "encode",
-      "value": true,
-      "hex": "02"
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
     },
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
+    }
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "unknown_caveat"
+   }
+  },
+  {
+   "id": "bad-signature-deny",
+   "chain": [
     {
-      "id": "int-zero",
-      "kind": "encode",
-      "value": 0,
-      "hex": "0300"
-    },
-    {
-      "id": "int-one",
-      "kind": "encode",
-      "value": 1,
-      "hex": "0302"
-    },
-    {
-      "id": "int-minus-one",
-      "kind": "encode",
-      "value": -1,
-      "hex": "0301"
-    },
-    {
-      "id": "int-63",
-      "kind": "encode",
-      "value": 63,
-      "hex": "037e"
-    },
-    {
-      "id": "int-64",
-      "kind": "encode",
-      "value": 64,
-      "hex": "038001"
-    },
-    {
-      "id": "int-minus-64",
-      "kind": "encode",
-      "value": -64,
-      "hex": "037f"
-    },
-    {
-      "id": "int-minus-65",
-      "kind": "encode",
-      "value": -65,
-      "hex": "038101"
-    },
-    {
-      "id": "int-300",
-      "kind": "encode",
-      "value": 300,
-      "hex": "03d804"
-    },
-    {
-      "id": "int-minus-300",
-      "kind": "encode",
-      "value": -300,
-      "hex": "03d704"
-    },
-    {
-      "id": "int-i64-max",
-      "kind": "encode",
-      "value": {
-        "$int": "9223372036854775807"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
       },
-      "hex": "03feffffffffffffffff01"
-    },
-    {
-      "id": "int-i64-min",
-      "kind": "encode",
-      "value": {
-        "$int": "-9223372036854775808"
+      {
+       "kind": "expires_logical",
+       "value": 100
       },
-      "hex": "03ffffffffffffffffff01"
-    },
-    {
-      "id": "int-u64-max",
-      "kind": "encode",
-      "value": {
-        "$int": "18446744073709551615"
+      {
+       "kind": "max_depth",
+       "value": 2
       },
-      "hex": "03feffffffffffffffff03"
+      {
+       "kind": "max_uses",
+       "value": 10
+      }
+     ],
+     "parent": null,
+     "wall_hint": 7,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
+    }
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+    },
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
+    },
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
+    }
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "bad_signature"
+   }
+  },
+  {
+   "id": "revoked-deny",
+   "chain": [
     {
-      "id": "int-i128-max",
-      "kind": "encode",
-      "value": {
-        "$int": "170141183460469231731687303715884105727"
+     "hum_capability": "1",
+     "token_id": "00000000000000000000000000000001",
+     "issuer": {
+      "name": "root",
+      "backend": "hmac",
+      "fingerprint": "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2",
+      "public_key": null
+     },
+     "subject": {
+      "name": "alice",
+      "backend": "hmac",
+      "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833",
+      "public_key": null
+     },
+     "audience": {
+      "name": "aud",
+      "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
+     },
+     "scope": [
+      "sensors.*"
+     ],
+     "effects": [
+      "read"
+     ],
+     "registers": [
+      ".san",
+      ".kun",
+      ".chan",
+      ".hum"
+     ],
+     "caveats": [
+      {
+       "kind": "arg_max",
+       "arg": "limit",
+       "value": 10
       },
-      "hex": "03feffffffffffffffffffffffffffffffffff03"
-    },
-    {
-      "id": "int-i128-min",
-      "kind": "encode",
-      "value": {
-        "$int": "-170141183460469231731687303715884105728"
+      {
+       "kind": "expires_logical",
+       "value": 100
       },
-      "hex": "03ffffffffffffffffffffffffffffffffffff03"
-    },
-    {
-      "id": "float-one",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "3ff0000000000000"
+      {
+       "kind": "max_depth",
+       "value": 2
       },
-      "hex": "043ff0000000000000"
+      {
+       "kind": "max_uses",
+       "value": 10
+      }
+     ],
+     "parent": null,
+     "wall_hint": null,
+     "sig": "e1bebf42df1afc0438cdbea28153a730f72f6467750f6d06f663d6ba864acfdc"
+    }
+   ],
+   "request": {
+    "tool": "sensors.temperature",
+    "effect": "read",
+    "register": ".kun",
+    "args": {
+     "limit": 3
     },
-    {
-      "id": "float-zero",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "0000000000000000"
-      },
-      "hex": "040000000000000000"
+    "audience": {
+     "name": "aud",
+     "fingerprint": "d1bd9dab68a589e696ea86d5248d6f2ca9156b5648a51e9e039d9178f2fafc86"
     },
-    {
-      "id": "float-tenth",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "3fb999999999999a"
-      },
-      "hex": "043fb999999999999a"
+    "presenter": {
+     "name": "alice",
+     "fingerprint": "97201d07a5de2cb49170d8fc51437a0337175e5a001250bb02e11712f5248833"
     },
+    "proof": {
+     "nonce": "conformance-nonce-0001",
+     "signature": "21c68763ef102c90bcd3baa7de354fd87451efa8cdc2f8cb1edc6e4be1b0a9ca"
+    }
+   },
+   "logical_now": 50,
+   "trusted_roots": [
+    "eb3db82f2f7d20f8582d3c6ff12818ca816eaaaf4addad9378b5b46b4c6364b2"
+   ],
+   "peer_secrets": {
+    "root": "test-only-root-secret-do-not-use",
+    "alice": "test-only-alice-secret-do-not-use",
+    "bob": "test-only-bob-secret-do-not-use",
+    "aud": "test-only-aud-secret-do-not-use"
+   },
+   "expect": {
+    "allow": false,
+    "code": "revoked"
+   },
+   "revoked_token_ids": [
+    "00000000000000000000000000000001"
+   ]
+  }
+ ],
+ "algorithms": [
+  {
+   "id": "classical-select",
+   "kind": "negotiate",
+   "initiator": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "responder": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "bob",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "expect_selected": {
+    "kem": "x25519",
+    "signature": "ed25519"
+   }
+  },
+  {
+   "id": "strongest-common",
+   "kind": "negotiate",
+   "initiator": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519",
+      "hmac-sha-256-identity"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "responder": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "bob",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "hmac-sha-256-identity",
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "expect_selected": {
+    "kem": "x25519",
+    "signature": "ed25519"
+   }
+  },
+  {
+   "id": "below-floor",
+   "kind": "negotiate",
+   "floors": {
+    "kem": "x25519+ml-kem-768"
+   },
+   "initiator": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "responder": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "bob",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "expect_code": "below_policy_floor"
+  },
+  {
+   "id": "no-common",
+   "kind": "negotiate",
+   "initiator": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "responder": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "bob",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ml-dsa-65"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "expect_code": "no_common_algorithm"
+  },
+  {
+   "id": "unknown-id",
+   "kind": "validate-offer",
+   "offer": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "ed25519"
+     ],
+     "kem": [
+      "curve448"
+     ]
+    }
+   },
+   "expect_code": "unknown_algorithm"
+  },
+  {
+   "id": "reserved-id",
+   "kind": "validate-offer",
+   "offer": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "aead-or-composite": [
+      "x25519+ml-kem-768-hkdf-sha256-aes256ctr-hmacsha256"
+     ],
+     "kem": [
+      "x25519"
+     ]
+    }
+   },
+   "expect_code": "algorithm_not_negotiable"
+  },
+  {
+   "id": "hybrid-combiner",
+   "kind": "combiner",
+   "alg": "x25519+ml-kem-768",
+   "classical_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+   "pq_hex": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
+   "expect_hex": "afdc27b54610d52172fa9eca75b5285173d66d490fc76032e14056a75512c9ef"
+  },
+  {
+   "id": "hybrid-combiner-transcript",
+   "kind": "combiner",
+   "alg": "x25519+ml-kem-768",
+   "classical_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+   "pq_hex": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
+   "transcript_hash": "abababababababababababababababababababababababababababababababab",
+   "expect_hex": "3c0f22fdbeb7a158f26c7053aa706cc8bb804ef2ead195a6e911cf2ddade84d0"
+  },
+  {
+   "id": "slh-dsa-sha2-128s",
+   "kind": "registry",
+   "expect_purpose": "signature",
+   "expect_status": "current",
+   "expect_implemented": true
+  },
+  {
+   "id": "x25519-hkdf-sha256-aes256ctr-hmacsha256",
+   "kind": "registry",
+   "expect_purpose": "aead-or-composite",
+   "expect_status": "current",
+   "expect_implemented": true
+  },
+  {
+   "id": "v17-alg-id-too-long",
+   "kind": "validate-offer",
+   "offer": {
+    "type": "hum-alg-offer",
+    "v": 1,
+    "from": "alice",
+    "nonce": "00000000000000000000000000000000",
+    "algorithms": {
+     "signature": [
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     ]
+    }
+   },
+   "expect_code": "unknown_algorithm"
+  }
+ ],
+ "binary": [
+  {
+   "id": "null",
+   "kind": "encode",
+   "value": null,
+   "hex": "00"
+  },
+  {
+   "id": "false",
+   "kind": "encode",
+   "value": false,
+   "hex": "01"
+  },
+  {
+   "id": "true",
+   "kind": "encode",
+   "value": true,
+   "hex": "02"
+  },
+  {
+   "id": "int-zero",
+   "kind": "encode",
+   "value": 0,
+   "hex": "0300"
+  },
+  {
+   "id": "int-one",
+   "kind": "encode",
+   "value": 1,
+   "hex": "0302"
+  },
+  {
+   "id": "int-minus-one",
+   "kind": "encode",
+   "value": -1,
+   "hex": "0301"
+  },
+  {
+   "id": "int-63",
+   "kind": "encode",
+   "value": 63,
+   "hex": "037e"
+  },
+  {
+   "id": "int-64",
+   "kind": "encode",
+   "value": 64,
+   "hex": "038001"
+  },
+  {
+   "id": "int-minus-64",
+   "kind": "encode",
+   "value": -64,
+   "hex": "037f"
+  },
+  {
+   "id": "int-minus-65",
+   "kind": "encode",
+   "value": -65,
+   "hex": "038101"
+  },
+  {
+   "id": "int-300",
+   "kind": "encode",
+   "value": 300,
+   "hex": "03d804"
+  },
+  {
+   "id": "int-minus-300",
+   "kind": "encode",
+   "value": -300,
+   "hex": "03d704"
+  },
+  {
+   "id": "int-i64-max",
+   "kind": "encode",
+   "value": {
+    "$int": "9223372036854775807"
+   },
+   "hex": "03feffffffffffffffff01"
+  },
+  {
+   "id": "int-i64-min",
+   "kind": "encode",
+   "value": {
+    "$int": "-9223372036854775808"
+   },
+   "hex": "03ffffffffffffffffff01"
+  },
+  {
+   "id": "int-u64-max",
+   "kind": "encode",
+   "value": {
+    "$int": "18446744073709551615"
+   },
+   "hex": "03feffffffffffffffff03"
+  },
+  {
+   "id": "int-i128-max",
+   "kind": "encode",
+   "value": {
+    "$int": "170141183460469231731687303715884105727"
+   },
+   "hex": "03feffffffffffffffffffffffffffffffffff03"
+  },
+  {
+   "id": "int-i128-min",
+   "kind": "encode",
+   "value": {
+    "$int": "-170141183460469231731687303715884105728"
+   },
+   "hex": "03ffffffffffffffffffffffffffffffffffff03"
+  },
+  {
+   "id": "float-one",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "3ff0000000000000"
+   },
+   "hex": "043ff0000000000000"
+  },
+  {
+   "id": "float-zero",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "0000000000000000"
+   },
+   "hex": "040000000000000000"
+  },
+  {
+   "id": "float-tenth",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "3fb999999999999a"
+   },
+   "hex": "043fb999999999999a"
+  },
+  {
+   "id": "float-negative",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "c004000000000000"
+   },
+   "hex": "04c004000000000000"
+  },
+  {
+   "id": "float-subnormal-min",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "0000000000000001"
+   },
+   "hex": "040000000000000001"
+  },
+  {
+   "id": "float-max",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "7fefffffffffffff"
+   },
+   "hex": "047fefffffffffffff"
+  },
+  {
+   "id": "string-empty",
+   "kind": "encode",
+   "value": "",
+   "hex": "0500"
+  },
+  {
+   "id": "string-ascii",
+   "kind": "encode",
+   "value": "hum",
+   "hex": "050368756d"
+  },
+  {
+   "id": "string-unicode",
+   "kind": "encode",
+   "value": "héllo",
+   "hex": "050668c3a96c6c6f"
+  },
+  {
+   "id": "string-combining",
+   "kind": "encode",
+   "value": "é",
+   "hex": "050365cc81"
+  },
+  {
+   "id": "string-astral",
+   "kind": "encode",
+   "value": "𝄞",
+   "hex": "0504f09d849e"
+  },
+  {
+   "id": "string-bom",
+   "kind": "encode",
+   "value": "﻿x",
+   "hex": "0504efbbbf78"
+  },
+  {
+   "id": "string-escapes",
+   "kind": "encode",
+   "value": "a\"b\\c\nd\te",
+   "hex": "05096122625c630a640965"
+  },
+  {
+   "id": "bytes-empty",
+   "kind": "encode",
+   "value": {
+    "$bytes": ""
+   },
+   "hex": "0600"
+  },
+  {
+   "id": "bytes-raw",
+   "kind": "encode",
+   "value": {
+    "$bytes": "00fffe"
+   },
+   "hex": "060300fffe"
+  },
+  {
+   "id": "bytes-vs-string",
+   "kind": "encode",
+   "value": [
     {
-      "id": "float-negative",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "c004000000000000"
-      },
-      "hex": "04c004000000000000"
+     "$bytes": "61"
     },
+    "a"
+   ],
+   "hex": "0702060161050161"
+  },
+  {
+   "id": "list-empty",
+   "kind": "encode",
+   "value": [],
+   "hex": "0700"
+  },
+  {
+   "id": "list-mixed",
+   "kind": "encode",
+   "value": [
+    1,
+    "a",
+    null,
+    true,
+    [
+     {
+      "$float_bits": "4004000000000000"
+     }
+    ],
     {
-      "id": "float-subnormal-min",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "0000000000000001"
-      },
-      "hex": "040000000000000001"
+     "k": {
+      "$bytes": "01"
+     }
+    }
+   ],
+   "hex": "07060302050161000207010440040000000000000801016b060101"
+  },
+  {
+   "id": "dict-empty",
+   "kind": "encode",
+   "value": {},
+   "hex": "0800"
+  },
+  {
+   "id": "dict-key-order",
+   "kind": "encode",
+   "value": {
+    "b": 1,
+    "a": [
+     true,
+     null
+    ]
+   },
+   "hex": "080201610702020001620302"
+  },
+  {
+   "id": "dict-empty-key",
+   "kind": "encode",
+   "value": {
+    "": 0
+   },
+   "hex": "0801000300"
+  },
+  {
+   "id": "dict-unicode-key-order",
+   "kind": "encode",
+   "value": {
+    "é": 1,
+    "e": 2,
+    "Z": 3,
+    "a": 4
+   },
+   "hex": "0804015a0306016103080165030402c3a90302"
+  },
+  {
+   "id": "dict-tag-like-key",
+   "kind": "encode",
+   "value": {
+    "$dict": [
+     [
+      "$int",
+      "not a tag"
+     ]
+    ]
+   },
+   "hex": "08010424696e7405096e6f74206120746167"
+  },
+  {
+   "id": "envelope-like",
+   "kind": "encode",
+   "value": {
+    "hum": "0.2",
+    "from": "machine-a",
+    "tool": "fetch_signal",
+    "args": {
+     "channel": "ante",
+     "limit": 10
     },
-    {
-      "id": "float-max",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "7fefffffffffffff"
-      },
-      "hex": "047fefffffffffffff"
-    },
-    {
-      "id": "string-empty",
-      "kind": "encode",
-      "value": "",
-      "hex": "0500"
-    },
-    {
-      "id": "string-ascii",
-      "kind": "encode",
-      "value": "hum",
-      "hex": "050368756d"
-    },
-    {
-      "id": "string-unicode",
-      "kind": "encode",
-      "value": "héllo",
-      "hex": "050668c3a96c6c6f"
-    },
-    {
-      "id": "string-combining",
-      "kind": "encode",
-      "value": "é",
-      "hex": "050365cc81"
-    },
-    {
-      "id": "string-astral",
-      "kind": "encode",
-      "value": "𝄞",
-      "hex": "0504f09d849e"
-    },
-    {
-      "id": "string-bom",
-      "kind": "encode",
-      "value": "﻿x",
-      "hex": "0504efbbbf78"
-    },
-    {
-      "id": "string-escapes",
-      "kind": "encode",
-      "value": "a\"b\\c\nd\te",
-      "hex": "05096122625c630a640965"
-    },
-    {
-      "id": "bytes-empty",
-      "kind": "encode",
-      "value": {
-        "$bytes": ""
-      },
-      "hex": "0600"
-    },
-    {
-      "id": "bytes-raw",
-      "kind": "encode",
-      "value": {
-        "$bytes": "00fffe"
-      },
-      "hex": "060300fffe"
-    },
-    {
-      "id": "bytes-vs-string",
-      "kind": "encode",
-      "value": [
-        {
-          "$bytes": "61"
-        },
-        "a"
-      ],
-      "hex": "0702060161050161"
-    },
-    {
-      "id": "list-empty",
-      "kind": "encode",
-      "value": [],
-      "hex": "0700"
-    },
-    {
-      "id": "list-mixed",
-      "kind": "encode",
-      "value": [
-        1,
-        "a",
-        null,
-        true,
+    "register": ".kun",
+    "base": 9,
+    "cell": 40,
+    "ts": 1765000000,
+    "nonce": "0123456789abcdef"
+   },
+   "hex": "080904617267730802076368616e6e656c0504616e7465056c696d69740314046261736503120463656c6c03500466726f6d05096d616368696e652d610368756d0503302e32056e6f6e636505103031323334353637383961626364656608726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c02747303808d9e930d"
+  },
+  {
+   "id": "nested",
+   "kind": "encode",
+   "value": {
+    "a": [
+     {
+      "b": [
+       1,
+       [
+        2,
         [
-          {
-            "$float_bits": "4004000000000000"
-          }
-        ],
-        {
-          "k": {
-            "$bytes": "01"
-          }
-        }
-      ],
-      "hex": "07060302050161000207010440040000000000000801016b060101"
-    },
-    {
-      "id": "dict-empty",
-      "kind": "encode",
-      "value": {},
-      "hex": "0800"
-    },
-    {
-      "id": "dict-key-order",
-      "kind": "encode",
-      "value": {
-        "b": 1,
-        "a": [
-          true,
-          null
+         3
         ]
-      },
-      "hex": "080201610702020001620302"
+       ]
+      ]
+     }
+    ]
+   },
+   "hex": "08010161070108010162070203020702030407010306"
+  },
+  {
+   "id": "float-neg-zero-normalised",
+   "kind": "encode",
+   "value": {
+    "$float_bits": "8000000000000000"
+   },
+   "hex": "040000000000000000"
+  },
+  {
+   "id": "framed-envelope",
+   "kind": "framed",
+   "value": {
+    "hum": "0.2",
+    "from": "machine-a",
+    "tool": "fetch_signal",
+    "args": {
+     "channel": "ante"
     },
-    {
-      "id": "dict-empty-key",
-      "kind": "encode",
-      "value": {
-        "": 0
-      },
-      "hex": "0801000300"
-    },
-    {
-      "id": "dict-unicode-key-order",
-      "kind": "encode",
-      "value": {
-        "é": 1,
-        "e": 2,
-        "Z": 3,
-        "a": 4
-      },
-      "hex": "0804015a0306016103080165030402c3a90302"
-    },
-    {
-      "id": "dict-tag-like-key",
-      "kind": "encode",
-      "value": {
-        "$dict": [
-          [
-            "$int",
-            "not a tag"
-          ]
-        ]
-      },
-      "hex": "08010424696e7405096e6f74206120746167"
-    },
-    {
-      "id": "envelope-like",
-      "kind": "encode",
-      "value": {
-        "hum": "0.2",
-        "from": "machine-a",
-        "tool": "fetch_signal",
-        "args": {
-          "channel": "ante",
-          "limit": 10
-        },
-        "register": ".kun",
-        "base": 9,
-        "cell": 40,
-        "ts": 1765000000,
-        "nonce": "0123456789abcdef"
-      },
-      "hex": "080904617267730802076368616e6e656c0504616e7465056c696d69740314046261736503120463656c6c03500466726f6d05096d616368696e652d610368756d0503302e32056e6f6e636505103031323334353637383961626364656608726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c02747303808d9e930d"
-    },
-    {
-      "id": "nested",
-      "kind": "encode",
-      "value": {
-        "a": [
-          {
-            "b": [
-              1,
-              [
-                2,
-                [
-                  3
-                ]
-              ]
-            ]
-          }
-        ]
-      },
-      "hex": "08010161070108010162070203020702030407010306"
-    },
-    {
-      "id": "float-neg-zero-normalised",
-      "kind": "encode",
-      "value": {
-        "$float_bits": "8000000000000000"
-      },
-      "hex": "040000000000000000"
-    },
-    {
-      "id": "framed-envelope",
-      "kind": "framed",
-      "value": {
-        "hum": "0.2",
-        "from": "machine-a",
-        "tool": "fetch_signal",
-        "args": {
-          "channel": "ante"
-        },
-        "register": ".kun",
-        "base": 9
-      },
-      "hex": "48554d420159080604617267730801076368616e6e656c0504616e7465046261736503120466726f6d05096d616368696e652d610368756d0503302e3208726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c"
-    },
-    {
-      "id": "domain-hash",
-      "kind": "hash",
-      "value": {
-        "a": 1
-      },
-      "sha256": "9704688f503d35defe8742f9c0ad3774123043715169a8a533a479f3ad62062d"
-    },
-    {
-      "id": "reject-overlong-varint",
-      "kind": "reject",
-      "hex": "038000",
-      "error_code": "binary_noncanonical"
-    },
-    {
-      "id": "reject-unsorted-keys",
-      "kind": "reject",
-      "hex": "08020162030201610302",
-      "error_code": "binary_noncanonical"
-    },
-    {
-      "id": "reject-duplicate-keys",
-      "kind": "reject",
-      "hex": "08020161030201610302",
-      "error_code": "binary_noncanonical"
-    },
-    {
-      "id": "reject-trailing",
-      "kind": "reject",
-      "hex": "0000",
-      "error_code": "binary_trailing"
-    },
-    {
-      "id": "reject-invalid-utf8",
-      "kind": "reject",
-      "hex": "0501ff",
-      "error_code": "binary_bad_utf8"
-    },
-    {
-      "id": "reject-overlong-utf8",
-      "kind": "reject",
-      "hex": "0502c080",
-      "error_code": "binary_bad_utf8"
-    },
-    {
-      "id": "reject-surrogate-utf8",
-      "kind": "reject",
-      "hex": "0503eda080",
-      "error_code": "binary_bad_utf8"
-    },
-    {
-      "id": "reject-reserved-tag",
-      "kind": "reject",
-      "hex": "09",
-      "error_code": "binary_bad_tag"
-    },
-    {
-      "id": "reject-neg-zero",
-      "kind": "reject",
-      "hex": "048000000000000000",
-      "error_code": "binary_noncanonical"
-    },
-    {
-      "id": "reject-nan",
-      "kind": "reject",
-      "hex": "047ff8000000000000",
-      "error_code": "binary_float"
-    },
-    {
-      "id": "reject-infinity",
-      "kind": "reject",
-      "hex": "047ff0000000000000",
-      "error_code": "binary_float"
-    },
-    {
-      "id": "reject-truncated-list",
-      "kind": "reject",
-      "hex": "070500",
-      "error_code": "binary_truncated"
-    },
-    {
-      "id": "reject-truncated-string",
-      "kind": "reject",
-      "hex": "05036162",
-      "error_code": "binary_truncated"
-    },
-    {
-      "id": "reject-empty",
-      "kind": "reject",
-      "hex": "",
-      "error_code": "binary_truncated"
-    },
-    {
-      "id": "reject-int-overflow",
-      "kind": "reject",
-      "hex": "03ffffffffffffffffffffffffffffffffffff04",
-      "error_code": "binary_too_large"
-    },
-    {
-      "id": "reject-huge-length",
-      "kind": "reject",
-      "hex": "05ffffffff0f",
-      "error_code": "binary_too_large"
-    }
-  ]
+    "register": ".kun",
+    "base": 9
+   },
+   "hex": "48554d420159080604617267730801076368616e6e656c0504616e7465046261736503120466726f6d05096d616368696e652d610368756d0503302e3208726567697374657205042e6b756e04746f6f6c050c66657463685f7369676e616c"
+  },
+  {
+   "id": "domain-hash",
+   "kind": "hash",
+   "value": {
+    "a": 1
+   },
+   "sha256": "9704688f503d35defe8742f9c0ad3774123043715169a8a533a479f3ad62062d"
+  },
+  {
+   "id": "reject-overlong-varint",
+   "kind": "reject",
+   "hex": "038000",
+   "error_code": "binary_noncanonical"
+  },
+  {
+   "id": "reject-unsorted-keys",
+   "kind": "reject",
+   "hex": "08020162030201610302",
+   "error_code": "binary_noncanonical"
+  },
+  {
+   "id": "reject-duplicate-keys",
+   "kind": "reject",
+   "hex": "08020161030201610302",
+   "error_code": "binary_noncanonical"
+  },
+  {
+   "id": "reject-trailing",
+   "kind": "reject",
+   "hex": "0000",
+   "error_code": "binary_trailing"
+  },
+  {
+   "id": "reject-invalid-utf8",
+   "kind": "reject",
+   "hex": "0501ff",
+   "error_code": "binary_bad_utf8"
+  },
+  {
+   "id": "reject-overlong-utf8",
+   "kind": "reject",
+   "hex": "0502c080",
+   "error_code": "binary_bad_utf8"
+  },
+  {
+   "id": "reject-surrogate-utf8",
+   "kind": "reject",
+   "hex": "0503eda080",
+   "error_code": "binary_bad_utf8"
+  },
+  {
+   "id": "reject-reserved-tag",
+   "kind": "reject",
+   "hex": "09",
+   "error_code": "binary_bad_tag"
+  },
+  {
+   "id": "reject-neg-zero",
+   "kind": "reject",
+   "hex": "048000000000000000",
+   "error_code": "binary_noncanonical"
+  },
+  {
+   "id": "reject-nan",
+   "kind": "reject",
+   "hex": "047ff8000000000000",
+   "error_code": "binary_float"
+  },
+  {
+   "id": "reject-infinity",
+   "kind": "reject",
+   "hex": "047ff0000000000000",
+   "error_code": "binary_float"
+  },
+  {
+   "id": "reject-truncated-list",
+   "kind": "reject",
+   "hex": "070500",
+   "error_code": "binary_truncated"
+  },
+  {
+   "id": "reject-truncated-string",
+   "kind": "reject",
+   "hex": "05036162",
+   "error_code": "binary_truncated"
+  },
+  {
+   "id": "reject-empty",
+   "kind": "reject",
+   "hex": "",
+   "error_code": "binary_truncated"
+  },
+  {
+   "id": "reject-int-overflow",
+   "kind": "reject",
+   "hex": "03ffffffffffffffffffffffffffffffffffff04",
+   "error_code": "binary_too_large"
+  },
+  {
+   "id": "reject-huge-length",
+   "kind": "reject",
+   "hex": "05ffffffff0f",
+   "error_code": "binary_too_large"
+  }
+ ]
 }

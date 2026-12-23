@@ -1,27 +1,27 @@
 {
   "format": "hum-benchmark-baselines/1",
-  "hum_version": "2.1.0",
+  "hum_version": "3.7.0",
   "metrics": {
     "algorithm_negotiate_ops_s": {
       "direction": "higher",
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 9007.5
+      "value": 12790.3
     },
     "binary_decode_ops_s": {
       "direction": "higher",
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 28927.9
+      "value": 50739.8
     },
     "binary_encode_ops_s": {
       "direction": "higher",
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 30122.2
+      "value": 68247.6
     },
     "binary_vs_json_size_ratio": {
       "direction": "lower",
@@ -35,14 +35,14 @@
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 10049.3
+      "value": 17250.2
     },
     "canonical_json_ops_s": {
       "direction": "higher",
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 50022.7
+      "value": 109523.1
     },
     "envelope_canonical_binary_bytes": {
       "direction": "lower",
@@ -63,28 +63,35 @@
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 91356.6
+      "value": 129670.9
     },
     "manifest_parse_20_tools_ops_s": {
       "direction": "higher",
       "kind": "timed",
       "tolerance": 0.25,
       "unit": "ops/s",
-      "value": 2946.3
+      "value": 4827.4
+    },
+    "otlp_audit_map_ops_s": {
+      "direction": "higher",
+      "kind": "timed",
+      "tolerance": 0.25,
+      "unit": "ops/s",
+      "value": 51347.2
     },
     "rosetta_archive_bytes_64k_payload": {
       "direction": "lower",
       "kind": "exact",
       "tolerance": 0.001,
       "unit": "bytes",
-      "value": 151618
+      "value": 181296
     },
     "rosetta_overhead_ratio_64k": {
       "direction": "lower",
       "kind": "exact",
       "tolerance": 0.001,
       "unit": "ratio",
-      "value": 2.313507
+      "value": 2.766357
     },
     "token_hum_manifest_est_tokens": {
       "direction": "lower",
@@ -109,15 +116,15 @@
     }
   },
   "recorded": {
-    "date": "2026-12-15",
+    "date": "2026-12-16",
     "machine": {
       "cpu_count": 4,
       "machine": "x86_64",
       "python": "3.12.3",
-      "release": "7.0.0-56-generic",
+      "release": "7.0.0-57-generic",
       "system": "Linux"
     },
     "note": "This-machine, this-date measurements. Exact metrics must not move without a format change; timed metrics are advisory with a wide tolerance."
   },
-  "spec_version": "1.8"
+  "spec_version": "3.0"
 }

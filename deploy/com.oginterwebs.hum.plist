@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>Label</key>
+	<string>com.oginterwebs.hum</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/python3</string>
+		<string>-m</string>
+		<string>hum</string>
+		<string>serve</string>
+		<string>--name</string>
+		<string>machine</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8909</string>
+		<string>--state-dir</string>
+		<string>/usr/local/var/hum</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/hum/hum.err.log</string>
+	<key>StandardOutPath</key>
+	<string>/usr/local/var/hum/hum.out.log</string>
+	<key>WorkingDirectory</key>
+	<string>/usr/local/var/hum</string>
+</dict>
+</plist>

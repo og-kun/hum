@@ -1,6 +1,6 @@
 {
   "hum_profile": "hum-core/1",
-  "spec_version": "1.8",
+  "spec_version": "3.0",
   "description": "Minimal-core profile conformance subset: the vectors a hum-core implementation must pass. Additive manifest only; conformance/vectors.json is unchanged. See PROFILE-CORE.md.",
   "vectors": [
     "manifest/registers",

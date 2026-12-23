@@ -53,6 +53,7 @@ if _TREE not in sys.path:
 import hum  # noqa: E402
 import hum_algorithms as alg  # noqa: E402
 import hum_binary as hb  # noqa: E402
+import hum_observability as obs  # noqa: E402
 from hum import _canonical, validate_envelope  # noqa: E402
 from hum_bundle import make_bundle, validate_bundle  # noqa: E402
 from hum_rosetta import create_archive  # noqa: E402
@@ -163,6 +164,17 @@ def measure(quick: bool = False) -> dict:
         "ops/s", "higher", "timed")
     metrics["binary_decode_ops_s"] = _metric(
         round(_ops(lambda: hb.decode(binary_bytes), reps(10000)), 1),
+        "ops/s", "higher", "timed")
+
+    # -- OTLP exporter mapping (timed, v2.5) --
+    audit_entry = {"t": 1700000000.0, "kind": "call",
+                   "name": "fetch_signal",
+                   "detail": {"args": {"channel": "ante",
+                                       "limit": 10},
+                              "seconds": 0.001}}
+    metrics["otlp_audit_map_ops_s"] = _metric(
+        round(_ops(lambda: obs.audit_to_otlp(audit_entry),
+                   reps(5000)), 1),
         "ops/s", "higher", "timed")
 
     # -- Rosetta overhead (exact) --

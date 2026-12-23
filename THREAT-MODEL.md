@@ -210,7 +210,7 @@ rotation/revocation records let identities move before a break.
 
 Residual: recorded classical-only traffic cannot be
 retro-protected — negotiate hybrid before a quantum break, not
-after (SECURITY.md). SLH-DSA is reserved, unimplemented. HMAC
+after (SECURITY.md). SLH-DSA needs OpenSSL >= 3.5. HMAC
 identity is symmetric and weaker than Ed25519 (§18 item 7). PQ
 operations cross a subprocess pipe (Go helper / OpenSSL CLI), so
 throughput and side-channel posture are those of the helper.
@@ -259,7 +259,7 @@ wrong for tiny payloads. Severity: **low** for detection,
 | 5 | Sentinel evasion by paraphrase; approval-policy quality | Medium | SECURITY.md |
 | 6 | DoS via expensive read tools; mutational (not coverage-guided) fuzz | Medium | SECURITY.md |
 | 7 | Release provenance depends on out-of-band fingerprint; SBOM is not a vuln scan | Medium | SECURITY.md, RELEASING.md |
-| 8 | HMAC identity symmetric/weaker; PQ needs Go backend; SLH-DSA reserved | Medium | §18.7, §18.8 |
+| 8 | HMAC identity symmetric/weaker; PQ needs Go/OpenSSL backend | Medium | §18.7, §18.8 |
 | 9 | Sealed metadata visible to relays; padding bucket granularity only | Low–medium | §9.1 |
 | 10 | DNS-rebinding TOCTOU in `web_fetch` SSRF guard | Low–medium | SECURITY.md |
 | 11 | Rosetta hashes ≠ authenticity; one-block parity repair limit | Low–medium | §17, §18.11 |

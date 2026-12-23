@@ -560,10 +560,13 @@ from the registry.
 
 | Code | Layer | Retryable | Meaning |
 |---|---|---|---|
+| `agency_mismatch` | infras | no | INFRAS flow entry agency does not match its flow parent agency |
+| `agent_identity_mismatch` | harness | no | Harness record signer fingerprint is not the registered agent identity |
 | `algorithm_not_negotiable` | algorithms | no | Algorithm id is reserved, deprecated, legacy-verify-only, or unimplemented and must not be negotiated |
 | `algorithm_purpose_mismatch` | algorithms | no | Algorithm id offered under the wrong purpose class |
 | `allowed` | capability | no | Not an error: capability policy decision allows the request |
 | `ambiguous_archive` | rosetta | no | Rosetta archive copies disagree and neither can be trusted |
+| `approval_denied` | infras | no | Owner approver refused the INFRAS write; nothing was appended |
 | `approval_error` | core | yes | Approver raised or timed out; the write did not run |
 | `approval_required` | core | yes | Write tool refused: owner approval was not given |
 | `archive_too_large` | rosetta | no | Rosetta archive or a section/entry exceeds its size bound |
@@ -571,10 +574,15 @@ from the registry.
 | `audience_changed` | capability | no | Delegated capability token re-targeted to a different audience |
 | `audience_mismatch` | capability | no | Capability token audience is not this machine |
 | `audit_unavailable` | core | yes | Audit ledger cannot be written; the write refuses before execution |
+| `backup_tampered` | deploy | no | Backup archive hash chain or signature does not verify; refused, never repaired silently |
+| `bad_agent` | harness | no | Harness agent record is malformed or out of bounds |
+| `bad_amount` | infras | no | INFRAS amount_minor is malformed or out of bounds |
 | `bad_archive` | rosetta | no | The archive is malformed, unknown, or out of bounds |
 | `bad_args` | core | no | The args is malformed, unknown, or out of bounds |
 | `bad_audience` | capability | no | The audience is malformed, unknown, or out of bounds |
+| `bad_author` | infras | no | INFRAS entry author record is malformed or out of bounds |
 | `bad_backend` | algorithms,identity | no | The backend is malformed, unknown, or out of bounds |
+| `bad_backup` | deploy | no | Backup archive or backup request is malformed, unsigned without owner acceptance, or out of bounds |
 | `bad_base` | core | no | The base is malformed, unknown, or out of bounds |
 | `bad_based_value` | core | no | The based value is malformed, unknown, or out of bounds |
 | `bad_binary` | binary | no | The binary is malformed, unknown, or out of bounds |
@@ -585,31 +593,49 @@ from the registry.
 | `bad_cache_ttl` | core | no | The cache ttl is malformed, unknown, or out of bounds |
 | `bad_calls` | core | no | The calls is malformed, unknown, or out of bounds |
 | `bad_cell` | core | no | The cell is malformed, unknown, or out of bounds |
+| `bad_checkpoint` | infras | no | INFRAS checkpoint is malformed or out of bounds |
 | `bad_circuit` | identity | no | The circuit is malformed, unknown, or out of bounds |
 | `bad_clock` | bundle | no | The clock is malformed, unknown, or out of bounds |
+| `bad_commitment_kind` | infras | no | INFRAS commitment kind is unknown |
+| `bad_component` | evolve | no | Evolve component record is malformed, redefines the reserved evolve surface, or is out of bounds |
 | `bad_confirmation_signature` | algorithms | no | The confirmation signature is malformed, unknown, or out of bounds |
 | `bad_coords` | core | no | The coords is malformed, unknown, or out of bounds |
 | `bad_crypto` | crypto | no | The crypto is malformed, unknown, or out of bounds |
 | `bad_definitions` | core | no | The definitions is malformed, unknown, or out of bounds |
+| `bad_delegation` | harness | no | Harness task delegation is malformed or not permitted |
+| `bad_deploy_artifact` | deploy | no | Deployment artifact template is malformed, runs as root, fetches beyond its base, or carries a personal path or secret |
 | `bad_deposit` | core | no | The deposit is malformed, unknown, or out of bounds |
+| `bad_endpoint` | observability | no | OTLP exporter endpoint is malformed or SSRF-refused |
 | `bad_entry` | core,rosetta | no | The entry is malformed, unknown, or out of bounds |
+| `bad_entry_fields` | infras | no | INFRAS entry field set is wrong; unknown or missing fields fail closed |
+| `bad_entry_kind` | infras | no | INFRAS entry kind is unknown |
+| `bad_entry_kind_fields` | infras | no | INFRAS entry fields are inconsistent with its kind |
 | `bad_envelope` | core,limits | no | The envelope is malformed, unknown, or out of bounds |
 | `bad_events` | core | no | The events is malformed, unknown, or out of bounds |
+| `bad_exporter` | core,observability | no | Observability exporter configuration is malformed or out of bounds |
 | `bad_field` | core | no | The field is malformed, unknown, or out of bounds |
 | `bad_fingerprint` | conformance | no | The fingerprint is malformed, unknown, or out of bounds |
 | `bad_fragment` | bundle | no | The fragment is malformed, unknown, or out of bounds |
 | `bad_history_limit` | core | no | The history limit is malformed, unknown, or out of bounds |
 | `bad_hops` | core | no | The hops is malformed, unknown, or out of bounds |
 | `bad_hybrid_secret` | algorithms | no | The hybrid secret is malformed, unknown, or out of bounds |
+| `bad_identifier` | infras | no | INFRAS commitment identifier is malformed or out of bounds |
 | `bad_identity` | core,crypto,identity | no | The identity is malformed, unknown, or out of bounds |
 | `bad_identity_record` | capability | no | The identity record is malformed, unknown, or out of bounds |
+| `bad_infras_version` | infras | no | INFRAS entry version is unknown; refused fail-closed |
 | `bad_issuer` | capability | no | The issuer is malformed, unknown, or out of bounds |
 | `bad_language` | compile | no | The language is malformed, unknown, or out of bounds |
 | `bad_layer` | core | no | The layer is malformed, unknown, or out of bounds |
+| `bad_logical_now` | infras | no | INFRAS logical tick is malformed or out of bounds |
 | `bad_manifest` | core | no | The manifest is malformed, unknown, or out of bounds |
 | `bad_manifest_section` | rosetta | no | The manifest section is malformed, unknown, or out of bounds |
 | `bad_max_bytes` | core | no | The max bytes is malformed, unknown, or out of bounds |
+| `bad_memo` | infras | no | INFRAS entry memo is malformed or out of bounds |
+| `bad_merge` | infras | no | INFRAS merge entry does not join at least two heads |
+| `bad_merkle_leaf` | infras | no | INFRAS Merkle leaf is not an entry hash |
+| `bad_meter` | infras | no | INFRAS meter record is malformed or out of bounds |
 | `bad_name` | core | no | The name is malformed, unknown, or out of bounds |
+| `bad_node` | infras | no | INFRAS node name is malformed or out of bounds |
 | `bad_nonce` | core | no | The nonce is malformed, unknown, or out of bounds |
 | `bad_padding` | core,crypto,session | no | The padding is malformed, unknown, or out of bounds |
 | `bad_param` | core | no | The param is malformed, unknown, or out of bounds |
@@ -619,27 +645,42 @@ from the registry.
 | `bad_peer` | core | no | The peer is malformed, unknown, or out of bounds |
 | `bad_pipeline` | core | no | The pipeline is malformed, unknown, or out of bounds |
 | `bad_policy` | algorithms | no | The policy is malformed, unknown, or out of bounds |
+| `bad_probe` | evolve | no | Evolve probe suite or probe request is malformed or out of bounds |
+| `bad_proposal` | evolve | no | Evolve proposal record is malformed, unsigned, or not permitted |
 | `bad_queue` | core | no | The queue is malformed, unknown, or out of bounds |
 | `bad_queue_size` | core | no | The queue size is malformed, unknown, or out of bounds |
+| `bad_quorum` | harness | no | Harness quorum definition is malformed or out of bounds |
 | `bad_rate` | identity | no | The rate is malformed, unknown, or out of bounds |
 | `bad_recipient` | core,crypto | no | The recipient is malformed, unknown, or out of bounds |
 | `bad_register` | core | no | The register is malformed, unknown, or out of bounds |
 | `bad_reply` | core | no | The reply is malformed, unknown, or out of bounds |
 | `bad_request` | capability,core | no | The request is malformed, unknown, or out of bounds |
+| `bad_result` | harness | no | Harness result envelope is malformed or out of bounds |
 | `bad_revocation` | identity | no | The revocation is malformed, unknown, or out of bounds |
 | `bad_rosetta_version` | rosetta | no | The rosetta version is malformed, unknown, or out of bounds |
 | `bad_rotation` | identity | no | The rotation is malformed, unknown, or out of bounds |
+| `bad_route` | bundle | no | Route/peer definition invalid |
+| `bad_salt` | infras | no | INFRAS commitment salt is malformed or out of bounds |
+| `bad_sandbox_policy` | sandbox | no | Sandbox policy is malformed, unknown, or out of bounds |
 | `bad_schema` | core | no | The schema is malformed, unknown, or out of bounds |
 | `bad_scheme` | core | no | The scheme is malformed, unknown, or out of bounds |
+| `bad_scope` | infras | no | INFRAS nullifier scope is malformed or out of bounds |
 | `bad_sealed` | core,crypto | no | The sealed is malformed, unknown, or out of bounds |
 | `bad_secret` | core,identity | no | The secret is malformed, unknown, or out of bounds |
+| `bad_segment` | infras | no | INFRAS ledger segment is malformed or out of bounds |
+| `bad_segment_bundle` | infras | no | DTN bundle payload is not an INFRAS ledger segment |
+| `bad_self_description` | evolve | no | Self-description record is malformed or its hash does not agree |
 | `bad_session` | core,session | no | The session is malformed, unknown, or out of bounds |
 | `bad_session_hello` | conformance | no | The session hello is malformed, unknown, or out of bounds |
 | `bad_session_sealed` | conformance | no | The session sealed is malformed, unknown, or out of bounds |
 | `bad_sig` | core | no | The sig is malformed, unknown, or out of bounds |
+| `bad_signal` | harness | no | Harness swarm signal is malformed, unverifiable, or out of bounds |
 | `bad_signature` | bundle,capability | no | The signature is malformed, unknown, or out of bounds |
+| `bad_source` | core | no | Registered source does not parse |
 | `bad_state_dir` | core | no | The state dir is malformed, unknown, or out of bounds |
+| `bad_strategy` | harness2 | no | Unknown harness improvement strategy |
 | `bad_target` | compile | no | The target is malformed, unknown, or out of bounds |
+| `bad_task` | harness | no | Harness task record is malformed or out of bounds |
 | `bad_timeout` | core | no | The timeout is malformed, unknown, or out of bounds |
 | `bad_token_version` | capability | no | The token version is malformed, unknown, or out of bounds |
 | `bad_tool` | core | no | The tool is malformed, unknown, or out of bounds |
@@ -647,12 +688,13 @@ from the registry.
 | `bad_tools` | core | no | The tools is malformed, unknown, or out of bounds |
 | `bad_tracker` | capability | no | The tracker is malformed, unknown, or out of bounds |
 | `bad_ts` | core | no | The ts is malformed, unknown, or out of bounds |
+| `bad_upgrade` | deploy | no | Upgrade fixture or source version is unknown or malformed; no upgrade path is guessed |
 | `bad_url` | core | no | The url is malformed, unknown, or out of bounds |
 | `bad_version` | core | no | The version is malformed, unknown, or out of bounds |
 | `bad_vm` | core | no | The vm is malformed, unknown, or out of bounds |
+| `bad_vote` | harness | no | Harness quorum vote is malformed, unverifiable, or not eligible |
 | `bad_waggle` | core | no | The waggle is malformed, unknown, or out of bounds |
 | `bad_window` | identity | no | The window is malformed, unknown, or out of bounds |
-| `bad_strategy` | harness2 | no | Unknown harness improvement strategy |
 | `below_policy_floor` | algorithms | no | Strongest common algorithm is below the local policy floor; downgrade refused |
 | `binary_bad_tag` | binary | no | Binary encoding carries a reserved or unknown tag byte |
 | `binary_bad_utf8` | binary | no | Binary string/key bytes are not valid UTF-8 |
@@ -665,6 +707,7 @@ from the registry.
 | `binary_truncated` | binary | no | Binary encoding ends before the value is complete |
 | `binary_type` | binary | no | Value type has no binary canonical encoding |
 | `broken_chain` | capability | no | Capability chain parent link does not match the parent token hash |
+| `budget_exhausted` | harness | no | Harness task budget is exhausted; the task or delegation was refused |
 | `bundle_error` | bundle | no | Generic bundle-layer refusal |
 | `bundle_expired` | bundle | no | Bundle hop or age budget is exhausted |
 | `bundle_tampered` | bundle | no | Bundle content does not match its bundle_id, payload size, or fragment hash |
@@ -673,6 +716,7 @@ from the registry.
 | `capability_error` | capability | no | Generic capability-layer refusal |
 | `capability_gate_error` | core | yes | Capability gate raised unexpectedly; call refused fail-closed |
 | `capability_internal_error` | capability | yes | Capability policy decision point raised unexpectedly; denied fail-closed |
+| `capability_required` | infras | no | INFRAS capability gate is configured but chain, subject, or audience is missing |
 | `caveat_violation` | capability | no | Request arguments violate a capability caveat |
 | `chain_too_long` | capability | no | Capability delegation chain exceeds the maximum length |
 | `circuit_open` | core | yes | Circuit breaker for the peer is open; calls refuse until cooldown |
@@ -683,23 +727,42 @@ from the registry.
 | `custody_ack_untrusted` | bundle | no | Custody acknowledgement from the wire is not signed by the custodian |
 | `custody_refused` | bundle | yes | Custodian refused to accept custody of the bundle |
 | `decrypt_failed` | core,crypto,session | no | Sealed or session payload could not be opened; no plaintext released |
+| `deploy_error` | deploy | no | Deployment, backup, restore, or upgrade failure |
 | `depth_exhausted` | capability | no | Capability delegation depth budget is exhausted |
 | `dns_error` | core | yes | Name resolution for the target failed |
+| `double_disbursement` | infras | no | INFRAS nullifier already present; a second disbursement for one entitlement is refused or flagged |
 | `downgrade_stripped` | algorithms | no | Negotiation transcript shows stronger options were stripped in flight |
+| `downgrade_unsafe` | deploy | no | Downgrade would silently drop features the target version cannot read; refused |
+| `duplicate_agent` | harness | no | Harness agent already registered with different tools or roles |
 | `duplicate_arg` | core | no | Argument supplied more than once |
+| `duplicate_disbursement_id` | infras | no | INFRAS disbursement_id already present |
+| `duplicate_entry` | infras | no | INFRAS entry set carries the same entry hash twice |
 | `duplicate_param` | core | no | Manifest declares the same parameter twice |
+| `duplicate_proposal` | evolve | no | Evolve proposal id already exists with different content |
+| `duplicate_task` | harness | no | Harness task id already exists with different content |
 | `duplicate_token` | capability | no | Capability token id appears twice in a chain |
 | `duplicate_tool` | core | no | Manifest or registry declares the same tool twice |
+| `duplicate_vote` | harness | no | Harness voter already cast a vote for the same choice |
 | `effect_denied` | capability | no | Capability token does not grant the requested effect |
 | `encryption_required` | core | no | Machine requires end-to-end encrypted envelopes; plaintext refused |
 | `encryption_unavailable` | core | yes | Destination has no known encryption record to seal to |
 | `encyclopedia_tampered` | core | no | White Encyclopedia hash chain does not verify |
 | `encyclopedia_unreadable` | core | no | White Encyclopedia cannot be read or parsed |
 | `envelope_error` | core | no | Generic envelope refusal |
+| `equivocation_detected` | harness | no | Harness voter signed two different choices; voter excluded from tally |
+| `evolve_error` | evolve | no | Evolve self-improvement failure |
 | `expired` | capability | no | Capability token expiry (logical time) has passed |
+| `export_failed` | observability | yes | OTLP collector refused the export; items retained and counted |
+| `flow_mismatch` | infras | no | INFRAS flow entry belongs to a different flow than its flow parent |
+| `flow_overspend` | infras | no | INFRAS flow children would exceed the parent entry amount |
 | `fragment_missing` | bundle | yes | Bundle fragments needed for reassembly are missing |
 | `harness_empty` | harness2 | no | Harness directory contains no recognized harness components |
+| `harness_error` | harness | no | Harness orchestration failure |
 | `harness_not_found` | harness2 | no | Harness directory does not exist or is not a directory |
+| `hash_mismatch` | infras | no | INFRAS entry hash does not match its canonical contents |
+| `height_mismatch` | infras | no | INFRAS entry height is not one above its tallest parent |
+| `height_not_after_parent` | infras | no | INFRAS entry height is not after a parent height |
+| `history_tampered` | evolve | no | Evolve version history hash chain does not verify; refused, never repaired silently |
 | `hop_limit` | bundle,core | no | Envelope or bundle hop budget exceeded |
 | `hop_signature_error` | core | no | Relay hop signature does not verify |
 | `hum_error` | core | no | Generic .hum refusal |
@@ -708,9 +771,12 @@ from the registry.
 | `identity_error` | identity | no | Generic identity-layer refusal |
 | `identity_required` | core | no | Machine requires an identity-signed envelope or handshake |
 | `identity_revoked` | capability,core,identity | no | Identity fingerprint is revoked |
+| `import_unverified` | infras | no | Imported INFRAS entry fails hash or signature verification; whole import refused |
+| `infras_error` | infras | no | Generic INFRAS-layer refusal |
 | `integrity_refused` | fuzz | no | Fuzz harness invariant: corrupted integrity field was refused as required |
 | `internal_error` | core | yes | Unexpected internal failure; request refused fail-closed |
 | `io_error` | core | yes | Local input/output operation failed |
+| `ledger_full` | infras | no | INFRAS ledger entry cap reached |
 | `ledger_tampered` | core | no | Audit ledger hash chain does not verify |
 | `ledger_unreadable` | core | no | Audit ledger cannot be read or parsed |
 | `loop_detected` | core | no | Envelope path revisits a machine (routing loop) |
@@ -722,13 +788,20 @@ from the registry.
 | `malformed_share` | algorithms | no | Hybrid key-establishment share is structurally invalid |
 | `malformed_token` | capability | no | Capability token is structurally invalid or non-canonical |
 | `manifest_drift` | core | no | Peer manifest does not match its claimed manifest hash |
+| `merge_required` | infras | yes | INFRAS ledger has multiple heads after a partition merge; append a merge entry first |
+| `meter_counter_reuse` | infras | no | INFRAS meter counter reuse or regression for one meter commitment |
 | `migration_failed` | migration | no | Historical artifact cannot be translated to the current form; refused with reason, never guessed |
 | `missing_arg` | core | no | Required tool argument was not supplied |
+| `missing_correction_target` | infras | no | INFRAS correction target is not in the ledger |
+| `missing_flow_parent` | infras | no | INFRAS flow_parent entry is not in the ledger |
 | `missing_logical_clock` | capability | no | Capability check needs a logical clock value and none was supplied |
 | `missing_nonce` | identity | no | Signed envelope or proof lacks the required nonce |
+| `missing_parent` | infras | no | INFRAS entry parent is not in the entry set |
 | `missing_secret` | core | no | Signing secret is missing, empty, or out of bounds |
 | `no_candidates` | harness2 | no | Harness improvement produced no candidate edits |
 | `no_common_algorithm` | algorithms | no | Peers share no algorithm id for a required purpose class |
+| `not_in_tree` | infras | no | INFRAS entry hash is not in the Merkle tree |
+| `not_testnet` | infras | no | INFRAS entry is not labelled testnet; refused fail-closed |
 | `not_yet_valid` | capability | no | Capability token not-before (logical time) has not been reached |
 | `origin_signature_error` | core | no | Origin identity signature does not verify |
 | `parse_error` | core | no | Input text could not be parsed |
@@ -736,25 +809,43 @@ from the registry.
 | `pq_unavailable` | algorithms | yes | Post-quantum algorithm selected or requested but no PQ backend is available |
 | `primer_mismatch` | rosetta | no | Rosetta primer encodings disagree or are malformed |
 | `private_address` | core | no | Target resolves to a private, loopback, or otherwise non-public address; SSRF guard refused |
+| `probe_failed` | evolve | no | Evolve probe did not pass; proposal rejected before approval is requested |
+| `probe_required` | evolve | yes | Evolve apply refused: no stored passing probe report binds this proposal |
+| `program_mismatch` | infras | no | INFRAS disbursement program does not match its allocation program |
 | `proof_invalid` | capability | no | Capability proof of possession does not verify |
 | `proof_required` | capability | no | Capability token requires a proof of possession and none was supplied |
-| `quota_exceeded` | bundle | yes | Per-source bundle quota exceeded |
+| `proposal_expired` | evolve | no | Evolve proposal logical expiry passed before probe or apply |
+| `proposal_stale` | evolve | no | Evolve proposal base version or base hash is not the current state |
 | `quarantined` | harness2 | no | Edit quarantined by the defensive sentinel; not applied |
+| `quorum_not_reached` | harness | yes | Harness quorum threshold not reached by counted votes |
+| `quota_exceeded` | bundle | yes | Per-source bundle quota exceeded |
 | `rate_limited` | core | yes | Per-peer or per-tool rate limit exceeded; token bucket refills over time |
 | `register_denied` | capability | no | Capability token does not grant the requested register |
 | `remote_unreachable` | core | yes | Peer machine could not be reached |
 | `replay_detected` | capability,core,identity | no | Nonce or proof was already seen inside the replay window |
+| `restore_conflict` | deploy | no | Restore target state directory is not empty and force was not explicitly given |
+| `result_attestation_invalid` | harness | no | Harness result attestation is unsigned or does not verify |
 | `result_too_large` | core | no | Tool executed but its result exceeds the reply size bound and was not returned |
 | `revocation_full` | capability | yes | Capability revocation store is at capacity |
 | `rosetta_error` | rosetta | no | Generic Rosetta archive refusal |
 | `round_trip_failed` | core | no | Manifest render/parse round-trip did not reproduce the definitions |
+| `routing_error` | bundle | no | Generic bundle-routing refusal |
+| `sandbox_failed` | sandbox | yes | Sandboxed command could not be spawned or executed |
+| `sandbox_output_too_large` | sandbox | no | Sandboxed command output exceeded the cap and was killed |
+| `sandbox_timeout` | sandbox | yes | Sandboxed command exceeded its wall-clock timeout and was killed |
+| `sandbox_unavailable` | sandbox | no | Required sandbox mechanism unavailable; tool was not executed |
 | `scope_denied` | capability | no | Capability token scope does not cover the requested tool |
+| `segment_conflict` | infras | no | INFRAS segment carries two different entries under one hash |
+| `segment_too_large` | infras | no | INFRAS segment exceeds the per-segment entry cap; export in slices |
+| `self_description_drift` | evolve | no | Self-description record differs from what this build generates |
 | `session_closed` | session | no | Session is closed; key material was wiped |
 | `session_identity_error` | core | no | Session hello identity signature or pin verification failed |
 | `session_not_established` | core,session | no | No established session with the peer |
 | `session_rekey_required` | core,session | yes | Session reached its message or age limit and must rekey before sending |
 | `session_replay` | session | no | Session sequence number was reused or regressed |
 | `signature_error` | bundle,core | no | Envelope signature is missing or does not verify |
+| `signature_invalid` | infras | no | INFRAS author signature does not verify |
+| `signature_unverifiable` | infras | no | INFRAS HMAC author signature cannot be verified without the pairwise secret |
 | `ssrf_blocked` | core | no | Outbound fetch refused by the SSRF guard |
 | `stale_envelope` | identity | no | Envelope timestamp is outside the accepted window |
 | `state_corrupt` | core | no | Persisted machine or trust state is corrupt; refused, never silently reset |
@@ -765,6 +856,9 @@ from the registry.
 | `stream_too_large` | core | no | Stream exceeds its item or size bound |
 | `subject_mismatch` | capability | no | Capability token subject does not match the presenter |
 | `target_unavailable` | compile | yes | Requested compile target is not available with the installed toolchain |
+| `task_cycle` | harness | no | Harness task dependency graph contains a cycle |
+| `task_dependency_failed` | harness | no | Harness task blocked because a dependency did not complete |
+| `task_expired` | harness | no | Harness task logical expiry passed before execution |
 | `timeout` | core | yes | Operation exceeded its time bound |
 | `token_too_large` | capability | no | Capability token exceeds the token size cap |
 | `too_deep` | limits | no | Value nesting exceeds the depth bound |
@@ -772,20 +866,28 @@ from the registry.
 | `too_many_args` | core | no | More positional arguments than the tool declares |
 | `too_many_connections` | core | yes | HTTP handler concurrency cap reached |
 | `too_many_peers` | core,identity | yes | Peer registry cap exceeded |
+| `too_many_routes` | bundle | no | Route/peer registry cap exceeded |
 | `too_many_sessions` | core | yes | Live plus pending session cap exceeded |
 | `too_many_tools` | core | no | Tool count exceeds the manifest or registry cap |
 | `tool_error` | core | yes | Registered tool raised an exception |
 | `tracker_full` | capability | yes | Capability use/proof tracker is at capacity |
 | `tracker_required` | capability | no | Capability token has use limits but no tracker was supplied to enforce them |
 | `transcript_mismatch` | algorithms | no | Peer negotiation transcript does not match the local transcript |
+| `transport_error` | bundle | yes | Bundle transport peer refused the request |
+| `transport_unreachable` | bundle | yes | Bundle transport peer unreachable; bundle retained |
 | `truncated_archive` | rosetta | no | Rosetta archive ends without its trailer; truncated |
 | `type_error` | core | no | Argument value cannot satisfy its declared type |
+| `unknown_agent` | harness | no | Harness agent is not registered or is revoked |
 | `unknown_algorithm` | algorithms | no | Algorithm id is not in the registry |
 | `unknown_arg` | core | no | Argument is not declared by the tool |
 | `unknown_bundle` | bundle | no | Bundle id is not known to this store |
 | `unknown_caveat` | capability | no | Capability caveat kind is not in the closed vocabulary |
+| `unknown_component` | evolve | no | Evolve component name is not in the current state |
 | `unknown_peer` | core | no | Named peer is not in the directory |
+| `unknown_proposal` | evolve | no | Evolve proposal id is not known to this evolver |
+| `unknown_task` | harness | no | Harness task id is not in the task graph |
 | `unknown_tool` | core,rosetta | no | Tool is not registered on the receiving machine |
+| `unknown_version` | evolve | no | Evolve rollback target version is not in the history |
 | `unrecoverable_archive` | rosetta | no | Rosetta archive damage exceeds mirror plus parity repair |
 | `untrusted_root` | capability | no | Untrusted root |
 | `url_credentials` | core | no | URL carries embedded credentials; refused |
@@ -873,8 +975,9 @@ obeyed. Hybrid key establishment combines classical and
 post-quantum shared secrets via HKDF-SHA256; hybrid signatures
 require both components to verify. ML-KEM/ML-DSA come from a real
 library backend where available (Go stdlib) and are
-reserved-only where not; SLH-DSA is reserved. The registry as
-frozen:
+reserved-only where not; SLH-DSA-SHA2-128s likewise comes from
+OpenSSL >= 3.5 where available. The registry as frozen (SLH-DSA
+rows amended post-freeze when its backend landed, Unreleased):
 
 | Id | Purpose | Status | Strength | Implemented |
 |---|---|---|---|---|
@@ -884,7 +987,8 @@ frozen:
 | `ed25519` | signature | current | 100 | yes |
 | `ml-dsa-65` | signature | current | 200 | yes |
 | `ed25519+ml-dsa-65` | signature | current | 300 | yes |
-| `slh-dsa-sha2-128s` | signature | reserved-future | 190 | no (reserved) |
+| `slh-dsa-sha2-128s` | signature | current | 190 | yes |
+| `ed25519+slh-dsa-sha2-128s` | signature | current | 290 | yes |
 | `x25519` | kem | current | 100 | yes |
 | `ml-kem-768` | kem | current | 200 | yes |
 | `ml-kem-1024` | kem | current | 210 | yes |
@@ -947,10 +1051,11 @@ documented here or fixed in prose:
    pairwise secret and proves less than Ed25519. It exists for
    substrates without OpenSSL Ed25519 and is labelled weaker
    everywhere it appears.
-8. **Post-quantum primitives need a real backend** (Go stdlib
-   helper) on the host; without it PQ ids are reserved-only in
-   practice and negotiation refuses them (`pq_unavailable`)
-   rather than faking them. SLH-DSA is reserved, unimplemented.
+8. **Post-quantum primitives need a real backend** on the host
+   (Go stdlib helper for ML-KEM/ML-DSA, OpenSSL >= 3.5 for
+   SLH-DSA, detected independently); without its backend a PQ id
+   is reserved-only in practice and negotiation refuses it
+   (`pq_unavailable`) rather than faking it.
 9. **Canonical JSON number spelling** follows the host encoder
    (section 7.1); the binary form is the pinned-float form.
 10. **Session/algorithm negotiation inside compiled binaries and
