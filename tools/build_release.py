@@ -84,8 +84,11 @@ if _TREE not in sys.path:
     sys.path.insert(0, _TREE)
 
 _IGNORE_NAMES = {"__pycache__", "dist", "dist-release", "build",
-                 "site", ".git",
+                 "site", ".git", "target",  # cargo output (sdk/wasm)
                  ".hg", ".svn"}
+# ".v11-test-*" in-tree test-scratch dirs (compiled test
+# binaries from test_hum_v11_binaries.py) are likewise never
+# staged into a release build; see make_sbom.is_test_scratch_dir.
 
 
 class ReleaseError(Exception):
@@ -254,7 +257,8 @@ def _stage_tree(tree: str, stage: str) -> None:
     def ignore(_dir, names):
         out = []
         for n in names:
-            if (n in _IGNORE_NAMES or n.endswith(".egg-info")
+            if (n in _IGNORE_NAMES or n.startswith(".v11-test-")
+                    or n.endswith(".egg-info")
                     or n.endswith(".pyc") or n.endswith(".tgz")
                     or n.endswith(".whl")):
                 out.append(n)

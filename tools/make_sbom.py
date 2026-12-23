@@ -51,13 +51,33 @@ from build_release import (  # noqa: E402
     DEFAULT_SOURCE_DATE_EPOCH, ReleaseError, read_project_metadata)
 
 SBOM_FILENAME = "sbom.spdx.json"
+# "target" is cargo build output (sdk/wasm, v3.1): compiled
+# artifacts are inventoried by the release manifest, not the SBOM.
 _EXCLUDE_DIRS = {"__pycache__", "dist", "dist-release", "build",
-                 "site", ".git",
+                 "site", ".git", "target",
                  ".hg", ".svn"}
 # Binary/archive artifacts that happen to sit in the tree are not
 # part of the release inventory; the release manifest inventories
 # the built artifacts themselves.
-_EXCLUDE_SUFFIXES = (".pyc", ".tgz", ".whl")
+_EXCLUDE_SUFFIXES = (".pyc", ".tgz", ".whl", ".wasm")
+# Test-scratch directories created in-tree by the compiled-
+# binary tests (tempfile.mkdtemp(prefix=".v11-test-" / ".v23-test-"
+# / ".v28-test-" / ".compile-test-", dir=<tree>)). They hold
+# compiled test binaries, are never publishable, and a killed
+# suite run can leave one behind (v2.9: a killed run left
+# .v23-test-* residue that failed SBOM/preflight on residue
+# rather than real drift); inventorying it would make
+# SBOM/preflight fail on residue rather than on real drift.
+# Only these exact prefixes are ignored: every other file,
+# including other dot-directories, is still inventoried and
+# drift-checked.
+_TEST_SCRATCH_PREFIXES = (".v11-test-", ".v23-test-",
+                          ".v28-test-", ".compile-test-")
+
+
+def is_test_scratch_dir(name: str) -> bool:
+    """True for in-tree test-scratch dirs (never publishable)."""
+    return name.startswith(_TEST_SCRATCH_PREFIXES)
 
 
 def inventory_files(tree: str, sbom_name: str = SBOM_FILENAME):
@@ -74,6 +94,7 @@ def inventory_files(tree: str, sbom_name: str = SBOM_FILENAME):
         dirs[:] = sorted(
             d for d in dirs
             if d not in _EXCLUDE_DIRS
+            and not is_test_scratch_dir(d)
             and not d.endswith(".egg-info")
             and not os.path.islink(os.path.join(root, d)))
         for name in sorted(files):
@@ -251,7 +272,7 @@ def build_sbom(tree: str,
             f"{meta['name']}-{meta['version']}"),
         "creationInfo": {
             "created": created,
-            "creators": ["Tool: hum-make-sbom-2.1.0"],
+            "creators": ["Tool: hum-make-sbom-2.3.0"],
             "comment": (
                 "Created timestamp is pinned to SOURCE_DATE_EPOCH "
                 f"({epoch}) for reproducibility, not wall-clock "

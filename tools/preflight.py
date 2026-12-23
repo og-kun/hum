@@ -46,7 +46,9 @@ _FORBIDDEN_WORD_RE = re.compile(r"\b" + "Viv" + r"i\b")
 _DRIVE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:\\\\")
 _TEXT_SUFFIXES = (".py", ".md", ".toml", ".yml", ".yaml", ".json",
                   ".txt", ".in", ".hum", ".ts", ".go", ".rs",
-                  ".gbnf", ".mod", "")
+                  ".gbnf", ".mod", ".h", ".hpp",
+                  ".php", ".html", ".rb", ".sol", ".move",
+                  ".vy", ".cairo", "")
 
 
 def _read(tree, rel):
