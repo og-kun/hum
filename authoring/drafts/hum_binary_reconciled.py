@@ -149,13 +149,18 @@ def _encode(v, _depth, _counter):
         if not isinstance(v.manifest_hash, (bytes, bytearray)) \
                 or len(v.manifest_hash) != 32:
             raise Refuse("schema_mismatch", "manifest hash must be 32 bytes")
-        if not isinstance(v.tool, str) or not v.tool \
-                or len(v.tool.encode("utf-8")) > MAX_TOOL_LEN:
+        if not isinstance(v.tool, str) or not v.tool:
+            raise Refuse("schema_mismatch", "bad schema tool name")
+        try:
+            tool_bytes = v.tool.encode("utf-8", "strict")
+        except UnicodeEncodeError:
+            raise Refuse("binary_bad_utf8", "schema tool name")
+        if len(tool_bytes) > MAX_TOOL_LEN:
             raise Refuse("schema_mismatch", "bad schema tool name")
         _int_field(v.version, "schema version")
         if not 1 <= v.version <= MAX_SCHEMA_VERSION:
             raise Refuse("schema_mismatch", "schema version out of range")
-        return (b"\x0c" + bytes(v.manifest_hash) + _lp(v.tool.encode())
+        return (b"\x0c" + bytes(v.manifest_hash) + _lp(tool_bytes)
                 + _varint(v.version) + encode(v.payload, _depth + 1, _counter))
     if isinstance(v, ErrorValue):
         if not isinstance(v.code, str) or len(v.code) > 128 \
@@ -283,12 +288,98 @@ def manifest_hash(canonical_manifest_bytes):
         raise Refuse("schema_mismatch", "manifest bytes required")
     return hashlib.sha256(bytes(canonical_manifest_bytes)).digest()
 
+def _check_version(version):
+    """Frame/decode version is an exact int 1|2. True == 1 and
+    1.0 == 1 must not alias a version (signing domain included)."""
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version not in (1, 2):
+        raise Refuse("unsupported_version",
+                     f"version must be exact int 1 or 2, "
+                     f"got {type(version).__name__}")
+    return version
+
+def _check_max_size(max_size):
+    if isinstance(max_size, bool) or not isinstance(max_size, int) \
+            or max_size < 0:
+        raise Refuse("binary_too_large", "bad max_size")
+    return max_size
+
+def _check_known_extensions(known_extensions):
+    if isinstance(known_extensions, (str, bytes, bytearray)) \
+            or known_extensions is None:
+        raise Refuse("binary_type", "known_extensions must be an "
+                     "iterable of exact int extension ids")
+    try:
+        items = list(known_extensions)
+    except TypeError:
+        raise Refuse("binary_type", "known_extensions must be iterable")
+    for ext_id in items:
+        _int_field(ext_id, "known extension id")
+        if not 0 <= ext_id <= MAX_EXT_ID:
+            raise Refuse("binary_int_range", "known extension id range")
+    return set(items)
+
+def _check_schema_expect(expect, what="expect_schema"):
+    """Validate one (manifest_hash, tool, version) expectation
+    strictly; malformed expectations refuse schema_mismatch instead
+    of crashing on unpack/bytes() or aliasing True == version 1."""
+    if not isinstance(expect, (tuple, list)) or len(expect) != 3:
+        raise Refuse("schema_mismatch",
+                     f"{what} must be (manifest_hash, tool, version)")
+    manifest_hash_bytes, tool, version = expect
+    if not isinstance(manifest_hash_bytes, (bytes, bytearray)) \
+            or len(manifest_hash_bytes) != 32:
+        raise Refuse("schema_mismatch",
+                     f"{what} manifest_hash must be 32 bytes")
+    if not isinstance(tool, str) or not tool:
+        raise Refuse("schema_mismatch", f"{what} tool must be a name")
+    try:
+        tool_len = len(tool.encode("utf-8", "strict"))
+    except UnicodeEncodeError:
+        raise Refuse("schema_mismatch", f"{what} tool is not utf-8")
+    if tool_len > MAX_TOOL_LEN:
+        raise Refuse("schema_mismatch", f"{what} tool too long")
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or not 1 <= version <= MAX_SCHEMA_VERSION:
+        raise Refuse("schema_mismatch",
+                     f"{what} version must be exact int in range")
+    return (bytes(manifest_hash_bytes), tool, version)
+
+def _check_known_schemas(known_schemas, expect_schema):
+    known = []
+    if known_schemas is not None:
+        if isinstance(known_schemas, (str, bytes, bytearray, dict)):
+            raise Refuse("schema_mismatch",
+                         "known_schemas must be a list of "
+                         "(manifest_hash, tool, version)")
+        try:
+            items = list(known_schemas)
+        except TypeError:
+            raise Refuse("schema_mismatch",
+                         "known_schemas must be iterable")
+        known = [_check_schema_expect(item, "known_schemas entry")
+                 for item in items]
+    if expect_schema is not None:
+        known.append(_check_schema_expect(expect_schema))
+    return known
+
 def verify_schema_bound(value, manifest_hash_bytes, tool, version):
     """True only if value is SchemaBound for exactly this manifest
-    hash, tool, and schema version. Anything else is a mismatch."""
+    hash, tool, and schema version. Anything else — including a
+    malformed expectation (bool/float version, str hash) — is a
+    mismatch, never a crash and never an == alias."""
+    try:
+        exp_hash, exp_tool, exp_version = _check_schema_expect(
+            (manifest_hash_bytes, tool, version))
+    except Refuse:
+        return False
     return (isinstance(value, SchemaBound)
-            and bytes(value.manifest_hash) == bytes(manifest_hash_bytes)
-            and value.tool == tool and value.version == version)
+            and isinstance(value.manifest_hash, (bytes, bytearray))
+            and bytes(value.manifest_hash) == exp_hash
+            and type(value.tool) is str and value.tool == exp_tool
+            and isinstance(value.version, int)
+            and not isinstance(value.version, bool)
+            and value.version == exp_version)
 
 def _schema_bounds(value, out):
     if isinstance(value, SchemaBound):
@@ -304,19 +395,21 @@ def _schema_bounds(value, out):
 
 def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
            expect_schema=None, known_schemas=None):
-    if version not in (1, 2) or isinstance(version, bool):
-        raise Refuse("unsupported_version")
+    _check_version(version)
     if not isinstance(data, (bytes, bytearray)):
         raise Refuse("binary_type", "decode input must be bytes")
     data = bytes(data)
-    if isinstance(max_size, bool) or not isinstance(max_size, int) \
-            or max_size < 0:
-        raise Refuse("binary_too_large", "bad max_size")
+    _check_max_size(max_size)
+    known_ext = _check_known_extensions(known_extensions)
+    # Expectations are validated even when the payload turns out not
+    # to be schema-bound: a malformed expectation is a caller bug
+    # that must refuse, not silently pass.
+    known = _check_known_schemas(known_schemas, expect_schema)
     if len(data) > min(max_size, MAX_SIZE):
         raise Refuse("binary_too_large")
     if not data: raise Refuse("binary_truncated", "empty")
     r = _R(data)
-    v = _decode(r, version, set(known_extensions), 0)
+    v = _decode(r, version, known_ext, 0)
     if r.i != len(data): raise Refuse("binary_trailing")
     if encode(v) != data:
         raise Refuse("binary_noncanonical", "re-encode differs")
@@ -326,9 +419,6 @@ def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
     # or no expectation supplied at all — refuses schema_mismatch.
     bounds = _schema_bounds(v, [])
     if bounds:
-        known = list(known_schemas or ())
-        if expect_schema is not None:
-            known.append(tuple(expect_schema))
         if not known:
             raise Refuse("schema_mismatch",
                          "schema-bound value with no expected schema "
@@ -340,7 +430,8 @@ def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
                              "schema-bound value for unknown "
                              "(manifest_hash, tool, version)")
     if expect_schema is not None:
-        exp_hash, exp_tool, exp_version = expect_schema
+        exp_hash, exp_tool, exp_version = _check_schema_expect(
+            expect_schema)
         if not verify_schema_bound(v, exp_hash, exp_tool, exp_version):
             raise Refuse("schema_mismatch",
                          "schema-bound value does not match expected "
@@ -350,11 +441,10 @@ def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
 def decode_v1(data, **kw): return decode(data, version=1, **kw)
 
 def frame(value, version=2):
+    _check_version(version)  # bool/float/str versions refuse, no alias
     payload = encode(value)
     if version == 1:
         decode_v1(payload)  # refuse v2 tags anywhere, recursively
-    elif version != 2:
-        raise Refuse("unsupported_version")
     return b"HUMB" + bytes([version]) + _varint(len(payload)) + payload
 
 def unframe(data, known_extensions=(), max_size=MAX_SIZE,
@@ -362,6 +452,9 @@ def unframe(data, known_extensions=(), max_size=MAX_SIZE,
     if not isinstance(data, (bytes, bytearray)):
         raise Refuse("binary_type", "frame input must be bytes")
     data = bytes(data)
+    _check_max_size(max_size)
+    _check_known_extensions(known_extensions)
+    _check_known_schemas(known_schemas, expect_schema)
     if len(data) > min(max_size, MAX_SIZE) + 16:
         raise Refuse("binary_too_large", "frame size cap")
     if not data.startswith(b"HUMB"):
@@ -384,6 +477,7 @@ def signing_bytes(value, version=2):
     """Domain-separated signing bytes. frame() refuses v2 tags under
     v1 (recursively) and unknown versions, so the domain can never
     claim a version the payload does not satisfy."""
+    _check_version(version)
     return (f".hum/binary-canonical/v{version}".encode() + b"\x00"
             + frame(value, version=version))
 def hash_value(value, version=2):

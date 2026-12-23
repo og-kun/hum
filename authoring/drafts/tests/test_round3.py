@@ -15,7 +15,7 @@ import hum_decimal as D
 import hum_frame as F
 import humc
 import policy_translation as PT
-from hum_errors import Deadline, MonotonicClock
+from hum_error_registry import Deadline, MonotonicClock
 from hum_toctou import LockManager, TwoPhaseGate
 
 SRC = """

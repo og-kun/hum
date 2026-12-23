@@ -5,7 +5,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 from hum_binary_reconciled import Decimal, Extension, encode, Refuse
 from hum_decimal import parse_literal, assign, add, mul, div
-from hum_errors import REGISTRY, lookup, code_for_id, MonotonicClock, Deadline
+from hum_error_registry import REGISTRY, lookup, code_for_id, MonotonicClock, Deadline
 from hum_frame import frame, unframe, FrameRefuse, MAGIC, signing_bytes
 from hum_toctou import TwoPhaseGate, LockManager
 import run_vectors

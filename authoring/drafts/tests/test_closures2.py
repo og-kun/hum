@@ -5,7 +5,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 import humc, hum_binary_reconciled as B, hum_decimal as D
 import policy_translation as PT
-from hum_errors import MonotonicClock, Deadline
+from hum_error_registry import MonotonicClock, Deadline
 from hum_toctou import TwoPhaseGate, LockManager
 
 SRC = """

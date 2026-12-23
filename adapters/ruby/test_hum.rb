@@ -78,14 +78,17 @@ doc = {"tools" => [{"name" => "write_note", "register" => ".san", "effect" => "w
               {"kind" => "calls", "max" => 3, "per" => "day"}]},
   "pick" => {"guards" => [{"param" => "mode", "op" => "!=", "value" => 1}]}}}
 authority = Hum::OwnerAuthority.new("owner")
-g = Hum::Gate.new(doc, authority: authority)
+# Rate time comes from the constructor clock only; caller `now:` is ignored.
+clock_box = [0.0]
+g = Hum::Gate.new(doc, authority: authority, clock: -> { clock_box[0] })
 grant_for = -> { g.issue_approval("write_note", {"body" => "b"}, "owner") }
-codes = [0.0, 1.0, 2.0].map { |t| g.call("write_note", {"body" => "b"}, approval: grant_for.call, now: t)[1] }
+codes = [0.0, 1.0, 2.0].map { |t| clock_box[0] = t; g.call("write_note", {"body" => "b"}, approval: grant_for.call)[1] }
 failures << "ruby rate boundary #{codes}" unless codes == %w[ok ok cap_exceeded]
-failures << "ruby rate expiry" unless g.call("write_note", {"body" => "b"}, approval: grant_for.call, now: 3600.0)[1] == "ok"
-failures << "ruby independent windows" unless g.rate_count("write_note", "day", 3600.0) == 3
-g2 = Hum::Gate.new(doc)
-failures << "ruby approval refund" unless g2.call("write_note", {"body" => "b"}, now: 0.0)[1] == "approval_required" && g2.rate_count("write_note", "hour", 0.0) == 0
+clock_box[0] = 3600.0
+failures << "ruby rate expiry" unless g.call("write_note", {"body" => "b"}, approval: grant_for.call)[1] == "ok"
+failures << "ruby independent windows" unless g.rate_count("write_note", "day") == 3
+g2 = Hum::Gate.new(doc, clock: -> { 0.0 })
+failures << "ruby approval refund" unless g2.call("write_note", {"body" => "b"})[1] == "approval_required" && g2.rate_count("write_note", "hour") == 0
 failures << "ruby != incompatible passed" unless g.call("pick", {"mode" => "live"})[1] == "guard_failed"
 if failures.empty?
   puts "ruby closures: rate caps + != compat ok"
@@ -119,4 +122,248 @@ if failures.empty?
   puts "ruby round3: exact logos + NaN ok"
 else
   failures.each { |f| puts "FAIL #{f}" }; exit 1
+end
+
+# Round-4: decimal end-to-end, strict string eq, type-tagged canonical,
+# constructor-clock rate caps with independent duplicate counters,
+# malformed policy fail-closed, crashes -> structured refusal, block
+# exception audit, audit thread lock, validated defaults, direct
+# OwnerAuthority#issue manifest consistency.
+require "bigdecimal"
+r4 = []
+check = ->(name, cond) { r4 << name unless cond }
+mk_param = ->(name, type, required = true) {
+  { "name" => name, "type" => type, "required" => required, "default" => nil }
+}
+mk_tool = ->(name, effect, params) {
+  { "name" => name, "effect" => effect, "params" => params }
+}
+
+# Decimal numeric end-to-end: cap compares value, not string length;
+# allowlist/guard accept exact decimal-string literals.
+doc = { "tools" => [mk_tool.call("price", "read", [mk_param.call("amount", "decimal")])],
+        "policy" => { "price" => { "caps" => [
+          { "kind" => "max", "param" => "amount", "max" => "1.50" },
+          { "kind" => "allowlist", "param" => "amount",
+            "values" => ["1.50", "2.00"] }] } } }
+g = Hum::Gate.new(doc)
+check.call("decimal cap+allowlist 1.5", g.call("price", { "amount" => "1.5" })[0])
+check.call("decimal cap numeric 2", g.call("price", { "amount" => "2" })[1] == "cap_exceeded")
+check.call("decimal allowlist 1.25", g.call("price", { "amount" => "1.25" })[1] == "cap_exceeded")
+check.call("decimal BigDecimal", g.call("price", { "amount" => BigDecimal("1.5") })[0])
+check.call("decimal Integer over cap", g.call("price", { "amount" => 2 })[1] == "cap_exceeded")
+doc = { "tools" => [mk_tool.call("price", "read", [mk_param.call("amount", "decimal")])],
+        "policy" => { "price" => { "guards" => [
+          { "param" => "amount", "op" => ">=", "value" => "2.00" }] } } }
+g = Hum::Gate.new(doc)
+check.call("decimal guard integer-string 2", g.call("price", { "amount" => "2" })[0])
+check.call("decimal guard 1.99", g.call("price", { "amount" => "1.99" })[1] == "guard_failed")
+check.call("decimal guard Integer 2", g.call("price", { "amount" => 2 })[0])
+
+# Strict string equality: no decimal coercion string-vs-string.
+doc = { "tools" => [mk_tool.call("pick", "read", [mk_param.call("mode", "string")])],
+        "policy" => { "pick" => { "guards" => [
+          { "param" => "mode", "op" => "==", "value" => "1.50" }] } } }
+g = Hum::Gate.new(doc)
+check.call("string eq strict 1.5", g.call("pick", { "mode" => "1.5" })[1] == "guard_failed")
+check.call("string eq exact 1.50", g.call("pick", { "mode" => "1.50" })[0])
+doc = { "tools" => [mk_tool.call("pick", "read", [mk_param.call("mode", "string")])],
+        "policy" => { "pick" => { "caps" => [
+          { "kind" => "allowlist", "param" => "mode", "values" => ["1.50"] }] } } }
+g = Hum::Gate.new(doc)
+check.call("string allowlist strict", g.call("pick", { "mode" => "1.5" })[1] == "cap_exceeded")
+check.call("string allowlist exact", g.call("pick", { "mode" => "1.50" })[0])
+
+# Type-tagged canonical: no cross-type collisions.
+canon = Hum::AuditLog.method(:canonical)
+check.call("canon rational vs hash", canon.call(Rational(1, 2)) != canon.call({ "$rational" => [1, 2] }))
+check.call("canon symbol vs string", canon.call(:live) != canon.call("live"))
+check.call("canon symbol key vs string key", canon.call({ a: 1 }) != canon.call({ "a" => 1 }))
+check.call("canon +inf vs -inf", canon.call(Float::INFINITY) != canon.call(-Float::INFINITY))
+check.call("canon inf vs nan", canon.call(Float::INFINITY) != canon.call(Float::NAN))
+check.call("canon int vs float", canon.call(1) != canon.call(1.0))
+check.call("canon decimal vs string", canon.call(BigDecimal("1.5")) != canon.call("1.5"))
+check.call("canon decimal vs rational", canon.call(BigDecimal("1.5")) != canon.call(Rational(3, 2)))
+
+# Approval binding follows the same tagging/normalization.
+doc = { "owner" => "owner",
+        "tools" => [mk_tool.call("pay", "write", [mk_param.call("amount", "decimal")]).merge("register" => ".san"),
+                    mk_tool.call("tag", "write", [mk_param.call("v", "any")]).merge("register" => ".san")],
+        "policy" => { "pay" => { "approval" => "exact-args single-use" },
+                      "tag" => { "approval" => "exact-args single-use" } } }
+authority = Hum::OwnerAuthority.new("owner")
+g = Hum::Gate.new(doc, authority: authority)
+grant = g.issue_approval("pay", { "amount" => "1.50" }, "owner")
+check.call("approval decimal 1.50==1.5", g.call("pay", { "amount" => "1.5" }, approval: grant)[0])
+grant = g.issue_approval("pay", { "amount" => "1.50" }, "owner")
+check.call("approval decimal mismatch", g.call("pay", { "amount" => "1.51" }, approval: grant)[1] == "approval_required")
+grant = g.issue_approval("tag", { "v" => :live }, "owner")
+check.call("approval symbol vs string", g.call("tag", { "v" => "live" }, approval: grant)[1] == "approval_required")
+grant = g.issue_approval("tag", { "v" => :live }, "owner")
+check.call("approval symbol exact", g.call("tag", { "v" => :live }, approval: grant)[0])
+grant = g.issue_approval("tag", { "v" => Rational(1, 2) }, "owner")
+check.call("approval rational vs hash", g.call("tag", { "v" => { "$rational" => [1, 2] } }, approval: grant)[1] == "approval_required")
+grant = g.issue_approval("tag", { "v" => Rational(1, 2) }, "owner")
+check.call("approval rational exact", g.call("tag", { "v" => Rational(1, 2) }, approval: grant)[0])
+
+# Rate clock: caller now: ignored, constructor clock only, non-finite refused.
+rate_doc = ->(caps) {
+  { "tools" => [mk_tool.call("ping", "read", [])],
+    "policy" => { "ping" => { "caps" => caps } } }
+}
+clock_box = [100.0]
+g = Hum::Gate.new(rate_doc.call([{ "kind" => "calls", "max" => 1, "per" => "hour" }]),
+                  clock: -> { clock_box[0] })
+check.call("rate first", g.call("ping", {}, now: 999_999.0)[0])
+check.call("rate caller past ignored", g.call("ping", {}, now: -999_999.0)[1] == "cap_exceeded")
+clock_box[0] = 100.0 + 3601.0
+check.call("rate constructor expiry", g.call("ping", {}, now: 0.0)[0])
+[Float::INFINITY, -Float::INFINITY, Float::NAN].each do |bad_clock|
+  g = Hum::Gate.new(rate_doc.call([{ "kind" => "calls", "max" => 1, "per" => "hour" }]),
+                    clock: -> { bad_clock })
+  check.call("rate nonfinite clock #{bad_clock}", g.call("ping", {})[1] == "cap_exceeded")
+end
+# Duplicate calls caps: independent counters, one slot each per call.
+clock_box = [0.0]
+g = Hum::Gate.new(rate_doc.call([{ "kind" => "calls", "max" => 2, "per" => "hour" },
+                                 { "kind" => "calls", "max" => 2, "per" => "hour" }]),
+                  clock: -> { clock_box[0] })
+codes = [g.call("ping", {})[1], g.call("ping", {})[1], g.call("ping", {})[1]]
+check.call("duplicate rate caps #{codes}", codes == %w[ok ok cap_exceeded] && g.rate_count("ping", "hour") == 2)
+g = Hum::Gate.new(rate_doc.call([{ "kind" => "calls", "max" => 1, "per" => "hour" },
+                                 { "kind" => "calls", "max" => 3, "per" => "hour" }]),
+                  clock: -> { clock_box[0] })
+codes = [g.call("ping", {})[1], g.call("ping", {})[1]]
+check.call("duplicate rate caps tighter wins", codes == %w[ok cap_exceeded] && g.rate_count("ping", "hour") == 1)
+
+# Malformed policy fails closed, block never runs.
+base_doc = -> {
+  { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+    "policy" => { "peek" => {} } }
+}
+malformed = []
+d = base_doc.call; d["tools"][0]["effect"] = "delete"; malformed << ["unknown effect", d]
+d = base_doc.call; d["policy"]["peek"]["guards"] = nil; malformed << ["nil guards", d]
+d = base_doc.call; d["policy"]["peek"]["caps"] = nil; malformed << ["nil caps", d]
+d = base_doc.call; d["policy"]["peek"]["logos_params"] = nil; malformed << ["nil logos", d]
+d = base_doc.call; d["policy"]["peek"] = nil; malformed << ["nil policy entry", d]
+d = base_doc.call; d["policy"] = nil; malformed << ["nil policy", d]
+d = base_doc.call; d["policy"]["peek"]["errors"] = { "codes" => nil }; malformed << ["nil error codes", d]
+d = base_doc.call; d["policy"]["peek"]["errors"] = { "codes" => "boom" }; malformed << ["string error codes", d]
+d = base_doc.call; d["tools"][0].delete("params"); malformed << ["missing params", d]
+d = base_doc.call; d["tools"][0]["params"][0]["type"] = "uuid"; malformed << ["unknown param type", d]
+malformed.each do |name, d|
+  g = Hum::Gate.new(d)
+  ran = false
+  ok, code, = g.call("peek", { "x" => "a" }) { ran = true }
+  check.call("malformed #{name}: #{code}", !ok && !ran && code == "malformed_policy" && g.audit.valid_chain?)
+end
+
+# Crashes become structured refusals.
+doc = { "tools" => [mk_tool.call("echo", "read", [mk_param.call("v", "any")])],
+        "policy" => { "echo" => {} } }
+g = Hum::Gate.new(doc)
+circ = {}; circ["self"] = circ
+check.call("circular args", g.call("echo", { "v" => circ })[1] == "bad_args" && g.audit.valid_chain?)
+check.call("duplicate symbol/string key",
+           Hum::Gate.new({ "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+                           "policy" => { "peek" => {} } })
+                    .call("peek", { "x" => "a", :x => "b" })[1] == "bad_args")
+[{ "param" => "mode" }, "nope",
+ { "param" => "mode", "op" => "in", "values" => nil },
+ { "param" => "mode", "op" => "==" },
+ { "param" => "mode", "op" => "~~", "value" => "x" }].each do |guard|
+  doc = { "tools" => [mk_tool.call("pick", "read", [mk_param.call("mode", "string")])],
+          "policy" => { "pick" => { "guards" => [guard] } } }
+  check.call("malformed guard #{guard.inspect}",
+             Hum::Gate.new(doc).call("pick", { "mode" => "live" })[1] == "guard_failed")
+end
+doc = { "tools" => [mk_tool.call("get_x", "read", [mk_param.call("v", "number")])],
+        "policy" => { "get_x" => { "logos_params" => ["v"] } } }
+g = Hum::Gate.new(doc)
+check.call("logos digits too long", g.call("get_x", { "v" => { "base" => 10, "digits" => "1" * 600 } })[1] == "bad_args")
+check.call("logos digit out of base", g.call("get_x", { "v" => { "base" => 2, "digits" => "2" } })[1] == "bad_args")
+check.call("logos base out of bounds", g.call("get_x", { "v" => { "base" => 99, "digits" => "1" } })[1] == "bad_args")
+check.call("logos extra key", g.call("get_x", { "v" => { "base" => 10, "digits" => "1", "x" => 1 } })[1] == "bad_args")
+check.call("logos digits not string", g.call("get_x", { "v" => { "base" => 10, "digits" => 1 } })[1] == "bad_args")
+check.call("logos rational zero den", g.call("get_x", { "v" => { "$rational" => [1, 0] } })[1] == "bad_args")
+check.call("malformed cap entry",
+           Hum::Gate.new({ "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+                           "policy" => { "peek" => { "caps" => ["nope"] } } })
+                    .call("peek", { "x" => "a" })[1] == "cap_exceeded")
+check.call("allowlist values nil",
+           Hum::Gate.new({ "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+                           "policy" => { "peek" => { "caps" => [
+                             { "kind" => "allowlist", "param" => "x", "values" => nil }] } } })
+                    .call("peek", { "x" => "a" })[1] == "cap_exceeded")
+
+# Block exceptions are audited and structured.
+doc = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+        "policy" => { "peek" => {} } }
+g = Hum::Gate.new(doc)
+ok, code, = g.call("peek", { "x" => "a" }) { raise "boom" }
+last = g.audit.entries[-1]
+check.call("block exception audited",
+           !ok && code == "exception" && last["detail"]["code"] == "exception" &&
+           last["detail"]["error"] == "RuntimeError" && g.audit.valid_chain?)
+ok, code, = g.call("peek", { "x" => "a" }) { raise Hum::Error, :nope }
+check.call("block undeclared error audited",
+           !ok && code == "undeclared_error" && g.audit.valid_chain?)
+
+# Audit log under threads: unique seqs, valid chain.
+audit = Hum::AuditLog.new
+threads = 8.times.map { Thread.new { 50.times { audit.record("allowed", "t", { "code" => "ok" }) } } }
+threads.each(&:join)
+check.call("audit thread lock",
+           audit.entries.length == 400 &&
+           audit.entries.map { |e| e["seq"] }.sort == (0...400).to_a &&
+           audit.valid_chain?)
+
+# Defaults validated and normalized like supplied values.
+doc = { "tools" => [mk_tool.call("list", "read",
+                      [mk_param.call("limit", "integer", false).merge("has_default" => true, "default" => "fifty")])],
+        "policy" => { "list" => {} } }
+check.call("bad default string for integer", Hum::Gate.new(doc).call("list", {})[1] == "malformed_policy")
+doc["tools"][0]["params"][0]["default"] = 5.5
+check.call("bad default float for integer", Hum::Gate.new(doc).call("list", {})[1] == "malformed_policy")
+doc = { "tools" => [mk_tool.call("price", "read",
+                      [mk_param.call("amount", "decimal", false).merge("has_default" => true, "default" => "1.50")])],
+        "policy" => { "price" => { "guards" => [
+          { "param" => "amount", "op" => "<=", "value" => "1.50" }] } } }
+seen = nil
+ok, code, = Hum::Gate.new(doc).call("price", {}) { |n| seen = n; true }
+check.call("decimal default normalized", ok && seen["amount"] == Rational(3, 2))
+doc = { "tools" => [mk_tool.call("note", "read",
+                      [mk_param.call("text", "string", false).merge("has_default" => true, "default" => nil)])],
+        "policy" => { "note" => {} } }
+seen = nil
+ok, = Hum::Gate.new(doc).call("note", {}) { |n| seen = n; true }
+check.call("explicit null default", ok && seen.key?("text") && seen["text"].nil?)
+doc = { "tools" => [mk_tool.call("list", "read",
+                      [mk_param.call("limit", "integer", false).merge("has_default" => false, "default" => 999)])],
+        "policy" => { "list" => {} } }
+seen = nil
+ok, = Hum::Gate.new(doc).call("list", {}) { |n| seen = n; true }
+check.call("has_default false ignores default", ok && !seen.key?("limit"))
+
+# Direct OwnerAuthority#issue on a raw (incomplete) doc mints a grant
+# the Gate accepts: same complete_defaults, same manifest hash.
+raw = { "owner" => "owner",
+        "tools" => [mk_tool.call("write_note", "write", [mk_param.call("body", "string")]).merge("register" => ".san")],
+        "policy" => { "write_note" => { "approval" => "exact-args single-use" } } }
+authority = Hum::OwnerAuthority.new("owner")
+g = Hum::Gate.new(raw, authority: authority)
+grant = authority.issue(raw, "write_note", { "body" => "b" }, "owner", { "body" => "b" })
+check.call("direct issue manifest consistent", g.call("write_note", { "body" => "b" }, approval: grant)[0])
+check.call("direct issue does not mutate raw doc", !raw["policy"]["write_note"].key?("caps"))
+grant = g.issue_approval("write_note", { "body" => "b" }, "owner")
+grant.expires_ns = "soon"
+check.call("tampered grant refused not crash",
+           g.call("write_note", { "body" => "b" }, approval: grant)[1] == "approval_required")
+
+if r4.empty?
+  puts "ruby round4: decimal/canonical/rate/malformed/audit/defaults ok"
+else
+  r4.each { |f| puts "FAIL #{f}" }
+  exit 1
 end

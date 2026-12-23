@@ -31,7 +31,7 @@ hash-chained audit log (args hashed, never content).
 gate = Hum::Gate.from_json(File.read("policy.json"))
 ok, code, result = gate.call("move_value",
   { "account" => "a", "amount" => 50 },
-  approved: true, state: { "balance" => 100 }) { |args| do_move(args) }
+  approval: grant, authority: authority, state: { "balance" => 100 }) { |args| do_move(args) }
 # raise Hum::Error, :locked inside the block for a structured error
 ```
 
@@ -43,7 +43,7 @@ The block runs only after every check passes.
 policy (params, guards, caps, error codes, `on_err`, policy hash);
 `gate()` decides one call, audits it into a hash chain + events,
 and consumes exact-args single-use approval for writes. Structured
-errors return `("err", ...)` with an `ErrorRouted` event;
+errors return `("err:<code>", ...)` via `gateWithErrorCode` (legacy `gate` returns `"err"` + code hash in audit) with an `ErrorRouted` event;
 undeclared errors fail closed. Values are typed structs: numbers
 are `int256`, decimals are exact coeff+scale (`K_DECIMAL`, cross-scale
 comparison, no float), strings are `keccak256` hash + length.
@@ -71,16 +71,19 @@ simulator, so the vectors cannot drift from Python silently.
 
 - Ruby: `ruby ruby/test_hum.rb` → 28/28 + block/audit checks.
   (Verified under Ruby 3.4 WASM; native CI still to be wired.)
-- Solidity: `npm i` (in `adapters/`) then `node contracts/test_humgate.mjs` →
-  compiles with solc 0.8.26 (viaIR) and runs 29 checks on a
+- Solidity: `npm i` (in `adapters/contracts/`) then `node test_humgate.mjs` →
+  compiles with solc 0.8.26 (viaIR) and runs 110 checks on a
   local EVM covering the same decision classes, incl. approval
   single-use and audit sequence. Local only; nothing deployed.
 
 ## Honest limits
 
-- `cap calls<=N/day`: enforced on-chain in Solidity (rate cap);
-  Python simulator and Ruby still declare-but-do-not-count — parity
-  gap now in Solidity's favor, to close in the other runtimes.
+- Rate caps counted in Python, Ruby, and Solidity (sliding window,
+  independent per cap, refunded on approval refusal); Python/Ruby
+  counters are in-memory, restart persistence is harness duty.
+- Solidity enforces hash+length metadata for string/array/object
+  values: a trusted integrator must derive Values from actual args;
+  the contract alone cannot see off-chain content.
 - Solidity: string ordering guards (`a < b` on strings) fail
   closed instead of comparing; numbers are scaled integers, no
   floats; policy registration is owner-translated structs, not
@@ -95,8 +98,9 @@ simulator, so the vectors cannot drift from Python silently.
   SHA-256; Solidity hashes the canonical packed encoding with the
   SHA-256 precompile and emits every field. Chains verify within
   each runtime; cross-runtime byte equality is not claimed.
-- Approval in Ruby is a boolean from the harness (the owner prompt
-  lives outside); on-chain it is exact-args and single-use.
+- Approval is an OwnerAuthority grant (Python/Ruby) or on-chain
+  exact-args single-use approval; booleans/caller assertions refuse.
+  `.san` tools require approval whatever their effect.
 - Neither adapter proves the tool body itself is safe — only that
   it runs inside its declared guards, caps, and approval.
 

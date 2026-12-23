@@ -7,7 +7,7 @@ import json, pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import humc
-from hum_errors import MonotonicClock
+from hum_error_registry import MonotonicClock
 from hum_toctou import TwoPhaseGate, LockManager
 
 DOC = humc.compile_source(
@@ -45,7 +45,7 @@ def run(v):
         if kind == "replay_after_fail":
             gate.commit(tok, "move", args, {"quota": 1}, lambda: ran.append(1))
             ok, out = gate.commit(tok, "move", args, {"quota": 100}, lambda: ran.append(1))
-            return out, bool(ran)
+            return ("ok" if ok else out), bool(ran)
         if kind == "args_mismatch":
             ok, out = gate.commit(tok, "move", {"amount": 51}, {"quota": 100}, lambda: ran.append(1), manifest_hash=gate.manifest_hash)
             return out, bool(ran)

@@ -8,9 +8,26 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from humc import (VERB_EFFECT, AuditLog, CompileError,
+from humc import (VERB_EFFECT, AuditLog, CompileError, OwnerAuthority,
                   canonical_tools_json, compile_source, diff_manifests,
-                  simulate_call, verb_table)
+                  simulate_call as _simulate_call, verb_table)
+
+
+def simulate_call(doc, tool, args, audit, approval=None, **kw):
+    """Round-4: bool approval is not a grant. Tests passing True get a
+    real OwnerAuthority grant minted for the exact call; False = none."""
+    if isinstance(audit, bool):  # legacy positional approval
+        approval, audit = audit, AuditLog()
+    if approval is True:
+        auth = OwnerAuthority(doc.get("owner") or "owner")
+        try:
+            approval = auth.issue(doc, tool, args, auth.owner_id)
+        except ValueError:
+            approval = None
+        kw.setdefault("authority", auth)
+    elif approval is False:
+        approval = None
+    return _simulate_call(doc, tool, args, audit, approval=approval, **kw)
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples")
 
@@ -41,7 +58,7 @@ class CompileTests(unittest.TestCase):
         doc = load("newsletter-v2.hum")
         proj = json.loads(canonical_tools_json(doc))
         # Policy travels with tools — never silently dropped.
-        self.assertEqual(list(proj), ["tools", "policy"])
+        self.assertEqual(list(proj), ["agent", "owner", "default_approval", "tools", "policy"])
         self.assertEqual(
             proj["policy"]["publish_newsletter"]["approval"],
             "exact-args single-use")
@@ -54,7 +71,7 @@ class CompileTests(unittest.TestCase):
         doc = load("readonly.hum")
         p = doc["tools"][0]["params"][0]
         self.assertEqual(p, {"name": "limit", "type": "integer",
-                             "required": False, "default": 50})
+                             "required": False, "has_default": True, "default": 50})
 
     def test_base_bounds(self):
         compile_source("agent a base 2\n.kun get_x() { get x }\n")
@@ -173,13 +190,13 @@ class SimulateTests(unittest.TestCase):
 
     def test_unregistered_tool_refused(self):
         ok, code, _ = simulate_call(self.v1, "publish_newsletter",
-                                    self.args, False, AuditLog())
+                                    self.args, AuditLog(), approval=False)
         self.assertEqual((ok, code), (False, "unknown_tool"))
 
     def test_unapproved_write_refused_and_audited(self):
         audit = AuditLog()
         ok, code, _ = simulate_call(self.v2, "publish_newsletter",
-                                    self.args, False, audit)
+                                    self.args, audit, approval=False)
         self.assertEqual((ok, code), (False, "approval_required"))
         entry = audit.entries[-1]
         self.assertEqual(entry["event"], "refused")
@@ -188,26 +205,26 @@ class SimulateTests(unittest.TestCase):
 
     def test_approved_write_allowed_in_simulation(self):
         ok, code, _ = simulate_call(self.v2, "publish_newsletter",
-                                    self.args, True, AuditLog())
+                                    self.args, AuditLog(), approval=True)
         self.assertEqual((ok, code), (True, "ok"))
 
     def test_cap_exceeded_refused_before_approval(self):
         ok, code, _ = simulate_call(
             self.v2, "publish_newsletter",
-            {"subject": "x" * 121, "body": "b"}, True, AuditLog())
+            {"subject": "x" * 121, "body": "b"}, AuditLog(), approval=True)
         self.assertEqual((ok, code), (False, "cap_exceeded"))
 
     def test_missing_arg_refused(self):
         ok, code, _ = simulate_call(self.v2, "publish_newsletter",
-                                    {"subject": "s"}, True, AuditLog())
+                                    {"subject": "s"}, AuditLog(), approval=True)
         self.assertEqual((ok, code), (False, "bad_args"))
 
     def test_audit_chain_links(self):
         audit = AuditLog()
-        simulate_call(self.v1, "publish_newsletter", self.args, False,
-                      audit)
-        simulate_call(self.v2, "publish_newsletter", self.args, False,
-                      audit)
+        simulate_call(self.v1, "publish_newsletter", self.args,
+                      audit, approval=False)
+        simulate_call(self.v2, "publish_newsletter", self.args,
+                      audit, approval=False)
         self.assertEqual(audit.entries[1]["prev"],
                          audit.entries[0]["hash"])
 
@@ -229,7 +246,7 @@ class GuardTests(unittest.TestCase):
     def test_allowed_when_guard_holds(self):
         ok, code, _ = simulate_call(
             self.doc, "move_value",
-            {"account": "a1", "amount": 40}, True, AuditLog(),
+            {"account": "a1", "amount": 40}, AuditLog(), approval=True,
             state={"balance": 100})
         self.assertEqual((ok, code), (True, "ok"))
         ok, code, _ = simulate_call(
@@ -241,7 +258,7 @@ class GuardTests(unittest.TestCase):
         audit = AuditLog()
         ok, code, _ = simulate_call(
             self.doc, "move_value",
-            {"account": "a1", "amount": 140}, True, audit,
+            {"account": "a1", "amount": 140}, audit, approval=True,
             state={"balance": 100})
         self.assertEqual((ok, code), (False, "guard_failed"))
         entry = audit.entries[-1]
@@ -262,12 +279,12 @@ class GuardTests(unittest.TestCase):
     def test_missing_or_wrong_type_fails_closed(self):
         # unlocked defaults false: guard refuses.
         ok, code, _ = simulate_call(
-            self.doc, "get_note", {"id": "n1"}, False, AuditLog())
+            self.doc, "get_note", {"id": "n1"}, AuditLog(), approval=False)
         self.assertEqual((ok, code), (False, "guard_failed"))
         # Wrong type is bad_args, validated before any guard runs.
         ok, code, _ = simulate_call(
             self.doc, "move_value",
-            {"account": "a1", "amount": "40"}, True, AuditLog(),
+            {"account": "a1", "amount": "40"}, AuditLog(), approval=True,
             state={"balance": 100})
         self.assertEqual((ok, code), (False, "bad_args"))
 
@@ -378,7 +395,7 @@ class ErrorUnionTests(unittest.TestCase):
     def test_declared_error_returns_structured_and_routed(self):
         audit = AuditLog()
         ok, code, msg = simulate_call(
-            self.doc, "get_note", {"id": "n1"}, False, audit,
+            self.doc, "get_note", {"id": "n1"}, audit, approval=False,
             outcome={"error": "not_found"})
         self.assertEqual((ok, code), (False, "err:not_found"))
         self.assertIn("routed to log_skip", msg)
@@ -389,12 +406,12 @@ class ErrorUnionTests(unittest.TestCase):
 
     def test_undeclared_error_fails_closed(self):
         ok, code, _ = simulate_call(
-            self.doc, "get_note", {"id": "n1"}, False, AuditLog(),
+            self.doc, "get_note", {"id": "n1"}, AuditLog(), approval=False,
             outcome={"error": "exploded"})
         self.assertEqual((ok, code), (False, "undeclared_error"))
         plain = load("readonly.hum")
         ok, code, _ = simulate_call(
-            plain, "get_note", {"id": "n1"}, False, AuditLog(),
+            plain, "get_note", {"id": "n1"}, AuditLog(), approval=False,
             outcome={"error": "not_found"})
         self.assertEqual((ok, code), (False, "undeclared_error"))
 
@@ -552,7 +569,7 @@ class GuardRegressionTests(unittest.TestCase):
         self.assertEqual((ok, code), (False, "bad_args"))
         num = compile_source(".kun get_x(v: number) { get x }\n")
         ok, code, _ = simulate_call(
-            num, "get_x", {"v": float("nan")}, False, AuditLog())
+            num, "get_x", {"v": float("nan")}, AuditLog(), approval=False)
         self.assertEqual((ok, code), (False, "bad_args"))
 
     def test_unknown_arg_and_caller_balance_refused(self):
@@ -605,10 +622,10 @@ class GuardRegressionTests(unittest.TestCase):
                                  True, AuditLog())
         self.assertTrue(ok)
         ok, code, _ = simulate_call(doc, "move_value",
-                                    {"amount": 1.51}, True, AuditLog())
+                                    {"amount": 1.51}, AuditLog(), approval=True)
         self.assertEqual((ok, code), (False, "cap_exceeded"))
         ok, code, _ = simulate_call(doc, "move_value",
-                                    {"amount": 0.25}, True, AuditLog())
+                                    {"amount": 0.25}, AuditLog(), approval=True)
         self.assertEqual((ok, code), (False, "guard_failed"))
         # Decimal shadow cap: 1.1@2 == 1.5.
         doc = compile_source(

@@ -2,32 +2,57 @@
 // .hum runtime gate for Solidity (Sol). Enforces a compiled .hum
 // policy registered by the owner, same decision order as the Python
 // authoring simulator and the Ruby adapter:
-//   unknown_tool -> bad_args -> guard_failed -> cap_exceeded ->
-//   approval_required -> err:<code>/undeclared_error -> ok
+//   unknown_tool -> bad_args -> stale_snapshot -> guard_failed ->
+//   cap_exceeded -> approval_required ->
+//   err:<code>/undeclared_error -> ok
+// (Type/canonical validation is part of bad_args and runs BEFORE the
+// stale check, so a wrong-typed call is never a staleness verdict.)
 // A guard only narrows; it never replaces owner approval. Approval is
-// derived from the registered policy: a write tool MUST register an
-// approvalMode (1 each-time, 2 exact-args, 3 exact-args single-use)
-// or registration reverts; read/channel tools must register mode 0.
+// derived from the registered policy exactly as in Python/Ruby: a
+// write-effect tool OR a .san-register tool (any effect — a .san read
+// or channel included) MUST register an approvalMode (1 each-time,
+// 2 exact-args, 3 exact-args single-use) or registration reverts;
+// every other tool must register mode 0. The register is an explicit
+// registered field (registerKind), committed into policyHash.
 // argsHash is DERIVED on-chain from (toolId, caller, values) — never
 // caller-supplied — and approval binds that caller and expires after
 // a bounded number of blocks (block.number is monotonic; wall time
 // cannot extend it). Single-use modes consume the approval.
 // stateValues are trusted-only: written by the owner-designated
 // stateProvider into storage, never passed by the requesting caller;
-// a tool may bound state staleness in blocks (maxStateAgeBlocks) and
-// gateWithStateVersion refuses a snapshot older than the caller's
-// prepared version (stale_snapshot). Rate (calls) caps are enforced
-// per cap with independent counters, refunded on approval refusal;
-// unknown cap kinds revert at registration. Struct defaults are
+// a tool may bound state staleness in blocks (maxStateAgeBlocks —
+// if set and state was never written, the call refuses
+// stale_snapshot rather than treating "never" as fresh) and
+// gateWithStateVersion requires the prepared version to be EXACTLY
+// the current stateVersion (older and newer both refuse) and
+// consumes that (tool, version) pair single-use once a call actually
+// runs (allowed / declared err / undeclared_error); refusals before
+// the tool runs (guard/cap/approval) do not consume it, so an
+// approval retry against the same snapshot still works. Rate
+// (calls) caps are enforced per cap with independent O(1) ring
+// counters (see RateState), refunded on approval refusal; unknown
+// cap kinds revert at registration. Struct defaults are
 // complete and canonical: unused Value fields must be zero (den=1),
 // a param without a default must carry the canonical missing value,
 // required+hasDefault reverts, and every index/length is bounds
 // checked at registration. policyHash is computed on-chain from the
-// registered structs (including approvalMode and maxStateAgeBlocks)
-// and must match the supplied hash. Numbers are exact: K_DECIMAL is
+// registered structs (including registerKind, approvalMode and
+// maxStateAgeBlocks) and must match the supplied hash. Numbers are exact: K_DECIMAL is
 // coeff+scale, K_RATIONAL is num/den (Logos invariant, e.g. 1/3);
 // there is no float and no NaN on-chain — den=0 / out-of-range scale
-// is the non-finite analogue and reverts/refuses. Nothing here
+// is the non-finite analogue and reverts/refuses. An integer
+// (K_NUMBER) param accepts a decimal/rational only when its exact
+// value is integral (4/2, 2.0 pass; 3/2, 1.5 are bad_args).
+// String/array/object/any values carry identity as (hash, length)
+// and compare by both for ==/!=/in/allowlist; ORDERING (<, <=, >,
+// >=) is numeric-only on-chain — a string ordering guard fails
+// closed (guard_failed) instead of comparing lexicographically as
+// Python/Ruby do. That divergence is deliberate and documented:
+// hashes do not order. Structured errors: the string entry points
+// (gateWithErrorCode / gateWithStateVersionAndErrorCode) return and
+// audit "err:<code>"; the legacy hash entry points cannot recover
+// the code string from its hash, so they return "err" and carry the
+// code hash in the Audit event's errorCodeHash field. Nothing here
 // deploys or moves value; gate() only decides, audits, consumes.
 // (c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE.
 pragma solidity ^0.8.26;
@@ -38,7 +63,7 @@ contract HumGate {
     uint8 internal constant K_NUMBER = 1; // int256; scale decimals off-chain
     uint8 internal constant K_BOOL = 2;
     uint8 internal constant K_STRING = 3; // hash + length
-    uint8 internal constant K_ARRAY = 4;  // length
+    uint8 internal constant K_ARRAY = 4;  // hash + length
     uint8 internal constant K_OBJECT = 5;
     uint8 internal constant K_ANY = 6;
     uint8 internal constant K_DECIMAL = 7; // exact: num=coeff, scale
@@ -61,6 +86,14 @@ contract HumGate {
     uint8 internal constant EFFECT_WRITE = 1;
     uint8 internal constant EFFECT_CHANNEL = 2;
 
+    // Registers (REGISTERS order in hum.py). .san requires owner
+    // approval whatever the effect; the others require it only via
+    // a write effect. There is no register-less tool on-chain.
+    uint8 internal constant REGISTER_SAN = 0;  // .san
+    uint8 internal constant REGISTER_KUN = 1;  // .kun
+    uint8 internal constant REGISTER_CHAN = 2; // .chan
+    uint8 internal constant REGISTER_HUM = 3;  // .hum
+
     // Guard ops
     uint8 internal constant OP_TRUTHY = 0;
     uint8 internal constant OP_EQ = 1;
@@ -75,8 +108,13 @@ contract HumGate {
         uint8 kind;
         int256 num;
         bool boolean;
-        bytes32 hash;   // keccak256 of string bytes for K_STRING
-        uint256 length; // string/array length for caps
+        bytes32 hash;   // identity hash for K_STRING/K_ARRAY/
+                        // K_OBJECT/K_ANY (keccak256 of the canonical
+                        // encoding); must be nonzero for those kinds
+        uint256 length; // string/array length for caps; canonical
+                        // length/member count for object/any.
+                        // (hash, length) together are the identity
+                        // compared by ==/!=/in/allowlist.
         int8 scale;     // K_DECIMAL only: value = num * 10^-scale
         int256 den;     // K_RATIONAL only: value = num/den, den > 0;
                         // canonical 1 for every other kind
@@ -111,13 +149,40 @@ contract HumGate {
         uint256 windowSeconds; // kind 2 only
     }
 
+    // Sliding-window rate counter as a fixed ring of capacity
+    // cap.max (<= 10000), O(1) work and O(max) storage per call —
+    // no scan/prune pass over up to 10000 hits. Exactness: hits are
+    // appended in nondecreasing block.timestamp order, so when the
+    // ring is full the oldest hit decides: expired => live < max,
+    // admit by overwriting it; live => every hit is live, refuse.
+    // When count < max, live <= count < max, admit. A refund just
+    // drops the newest hit (count--); an overwritten expired hit
+    // stays gone, which is correct because it was already expired.
     struct RateState {
-        uint256[] hits; // sliding window timestamps, as Python/Ruby
+        uint256[] hits; // ring slots, length grows to cap.max
+        uint256 head;   // index of oldest hit when count > 0
+        uint256 count;  // hits stored, <= cap.max
+    }
+
+    // Scalar registration header, bundled: the flat parameter list
+    // overflowed the compiler stack once registerKind joined it.
+    struct ToolHeader {
+        bytes32 toolId;
+        uint8 effect;
+        uint8 registerKind;
+        uint8 approvalMode;
+        uint256 maxStateAgeBlocks;
+        bytes32 policyHash;
+        bool hasErrors;
+        bool anyError;
+        bytes32 onErr;
+        bytes32 translationHash;
     }
 
     struct Tool {
         bool exists;
         uint8 effect;
+        uint8 registerKind; // REGISTER_*; .san forces approval
         uint8 approvalMode;
         uint256 maxStateAgeBlocks; // 0 = no staleness bound declared
         bytes32 policyHash;
@@ -141,6 +206,10 @@ contract HumGate {
     Value[] internal storedState;
     uint256 public stateVersion;
     uint256 public stateBlock; // block.number of last updateState
+    // keccak(toolId, stateVersion) -> consumed by a call that ran
+    // against exactly that prepared version (single-use per
+    // tool/version; a different tool may still use the version).
+    mapping(bytes32 => bool) public stateVersionConsumed;
     uint256 public auditSeq;
     bytes32 public auditHead;
 
@@ -150,8 +219,13 @@ contract HumGate {
     // (seq,event,tool,code,args_sha256,prev); head = sha256 over the
     // canonical packed encoding below. Semantic equivalence is the
     // claim; byte-identical JSON hashing is not (see README).
+    // code is "err:<code>" on the string entry points; errorCodeHash
+    // carries keccak256(code) for structured errors on every path
+    // (the only place the code survives the legacy hash entry
+    // points), bytes32(0) otherwise.
     event Audit(uint256 seq, string eventKind, bytes32 indexed tool,
-                string code, bytes32 argsHash, bytes32 prev, bytes32 head);
+                string code, bytes32 argsHash, bytes32 errorCodeHash,
+                bytes32 prev, bytes32 head);
     event StateUpdated(uint256 version, address provider);
     event ErrorRouted(bytes32 indexed tool, bytes32 indexed onErr,
                       bytes32 errorCode);
@@ -166,120 +240,46 @@ contract HumGate {
     }
 
     function registerTool(
-        bytes32 toolId,
-        uint8 effect,
-        uint8 approvalMode,
-        uint256 maxStateAgeBlocks,
-        bytes32 policyHash,
+        ToolHeader calldata h,
         Param[] calldata params,
         Guard[] calldata guards,
         Cap[] calldata caps,
-        bool hasErrors,
-        bool anyError,
-        bytes32[] calldata errorCodes,
-        bytes32 onErr,
-        bytes32 translationHash
+        bytes32[] calldata errorCodes
     ) external onlyOwner {
-        require(effect <= EFFECT_CHANNEL, "bad effect");
-        // Auth from policy: writes must bind an approval mode,
-        // non-writes must not claim one.
-        require(approvalMode <= APPROVAL_EXACT_SINGLE, "bad approval mode");
-        if (effect == EFFECT_WRITE)
-            require(approvalMode != APPROVAL_NONE,
-                    "write tool needs approvalMode from policy");
+        require(h.effect <= EFFECT_CHANNEL, "bad effect");
+        require(h.registerKind <= REGISTER_HUM, "bad register");
+        // Auth from policy, same derivation as Python/Ruby
+        // (_approval_required): write effect OR .san register
+        // requires an approval mode — a .san read/channel is gated
+        // exactly like a write — and no other tool may claim one.
+        require(h.approvalMode <= APPROVAL_EXACT_SINGLE, "bad approval mode");
+        if (h.effect == EFFECT_WRITE || h.registerKind == REGISTER_SAN)
+            require(h.approvalMode != APPROVAL_NONE,
+                    "write/.san tool needs approvalMode from policy");
         else
-            require(approvalMode == APPROVAL_NONE,
-                    "approvalMode only on write tools");
+            require(h.approvalMode == APPROVAL_NONE,
+                    "approvalMode only on write/.san tools");
         require(params.length <= MAX_PARAMS && guards.length <= MAX_GUARDS
                 && caps.length <= MAX_CAPS
                 && errorCodes.length <= MAX_ERROR_CODES,
                 "struct length bounds");
-        require(translationHash != bytes32(0),
+        require(h.translationHash != bytes32(0),
                 "translationHash required: structs must be bound to "
                 "the policy translation proof");
-        require(policyHash == computePolicyHash(toolId, effect,
-            approvalMode, maxStateAgeBlocks, params,
-            guards, caps, hasErrors, anyError, errorCodes, onErr,
-            translationHash),
+        require(h.policyHash == computePolicyHash(h, params, guards,
+            caps, errorCodes),
             "policyHash mismatch: hash must commit to registered policy");
-        for (uint256 i = 0; i < caps.length; i++) {
-            require(caps[i].kind <= 2, "unknown cap kind: refused, not ignored");
-            require(caps[i].values.length <= MAX_VALUES, "cap values bound");
-            for (uint256 j = 0; j < caps[i].values.length; j++)
-                _requireValidValue(caps[i].values[j]);
-            if (caps[i].kind == 2) {
-                require(caps[i].max > 0 && caps[i].max <= 10000
-                        && caps[i].windowSeconds > 0
-                        && caps[i].windowSeconds <= 315360000,
-                        "rate cap needs 0<max<=10000 and window>0");
-                require(caps[i].paramIdx == 0 && caps[i].scale == 0
-                        && caps[i].den == 1 && caps[i].values.length == 0,
-                        "rate cap fields must be canonical");
-            } else {
-                require(caps[i].paramIdx < params.length,
-                        "cap paramIdx out of bounds");
-                require(caps[i].windowSeconds == 0,
-                        "windowSeconds only on rate caps");
-                if (caps[i].kind == 0)
-                    require(caps[i].scale >= -30 && caps[i].scale <= 30
-                            && caps[i].den > 0 && caps[i].values.length == 0,
-                            "max cap scale/den bounds");
-                else
-                    require(caps[i].values.length > 0 && caps[i].max == 0
-                            && caps[i].scale == 0 && caps[i].den == 1,
-                            "allowlist cap must be complete/canonical");
-            }
-        }
-        for (uint256 i = 0; i < guards.length; i++) {
-            require(guards[i].op <= OP_IN && guards[i].rhsKind <= 2,
-                    "bad guard");
-            require(guards[i].values.length <= MAX_VALUES,
-                    "guard values bound");
-            if (!guards[i].sourceState)
-                require(guards[i].paramIdx < params.length,
-                        "guard paramIdx out of bounds");
-            else
-                require(guards[i].paramIdx < MAX_PARAMS,
-                        "guard state idx bound");
-            if (guards[i].rhsKind == 2)
-                require(guards[i].rhsIdx < params.length,
-                        "guard rhsIdx out of bounds");
-            if (guards[i].op == OP_IN)
-                require(guards[i].values.length > 0,
-                        "in guard needs values");
-            else
-                require(guards[i].values.length == 0,
-                        "values only on in guards");
-            _requireValidValue(guards[i].literal);
-            for (uint256 j = 0; j < guards[i].values.length; j++)
-                _requireValidValue(guards[i].values[j]);
-        }
-        for (uint256 i = 0; i < params.length; i++) {
-            require(params[i].typeKind >= K_NUMBER
-                    && params[i].typeKind <= K_RATIONAL,
-                    "bad param type kind");
-            _requireValidValue(params[i].defaultValue);
-            if (params[i].hasDefault) {
-                require(!params[i].required,
-                        "required param cannot carry a default");
-                require(params[i].defaultValue.kind != K_MISSING
-                        && (params[i].typeKind == K_ANY
-                            || params[i].defaultValue.kind
-                               == params[i].typeKind),
-                        "default must match declared type");
-            } else {
-                // Complete defaults: no hidden data in an unused slot.
-                require(_isCanonicalMissing(params[i].defaultValue),
-                        "no-default param must carry canonical missing");
-            }
-        }
-        Tool storage t = tools[toolId];
+        _validateCaps(caps, params);
+        _validateGuards(guards, params.length);
+        _validateParams(params);
+        Tool storage t = tools[h.toolId];
         require(!t.exists, "tool exists; register a new id for new policy");
         t.exists = true;
-        t.effect = effect;
-        t.approvalMode = approvalMode;
-        t.maxStateAgeBlocks = maxStateAgeBlocks;
-        t.policyHash = policyHash;
+        t.effect = h.effect;
+        t.registerKind = h.registerKind;
+        t.approvalMode = h.approvalMode;
+        t.maxStateAgeBlocks = h.maxStateAgeBlocks;
+        t.policyHash = h.policyHash;
         for (uint256 i = 0; i < params.length; i++) t.params.push(params[i]);
         for (uint256 i = 0; i < guards.length; i++) {
             Guard storage g = t.guards.push();
@@ -303,14 +303,109 @@ contract HumGate {
             for (uint256 j = 0; j < caps[i].values.length; j++)
                 c.values.push(caps[i].values[j]);
         }
-        t.hasErrors = hasErrors;
-        t.anyError = anyError;
+        t.hasErrors = h.hasErrors;
+        t.anyError = h.anyError;
         for (uint256 i = 0; i < errorCodes.length; i++)
             t.errorCodes.push(errorCodes[i]);
-        t.onErr = onErr;
-        t.translationHash = translationHash;
+        t.onErr = h.onErr;
+        t.translationHash = h.translationHash;
         for (uint256 i = 0; i < caps.length; i++) t.rate.push();
-        emit ToolRegistered(toolId, policyHash);
+        emit ToolRegistered(h.toolId, h.policyHash);
+    }
+
+    function _validateCaps(Cap[] calldata caps,
+                               Param[] calldata params) internal pure {
+        for (uint256 i = 0; i < caps.length; i++) {
+            require(caps[i].kind <= 2, "unknown cap kind: refused, not ignored");
+            require(caps[i].values.length <= MAX_VALUES, "cap values bound");
+            for (uint256 j = 0; j < caps[i].values.length; j++)
+                _requireValidValue(caps[i].values[j]);
+            if (caps[i].kind == 2) {
+                require(caps[i].max > 0 && caps[i].max <= 10000
+                        && caps[i].windowSeconds > 0
+                        && caps[i].windowSeconds <= 315360000,
+                        "rate cap needs 0<max<=10000 and window>0");
+                require(caps[i].paramIdx == 0 && caps[i].scale == 0
+                        && caps[i].den == 1 && caps[i].values.length == 0,
+                        "rate cap fields must be canonical");
+            } else {
+                require(caps[i].paramIdx < params.length,
+                        "cap paramIdx out of bounds");
+                require(caps[i].windowSeconds == 0,
+                        "windowSeconds only on rate caps");
+                if (caps[i].kind == 0) {
+                    // A max cap is ONE exact form: plain (scale 0,
+                    // den 1), decimal (scale set, den 1), or
+                    // rational (scale 0, den > 1). Scale AND den
+                    // both set is ambiguous — revert, never guess
+                    // which form the translator meant.
+                    require(caps[i].scale >= -30 && caps[i].scale <= 30
+                            && caps[i].den > 0 && caps[i].values.length == 0
+                            && (caps[i].scale == 0 || caps[i].den == 1),
+                            "max cap scale/den bounds");
+                    // A length cap (string/array param) has no
+                    // numeric form: scale/den must be canonical.
+                    uint8 pt = params[caps[i].paramIdx].typeKind;
+                    if (pt == K_STRING || pt == K_ARRAY)
+                        require(caps[i].scale == 0 && caps[i].den == 1,
+                                "length cap scale/den must be canonical");
+                }
+                else
+                    require(caps[i].values.length > 0 && caps[i].max == 0
+                            && caps[i].scale == 0 && caps[i].den == 1,
+                            "allowlist cap must be complete/canonical");
+            }
+    }
+    }
+
+    function _validateGuards(Guard[] calldata guards,
+                                 uint256 paramsLength) internal pure {
+        for (uint256 i = 0; i < guards.length; i++) {
+            require(guards[i].op <= OP_IN && guards[i].rhsKind <= 2,
+                    "bad guard");
+            require(guards[i].values.length <= MAX_VALUES,
+                    "guard values bound");
+            if (!guards[i].sourceState)
+                require(guards[i].paramIdx < paramsLength,
+                        "guard paramIdx out of bounds");
+            else
+                require(guards[i].paramIdx < MAX_PARAMS,
+                        "guard state idx bound");
+            if (guards[i].rhsKind == 2)
+                require(guards[i].rhsIdx < paramsLength,
+                        "guard rhsIdx out of bounds");
+            if (guards[i].op == OP_IN)
+                require(guards[i].values.length > 0,
+                        "in guard needs values");
+            else
+                require(guards[i].values.length == 0,
+                        "values only on in guards");
+            _requireValidValue(guards[i].literal);
+            for (uint256 j = 0; j < guards[i].values.length; j++)
+                _requireValidValue(guards[i].values[j]);
+    }
+    }
+
+    function _validateParams(Param[] calldata params) internal pure {
+        for (uint256 i = 0; i < params.length; i++) {
+            require(params[i].typeKind >= K_NUMBER
+                    && params[i].typeKind <= K_RATIONAL,
+                    "bad param type kind");
+            _requireValidValue(params[i].defaultValue);
+            if (params[i].hasDefault) {
+                require(!params[i].required,
+                        "required param cannot carry a default");
+                require(params[i].defaultValue.kind != K_MISSING
+                        && (params[i].typeKind == K_ANY
+                            || params[i].defaultValue.kind
+                               == params[i].typeKind),
+                        "default must match declared type");
+            } else {
+                // Complete defaults: no hidden data in an unused slot.
+                require(_isCanonicalMissing(params[i].defaultValue),
+                        "no-default param must carry canonical missing");
+            }
+    }
     }
 
     /// argsHash is derived, never supplied: binds tool, caller, values.
@@ -378,9 +473,15 @@ contract HumGate {
         } else if (v.kind == K_BOOL) {
             require(v.num == 0 && v.hash == bytes32(0) && v.length == 0
                     && v.scale == 0 && v.den == 1, "non-canonical bool");
-        } else if (v.kind == K_STRING || v.kind == K_ARRAY) {
+        } else if (v.kind == K_STRING || v.kind == K_ARRAY
+                   || v.kind == K_OBJECT || v.kind == K_ANY) {
+            // Identity kinds: (hash, length) is the value, every
+            // other field canonical-zero, and the hash must be
+            // present — a zero hash would make distinct values
+            // compare equal by length alone.
             require(v.num == 0 && !v.boolean && v.scale == 0
-                    && v.den == 1, "non-canonical string/array");
+                    && v.den == 1 && v.hash != bytes32(0),
+                    "non-canonical string/array/object/any");
         } else if (v.kind == K_DECIMAL) {
             require(v.scale >= -30 && v.scale <= 30
                     && !v.boolean && v.hash == bytes32(0)
@@ -393,14 +494,32 @@ contract HumGate {
         }
     }
 
+    /// Memory twin of _requireValidValue: gate() args get the SAME
+    /// complete/canonical check as registered structs — every kind,
+    /// unused fields zero, identity hash present. A non-canonical
+    /// arg is bad_args, never a value a guard/cap compares.
     function _validValueMemory(Value memory v) internal pure
         returns (bool) {
         if (v.kind > K_RATIONAL) return false;
-        if (v.kind == K_DECIMAL && (v.scale < -30 || v.scale > 30))
-            return false;
-        if (v.kind == K_RATIONAL && v.den <= 0) return false;
-        if (v.kind != K_RATIONAL && v.den != 1) return false;
-        return true;
+        if (v.kind == K_MISSING)
+            return v.num == 0 && !v.boolean && v.hash == bytes32(0)
+                && v.length == 0 && v.scale == 0 && v.den == 1;
+        if (v.kind == K_NUMBER)
+            return !v.boolean && v.hash == bytes32(0) && v.length == 0
+                && v.scale == 0 && v.den == 1;
+        if (v.kind == K_BOOL)
+            return v.num == 0 && v.hash == bytes32(0) && v.length == 0
+                && v.scale == 0 && v.den == 1;
+        if (v.kind == K_STRING || v.kind == K_ARRAY
+                || v.kind == K_OBJECT || v.kind == K_ANY)
+            return v.num == 0 && !v.boolean && v.scale == 0
+                && v.den == 1 && v.hash != bytes32(0);
+        if (v.kind == K_DECIMAL)
+            return v.scale >= -30 && v.scale <= 30 && !v.boolean
+                && v.hash == bytes32(0) && v.length == 0 && v.den == 1;
+        // K_RATIONAL
+        return v.den > 0 && !v.boolean && v.hash == bytes32(0)
+            && v.length == 0 && v.scale == 0;
     }
 
     function _hashValue(bytes32 h, Value calldata v)
@@ -411,16 +530,17 @@ contract HumGate {
 
     /// Policy integrity: hash commits to every registered field, so a
     /// supplied policyHash cannot describe different structs than stored.
-    function computePolicyHash(bytes32 toolId, uint8 effect,
-        uint8 approvalMode, uint256 maxStateAgeBlocks,
+    function computePolicyHash(ToolHeader calldata hdr,
         Param[] calldata params, Guard[] calldata guards,
-        Cap[] calldata caps, bool hasErrors, bool anyError,
-        bytes32[] calldata errorCodes, bytes32 onErr,
-        bytes32 translationHash)
+        Cap[] calldata caps, bytes32[] calldata errorCodes)
         public pure returns (bytes32 h) {
-        h = keccak256(abi.encode(toolId, effect, approvalMode,
-                                 maxStateAgeBlocks, hasErrors, anyError,
-                                 onErr, translationHash));
+        // policyHash itself is excluded (it is the output); every
+        // other header field, registerKind included, is committed.
+        h = keccak256(abi.encode(hdr.toolId, hdr.effect,
+                                 hdr.registerKind, hdr.approvalMode,
+                                 hdr.maxStateAgeBlocks, hdr.hasErrors,
+                                 hdr.anyError, hdr.onErr,
+                                 hdr.translationHash));
         for (uint256 i = 0; i < params.length; i++) {
             h = keccak256(abi.encode(h, params[i].nameHash,
                 params[i].typeKind, params[i].required, params[i].hasDefault));
@@ -448,15 +568,27 @@ contract HumGate {
     function _audit(bytes32 toolId, string memory code, bytes32 argsHash)
         internal
     {
-        string memory eventKind = keccak256(bytes(code)) ==
+        _auditErr(toolId, code, argsHash, bytes32(0));
+    }
+
+    function _auditErr(bytes32 toolId, string memory code,
+                       bytes32 argsHash, bytes32 errorCodeHash) internal {
+        bytes memory c = bytes(code);
+        // Declared structured error only: "err" / "err:<code>".
+        // undeclared_error also records errorCodeHash but stays a
+        // refusal, matching Python/Ruby audit event kinds.
+        bool isErr = keccak256(c) == keccak256(bytes("err"))
+            || (c.length >= 4 && c[0] == "e" && c[1] == "r"
+                && c[2] == "r" && c[3] == ":");
+        string memory eventKind = keccak256(c) ==
             keccak256(bytes("allowed")) ? "allowed" :
-            keccak256(bytes(code)) == keccak256(bytes("error"))
-            ? "error" : "refused";
+            isErr ? "error" : "refused";
         bytes32 prev = auditHead;
         auditHead = sha256(abi.encodePacked(prev, auditSeq, eventKind,
-                                           toolId, code, argsHash));
-        emit Audit(auditSeq, eventKind, toolId, code, argsHash, prev,
-                   auditHead);
+                                           toolId, code, argsHash,
+                                           errorCodeHash));
+        emit Audit(auditSeq, eventKind, toolId, code, argsHash,
+                   errorCodeHash, prev, auditHead);
         auditSeq++;
     }
 
@@ -474,7 +606,28 @@ contract HumGate {
             return _numericCmp(a, b) == 0;
         if (a.kind != b.kind) return false;
         if (a.kind == K_BOOL) return a.boolean == b.boolean;
-        if (a.kind == K_STRING) return a.hash == b.hash;
+        // Identity kinds (string/array/object/any): identical
+        // (hash, length) IS equal — == passes, != fails, in and
+        // allowlist match. Both fields must agree: same hash with
+        // a different length is a different (or forged) value.
+        if (a.kind == K_STRING || a.kind == K_ARRAY
+                || a.kind == K_OBJECT || a.kind == K_ANY)
+            return a.hash == b.hash && a.length == b.length;
+        return false; // K_MISSING never equals anything
+    }
+
+    /// Exact integrality of a numeric Value: number always; decimal
+    /// iff scale <= 0 or coeff is a multiple of 10^scale; rational
+    /// iff den divides num. Non-numeric / invalid is not integral.
+    function _isIntegral(Value memory v) internal pure returns (bool) {
+        if (v.kind == K_NUMBER) return true;
+        if (v.kind == K_RATIONAL)
+            return v.den > 0 && v.num % v.den == 0;
+        if (v.kind == K_DECIMAL) {
+            if (v.scale < -30 || v.scale > 30) return false;
+            if (v.scale <= 0) return true;
+            return v.num % int256(10 ** uint256(int256(v.scale))) == 0;
+        }
         return false;
     }
 
@@ -579,8 +732,11 @@ contract HumGate {
             if (numeric && _numericCmp(left, right) == 2) return false;
             return !_strictEq(left, right);
         }
-        // Ordering is numeric only on-chain (string ordering in the
-        // Python/Ruby adapters is not reproduced; see README).
+        // Ordering is numeric only on-chain. Python/Ruby compare
+        // strings lexicographically; a hash+length identity cannot
+        // order, so string/array/object/any/bool ordering guards
+        // fail closed here (guard_failed) rather than guessing.
+        // Equality/inequality/in on those kinds DO work (_strictEq).
         if (!numeric) return false;
         int256 c = _numericCmp(left, right);
         if (c == 2) return false;
@@ -594,9 +750,31 @@ contract HumGate {
     function _refundRate(Tool storage t, uint256[] memory reserved,
                          uint256 reservedCount) internal {
         for (uint256 i = 0; i < reservedCount; i++) {
-            uint256[] storage hits = t.rate[reserved[i]].hits;
-            if (hits.length > 0) hits.pop();
+            RateState storage r = t.rate[reserved[i]];
+            if (r.count > 0) r.count--; // drop the newest hit
         }
+    }
+
+    /// Reserve one rate slot in O(1) (ring; see RateState). Same
+    /// window semantics as Python/Ruby: a hit counts while
+    /// hit + window > now; the boundary hit expires.
+    function _reserveRate(RateState storage r, Cap storage c)
+        internal returns (bool) {
+        uint256 capacity = uint256(c.max); // 1..10000 at registration
+        if (r.count < capacity) {
+            uint256 idx = (r.head + r.count) % capacity;
+            if (idx == r.hits.length) r.hits.push(block.timestamp);
+            else r.hits[idx] = block.timestamp;
+            r.count++;
+            return true;
+        }
+        // Full ring: oldest decides (timestamps nondecreasing).
+        if (r.hits[r.head] + c.windowSeconds <= block.timestamp) {
+            r.hits[r.head] = block.timestamp;
+            r.head = (r.head + 1) % capacity;
+            return true;
+        }
+        return false;
     }
 
     /// Decide one call. `values` aligns with registered params
@@ -605,25 +783,53 @@ contract HumGate {
     /// (toolId, msg.sender, values). `outcomeError` is
     /// keccak256(error code) or 0 for success.
     /// Returns (ok, code) with code matching the other adapters,
-    /// except structured errors return ("err", errorCodeHash).
+    /// except a declared structured error returns "err" here (the
+    /// code string cannot be recovered from its hash; it is in the
+    /// Audit event's errorCodeHash). Prefer gateWithErrorCode,
+    /// which returns and audits "err:<code>" like Python/Ruby.
     function gate(
         bytes32 toolId,
         Value[] calldata values,
         bytes32 outcomeError
     ) external returns (bool ok, string memory code) {
-        return _gate(toolId, values, outcomeError, 0, false);
+        return _gate(toolId, values, outcomeError, "", 0, false);
     }
 
-    /// Gate with a prepared state version: if stored state is older
-    /// than the version the call was prepared against, the snapshot
-    /// is stale and the call refuses stale_snapshot.
+    /// Gate with a prepared state version: the prepared version must
+    /// be EXACTLY the current stateVersion and unconsumed for this
+    /// tool, or the call refuses stale_snapshot (see header).
     function gateWithStateVersion(
         bytes32 toolId,
         Value[] calldata values,
         bytes32 outcomeError,
         uint256 preparedStateVersion
     ) external returns (bool ok, string memory code) {
-        return _gate(toolId, values, outcomeError,
+        return _gate(toolId, values, outcomeError, "",
+                     preparedStateVersion, true);
+    }
+
+    /// String-outcome gate: `outcomeErrorCode` is "" for success or
+    /// the structured error code; a declared error returns and
+    /// audits "err:<code>".
+    function gateWithErrorCode(
+        bytes32 toolId,
+        Value[] calldata values,
+        string calldata outcomeErrorCode
+    ) external returns (bool ok, string memory code) {
+        bytes32 h = bytes(outcomeErrorCode).length == 0
+            ? bytes32(0) : keccak256(bytes(outcomeErrorCode));
+        return _gate(toolId, values, h, outcomeErrorCode, 0, false);
+    }
+
+    function gateWithStateVersionAndErrorCode(
+        bytes32 toolId,
+        Value[] calldata values,
+        string calldata outcomeErrorCode,
+        uint256 preparedStateVersion
+    ) external returns (bool ok, string memory code) {
+        bytes32 h = bytes(outcomeErrorCode).length == 0
+            ? bytes32(0) : keccak256(bytes(outcomeErrorCode));
+        return _gate(toolId, values, h, outcomeErrorCode,
                      preparedStateVersion, true);
     }
 
@@ -631,6 +837,7 @@ contract HumGate {
         bytes32 toolId,
         Value[] calldata values,
         bytes32 outcomeError,
+        string memory outcomeErrorCode,
         uint256 preparedStateVersion,
         bool checkStateVersion
     ) internal returns (bool ok, string memory code) {
@@ -640,21 +847,15 @@ contract HumGate {
             _audit(toolId, "unknown_tool", argsHash);
             return (false, "unknown_tool");
         }
-        // bad_args: arity, missing required, type mismatch.
-        if (values.length != t.params.length) {
+        // bad_args FIRST: arity, canonical form, missing required,
+        // type mismatch — before stale/guards/caps/approval, so a
+        // wrong-typed call is never a staleness/guard verdict the
+        // caller can probe. An over-long outcome error code is
+        // malformed input, also bad_args (audit-bloat bound).
+        if (values.length != t.params.length
+                || bytes(outcomeErrorCode).length > 64) {
             _audit(toolId, "bad_args", argsHash);
             return (false, "bad_args");
-        }
-        // Stale snapshot: prepared version ahead of stored state, or
-        // state older than the policy-declared block bound.
-        if (checkStateVersion && stateVersion < preparedStateVersion) {
-            _audit(toolId, "stale_snapshot", argsHash);
-            return (false, "stale_snapshot");
-        }
-        if (t.maxStateAgeBlocks > 0 && stateVersion > 0
-                && block.number - stateBlock > t.maxStateAgeBlocks) {
-            _audit(toolId, "stale_snapshot", argsHash);
-            return (false, "stale_snapshot");
         }
         Value[] memory args = new Value[](values.length);
         for (uint256 i = 0; i < values.length; i++) {
@@ -675,7 +876,30 @@ contract HumGate {
                             && _isNumeric(args[i].kind))) {
                 _audit(toolId, "bad_args", argsHash);
                 return (false, "bad_args");
+            } else if (p.typeKind == K_NUMBER
+                       && !_isIntegral(args[i])) {
+                // Integer param: a non-integral decimal/rational
+                // (1.5, 3/2) is bad_args, never truncated/rounded.
+                _audit(toolId, "bad_args", argsHash);
+                return (false, "bad_args");
             }
+        }
+        // Stale snapshot, after type validation: prepared version
+        // must be EXACTLY current (older = superseded, newer =
+        // never existed) and unconsumed for this tool; a declared
+        // maxStateAgeBlocks refuses never-written state outright.
+        bytes32 versionKey = keccak256(abi.encode(toolId, stateVersion));
+        if (checkStateVersion
+                && (preparedStateVersion != stateVersion
+                    || stateVersionConsumed[versionKey])) {
+            _audit(toolId, "stale_snapshot", argsHash);
+            return (false, "stale_snapshot");
+        }
+        if (t.maxStateAgeBlocks > 0
+                && (stateVersion == 0
+                    || block.number - stateBlock > t.maxStateAgeBlocks)) {
+            _audit(toolId, "stale_snapshot", argsHash);
+            return (false, "stale_snapshot");
         }
         // Guards before caps, before approval.
         for (uint256 i = 0; i < t.guards.length; i++) {
@@ -691,21 +915,12 @@ contract HumGate {
         uint256 reservedCount = 0;
         for (uint256 i = 0; i < t.caps.length; i++) {
             Cap storage c = t.caps[i];
-            if (c.kind == 2) { // calls-rate cap, sliding window
-                // Same semantics as Python/Ruby: hits with
-                // t > now - window count; boundary hit expires.
-                RateState storage r = t.rate[i];
-                uint256 live = 0;
-                for (uint256 j = 0; j < r.hits.length; j++)
-                    if (r.hits[j] + c.windowSeconds > block.timestamp)
-                        r.hits[live++] = r.hits[j];
-                while (r.hits.length > live) r.hits.pop();
-                if (live >= uint256(c.max)) {
+            if (c.kind == 2) { // calls-rate cap, sliding window ring
+                if (!_reserveRate(t.rate[i], c)) {
                     _refundRate(t, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
                 }
-                r.hits.push(block.timestamp);
                 reserved[reservedCount++] = i;
                 continue;
             }
@@ -731,7 +946,11 @@ contract HumGate {
                     return (false, "cap_exceeded");
                 }
             } else if (c.kind == 0) {
-                if (v.kind != K_STRING && v.kind != K_ARRAY) {
+                // Length form only: a scaled/rational cap against a
+                // non-numeric value (possible via an any param) has
+                // no meaning — refuse, never compare raw max.
+                if ((v.kind != K_STRING && v.kind != K_ARRAY)
+                        || c.scale != 0 || c.den != 1) {
                     _refundRate(t, reserved, reservedCount);
                     _audit(toolId, "cap_exceeded", argsHash);
                     return (false, "cap_exceeded");
@@ -753,7 +972,9 @@ contract HumGate {
                 }
             }
         }
-        if (t.effect == EFFECT_WRITE) {
+        // Approval iff the policy bound a mode (write or .san, any
+        // effect — registration enforces the equivalence).
+        if (t.approvalMode != APPROVAL_NONE) {
             bytes32 key = keccak256(abi.encode(toolId, msg.sender, argsHash));
             uint256 expiry = approvalExpiryBlock[key];
             if (expiry == 0 || block.number > expiry) {
@@ -772,15 +993,22 @@ contract HumGate {
                 for (uint256 i = 0; i < t.errorCodes.length; i++)
                     if (t.errorCodes[i] == outcomeError) declared = true;
             }
+            // The tool ran: consume the prepared state version
+            // single-use for this tool (declared or not).
+            if (checkStateVersion) stateVersionConsumed[versionKey] = true;
             if (!declared) {
-                _audit(toolId, "undeclared_error", argsHash);
+                _auditErr(toolId, "undeclared_error", argsHash,
+                          outcomeError);
                 return (false, "undeclared_error");
             }
-            _audit(toolId, "error", argsHash);
+            string memory errCode = bytes(outcomeErrorCode).length > 0
+                ? string.concat("err:", outcomeErrorCode) : "err";
+            _auditErr(toolId, errCode, argsHash, outcomeError);
             if (t.onErr != bytes32(0))
                 emit ErrorRouted(toolId, t.onErr, outcomeError);
-            return (false, "err");
+            return (false, errCode);
         }
+        if (checkStateVersion) stateVersionConsumed[versionKey] = true;
         _audit(toolId, "allowed", argsHash);
         return (true, "ok");
     }

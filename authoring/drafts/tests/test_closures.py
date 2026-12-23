@@ -1,9 +1,9 @@
 import pathlib, sys, threading, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
-from hum_binary_v2 import Decimal, Extension, encode
+from hum_binary_reconciled import Decimal, Extension, encode
 from hum_decimal import parse_literal, assign, add, mul, div
-from hum_binary_v2 import Refuse
-from hum_errors import REGISTRY, lookup, code_for_id, MonotonicClock, Deadline
+from hum_binary_reconciled import Refuse
+from hum_error_registry import REGISTRY, lookup, code_for_id, MonotonicClock, Deadline
 from hum_frame import frame, unframe, FrameRefuse, MAGIC, signing_bytes
 from hum_toctou import TwoPhaseGate, LockManager
 import run_vectors
@@ -33,7 +33,7 @@ class Frame(unittest.TestCase):
         with self.assertRaises(FrameRefuse) as e: unframe(frame(Extension(99, True, b"x")))
         self.assertEqual(e.exception.code, "unknown_critical_extension")
         self.assertEqual(unframe(frame(Extension(99, False, b"x")))[2].payload, b"x")
-    def test_signing_domain(self): self.assertTrue(signing_bytes(b"x").startswith(b"hum-frame-v2"))
+    def test_signing_domain(self): self.assertTrue(signing_bytes(frame("x")).startswith(b".hum/binary-canonical/v2\x00HUMB"))
 
 class DecimalRule(unittest.TestCase):
     def test_exact_bare(self): self.assertEqual(parse_literal("1.005"), Decimal(1005, 3))
@@ -66,12 +66,12 @@ class ErrorsMonotonic(unittest.TestCase):
 class Toctou(unittest.TestCase):
     def test_vectors(self): self.assertEqual(run_vectors.main(), 0)
     def test_audit_chain(self):
-        gate = TwoPhaseGate(lambda t, a, s: None, clock=MonotonicClock())
+        gate = TwoPhaseGate(lambda t, a, s: None, clock=MonotonicClock(), policy={"x": {"effect": "read", "approval": None}})
         tok, _ = gate.prepare("x", {"a": 1}, {})
         gate.commit(tok, "x", {"a": 1}, {}, lambda: 1)
         self.assertTrue(gate.audit.verify()); self.assertEqual(len(gate.audit.entries), 2)
     def test_concurrent_single_commit(self):
-        gate = TwoPhaseGate(lambda t, a, s: None, clock=MonotonicClock())
+        gate = TwoPhaseGate(lambda t, a, s: None, clock=MonotonicClock(), policy={"x": {"effect": "read", "approval": None}})
         tok, _ = gate.prepare("x", {"a": 1}, {})
         results, barrier = [], threading.Barrier(8)
         def go():

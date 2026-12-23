@@ -27,7 +27,7 @@ with complete Value defaults) from the same translation, so the
 on-chain structs and this proof cannot drift apart silently.
 (c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 """
-import hashlib, json, math
+import hashlib, json, math, re
 from fractions import Fraction
 
 CAP_KINDS = ("max", "allowlist", "calls")
@@ -44,113 +44,458 @@ TYPE_KIND = {"integer": 1, "boolean": 2, "string": 3, "array": 4,
 OP_CODE = {"truthy": 0, "==": 1, "!=": 2, "<=": 3, ">=": 4,
            "<": 5, ">": 6, "in": 7}
 CAP_CODE = {"max": 0, "allowlist": 1, "calls": 2}
+REGISTER_CODE = {".san": 0, ".kun": 1, ".chan": 2, ".hum": 3}
 
 class Refuse(ValueError): pass
 
-def _canon(obj):
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False).encode()
+REGISTERS = (".san", ".kun", ".chan", ".hum")
+REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
+PARAM_TYPES = ("string", "integer", "number", "boolean", "array",
+               "object", "any", "logos", "decimal")
+LAYERS = ("audit", "guard", "approval", "least_privilege", "channel_log")
+INT256_MIN, INT256_MAX = -(1 << 255), (1 << 255) - 1
+MAX_CALLS_CAP = 1_000_000
+_NAME = re.compile(r"^[\w.-]+$")
+_PARAM_NAME = re.compile(r"^[A-Za-z_]\w*$")
+_ERR_CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-def _value(v, what):
-    """Policy literal -> canonical exact form. Floats refuse."""
+def _tagged(obj, _seen=None, _depth=0):
+    """Type-tagged canonical form for hashing: 1, 1.0, True, "1",
+    (1,), [1], Fraction(1,2) and {"$rational":[1,2]} all hash
+    distinctly; circular/set/bytes/custom/non-finite refuse."""
+    if _depth > 100:
+        raise Refuse("value nested too deep")
+    if obj is None: return ["null"]
+    if isinstance(obj, bool): return ["bool", obj]
+    if isinstance(obj, int): return ["int", str(obj)]
+    if isinstance(obj, Fraction):
+        return ["fraction", str(obj.numerator), str(obj.denominator)]
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise Refuse("non-finite float refused")
+        return ["float", obj.hex()]
+    if isinstance(obj, str):
+        try: obj.encode("utf-8", "strict")
+        except UnicodeEncodeError: raise Refuse("string is not utf-8")
+        return ["str", obj]
+    if isinstance(obj, (list, tuple, dict)):
+        if _seen is None: _seen = set()
+        if id(obj) in _seen: raise Refuse("circular value refused")
+        _seen.add(id(obj))
+        try:
+            if isinstance(obj, list):
+                return ["list", [_tagged(v, _seen, _depth + 1)
+                                  for v in obj]]
+            if isinstance(obj, tuple):
+                return ["tuple", [_tagged(v, _seen, _depth + 1)
+                                   for v in obj]]
+            items = []
+            for k, v in obj.items():
+                if not (k is None or isinstance(k, (str, int, bool,
+                                                    float, Fraction))):
+                    raise Refuse(f"unsupported dict key {type(k).__name__}")
+                items.append([_tagged(k, _seen, _depth + 1),
+                              _tagged(v, _seen, _depth + 1)])
+            items.sort(key=lambda kv: json.dumps(kv[0], sort_keys=True))
+            return ["dict", items]
+        finally:
+            _seen.discard(id(obj))
+    raise Refuse(f"unsupported value {type(obj).__name__} "
+                 "(set/bytes/custom objects are not policy data)")
+
+def _canon(obj):
+    return json.dumps(_tagged(obj), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False).encode()
+
+def _value(v, what, _seen=None, _depth=0):
+    """Policy literal -> canonical exact form. Floats refuse; so do
+    tuples/sets/circular structures/non-$rational dicts — a policy
+    literal is JSON data plus exact rationals, nothing else."""
+    if _depth > 100:
+        raise Refuse(f"{what}: nested too deep")
     if isinstance(v, Fraction):
+        if v.denominator == 1:
+            return v.numerator
         return {"$rational": [v.numerator, v.denominator]}
     if isinstance(v, float):
         raise Refuse(f"{what}: float literal refused (exact rational "
                      "or integer required; NaN/inf never a bound)")
-    if isinstance(v, dict) and set(v) == {"$rational"}:
+    if isinstance(v, dict):
+        if set(v) != {"$rational"}:
+            raise Refuse(f"{what}: unsupported dict literal "
+                         "(only {\"$rational\": [num, den]})")
         pair = v["$rational"]
         if not (isinstance(pair, list) and len(pair) == 2
                 and all(isinstance(x, int) and not isinstance(x, bool)
                         for x in pair) and pair[1] != 0):
             raise Refuse(f"{what}: malformed $rational")
+        if pair[0].bit_length() > 4096 or pair[1].bit_length() > 4096:
+            raise Refuse(f"{what}: $rational too large")
         f = Fraction(pair[0], pair[1])
-        return {"$rational": [f.numerator, f.denominator]}
-    if isinstance(v, (str, bool, int)) or v is None:
+        return f.numerator if f.denominator == 1 else \
+            {"$rational": [f.numerator, f.denominator]}
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, int):
+        if v.bit_length() > 4096:
+            raise Refuse(f"{what}: integer literal too large")
+        return v
+    if isinstance(v, str):
+        try: v.encode("utf-8", "strict")
+        except UnicodeEncodeError:
+            raise Refuse(f"{what}: string is not utf-8")
         return v
     if isinstance(v, list):
-        return [_value(x, what) for x in v]
+        if _seen is None: _seen = set()
+        if id(v) in _seen:
+            raise Refuse(f"{what}: circular literal refused")
+        _seen.add(id(v))
+        try:
+            return [_value(x, what, _seen, _depth + 1) for x in v]
+        finally:
+            _seen.discard(id(v))
     raise Refuse(f"{what}: unsupported literal {type(v).__name__}")
 
-def translate(doc, tool_name):
-    tool = next((t for t in doc.get("tools", [])
-                 if t["name"] == tool_name), None)
+def _is_exact_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+def _require(cond, msg):
+    if not cond: raise Refuse(msg)
+
+def _check_keys(obj, allowed, what):
+    _require(isinstance(obj, dict), f"{what} must be an object")
+    unknown = set(obj) - set(allowed)
+    _require(not unknown,
+             f"{what}: unknown field(s) {sorted(map(str, unknown))} "
+             "— refuse to drop unrecognized policy semantics")
+
+def _is_rational_form(v):
+    return isinstance(v, dict) and set(v) == {"$rational"}
+
+def _literal_fits(v, type_name, what):
+    """Canonical literal vs declared param type, strict."""
+    if type_name == "any":
+        return
+    if v is None:
+        raise Refuse(f"{what}: null does not fit type {type_name}")
+    if type_name == "integer":
+        _require(_is_exact_int(v), f"{what}: not an integer")
+    elif type_name in ("number", "logos", "decimal"):
+        _require(_is_exact_int(v) or _is_rational_form(v),
+                 f"{what}: not an exact number")
+        if type_name == "decimal":
+            _require(_is_exact_int(v),
+                     f"{what}: decimal literal must be coeff int here")
+    elif type_name == "string":
+        _require(isinstance(v, str), f"{what}: not a string")
+    elif type_name == "boolean":
+        _require(isinstance(v, bool), f"{what}: not a boolean")
+    elif type_name == "array":
+        _require(isinstance(v, list), f"{what}: not an array")
+    elif type_name == "object":
+        raise Refuse(f"{what}: object literals are not policy data")
+    else:
+        raise Refuse(f"{what}: unknown type {type_name!r}")
+
+def _translate_one(doc, tool_name):
+    _require(isinstance(doc, dict), "doc must be an object")
+    _check_keys(doc, {"hum", "agent", "owner", "default_approval",
+                      "tools", "policy"}, "doc")
+    _require(isinstance(tool_name, str) and _NAME.match(tool_name),
+             f"bad tool name {tool_name!r}")
+    _require(doc.get("hum") is None
+             or isinstance(doc.get("hum"), str),
+             "hum version must be a string")
+    _require(isinstance(doc.get("tools"), list) and doc["tools"],
+             "tools must be a non-empty list")
+    _require(isinstance(doc.get("policy"), dict),
+             "policy block missing or not an object")
+    # Duplicate tools: first-match lookup would let a read shadow a
+    # write of the same name. Refuse the whole document.
+    names = []
+    for t in doc["tools"]:
+        _require(isinstance(t, dict), "tool entry must be an object")
+        _require(isinstance(t.get("name"), str)
+                 and _NAME.match(t["name"]),
+                 f"bad tool name {t.get('name')!r}")
+        names.append(t["name"])
+    _require(len(set(names)) == len(names),
+             "duplicate tool names — refuse (downgrade by shadowing)")
+    for t in doc["tools"]:
+        # Every tool is validated, not just the translated one: a
+        # downgraded sibling must not ride along in a proven doc.
+        _require(t.get("register") in REGISTERS
+                 and t.get("effect") in EFFECTS,
+                 f"tool {t['name']} bad register/effect")
+        if t["register"] in REGISTER_EFFECT:
+            _require(t["effect"] == REGISTER_EFFECT[t["register"]],
+                     f"tool {t['name']} register/effect downgrade")
+        _require(isinstance(doc["policy"].get(t["name"]), dict),
+                 f"tool {t['name']} policy entry must be an object")
+    _require(set(doc["policy"]) == set(names),
+             "policy keys must match tool names exactly "
+             "(missing entry drops guards/caps; extra entry is "
+             "unrecognized privilege)")
+    tool = next((t for t in doc["tools"] if t["name"] == tool_name),
+                None)
     if tool is None: raise Refuse(f"unknown_tool {tool_name}")
-    if "policy" not in doc: raise Refuse("policy block missing")
-    if tool["effect"] not in EFFECTS: raise Refuse("bad effect")
-    pol = doc["policy"].get(tool_name, {})
+    _check_keys(tool, {"name", "language", "register", "effect",
+                       "params", "returns", "doc", "rhythm", "layers"},
+                f"tool {tool_name}")
+    register, effect = tool.get("register"), tool.get("effect")
+    _require(register in REGISTERS, f"bad register {register!r}")
+    _require(effect in EFFECTS, f"bad effect {effect!r}")
+    if register in REGISTER_EFFECT:
+        _require(effect == REGISTER_EFFECT[register],
+                 f"register {register} means effect "
+                 f"{REGISTER_EFFECT[register]}, not {effect} "
+                 "— downgrade refused")
+    _require(isinstance(tool.get("params"), list),
+             "params must be a list")
+    for opt in ("returns", "language", "doc"):
+        _require(tool.get(opt) is None
+                 or isinstance(tool.get(opt), str),
+                 f"tool {opt} must be a string or null")
+    rhythm = tool.get("rhythm", {})
+    _require(isinstance(rhythm, dict)
+             and all(isinstance(k, str) for k in rhythm),
+             "rhythm must be an object")
+    rhythm = {k: _value(v, "rhythm value") for k, v in rhythm.items()}
+    agent = doc.get("agent") or {}
+    _check_keys(agent, {"name", "base"}, "agent")
+    _require(agent.get("name") is None
+             or (isinstance(agent.get("name"), str)
+                 and _NAME.match(agent["name"])),
+             "bad agent name")
+    base = agent.get("base", 9)
+    _require(base == "logos" or (_is_exact_int(base)
+                                 and 2 <= base <= 36),
+             f"bad agent base {base!r}")
+    owner = doc.get("owner")
+    _require(owner is None or (isinstance(owner, str) and owner
+                               and _NAME.match(owner)),
+             f"bad owner {owner!r}")
+    default_approval = doc.get("default_approval")
+    _require(default_approval is None
+             or default_approval in APPROVAL_MODES,
+             f"bad default_approval {default_approval!r}")
+    pol = doc["policy"][tool_name]
+    _check_keys(pol, {"approval", "caps", "guards", "logos_params",
+                      "errors"}, f"policy {tool_name}")
     approval = pol.get("approval")
     if approval is not None and approval not in APPROVAL_MODES:
         raise Refuse(f"unknown approval mode {approval!r}")
-    approval_required = (tool["effect"] == "write"
-                         or tool.get("register") == ".san")
+    approval_required = (effect == "write" or register == ".san")
     if approval_required and not approval:
         raise Refuse("write tool with no approval binding in policy "
                      "— refuse to translate an unapproved write")
     if not approval_required and approval:
         raise Refuse("approval binding on non-write tool")
-    logos = list(pol.get("logos_params", []))
-    params = []
+    logos = pol.get("logos_params", [])
+    _require(isinstance(logos, list)
+             and all(isinstance(x, str) for x in logos)
+             and len(set(logos)) == len(logos),
+             "logos_params must be a list of unique param names")
+    params, param_types = [], {}
     for p in tool["params"]:
+        _check_keys(p, {"name", "type", "required", "has_default",
+                        "default"}, "param")
+        name, type_name = p.get("name"), p.get("type")
+        _require(isinstance(name, str) and _PARAM_NAME.match(name),
+                 f"bad param name {name!r}")
+        _require(name not in param_types, f"duplicate param {name}")
+        _require(type_name in PARAM_TYPES,
+                 f"unknown param type {type_name!r}")
+        _require(isinstance(p.get("required"), bool),
+                 f"param {name} required must be boolean")
         has_default = p.get("has_default", p.get("default") is not None)
+        _require(isinstance(has_default, bool),
+                 f"param {name} has_default must be boolean")
+        _require(not (p["required"] and has_default),
+                 f"param {name} is required and has a default "
+                 "— ambiguous, refuse")
+        if not has_default:
+            _require(p.get("default") is None,
+                     f"param {name} has_default=false but a "
+                     "non-null default is present")
+        eff_type = "logos" if name in logos else type_name
+        if type_name == "logos":
+            _require(name in logos,
+                     f"param {name} type logos but not in "
+                     "logos_params — inconsistent")
+        if name in logos:
+            _require(type_name in ("number", "logos"),
+                     f"logos param {name} has type {type_name}")
+        default = None
+        if has_default:
+            default = _value(p.get("default"), "param default")
+            _literal_fits(default, eff_type,
+                          f"default for {name}")
+        param_types[name] = eff_type
         params.append({
-            "name": p["name"],
-            "type": "logos" if p["name"] in logos else p["type"],
-            "required": bool(p["required"]),
-            "has_default": bool(has_default),
-            "default": _value(p.get("default"), "param default")
-                       if has_default else None,
+            "name": name, "type": eff_type,
+            "required": p["required"], "has_default": has_default,
+            "default": default,
         })
+    _require(all(x in param_types for x in logos),
+             "logos_params names an unknown param")
+    guards_raw = pol.get("guards", [])
+    _require(isinstance(guards_raw, list), "guards must be a list")
     guards = []
-    for g in pol.get("guards", []):
-        if g.get("op") not in GUARD_OPS: raise Refuse(f"bad guard op {g}")
+    for g in guards_raw:
+        _check_keys(g, {"param", "source", "op", "value", "state",
+                        "other_param", "values"}, "guard")
+        _require(g.get("op") in GUARD_OPS, f"bad guard op {g!r}")
+        source = g.get("source", "args")
+        _require(source in ("args", "state"),
+                 f"bad guard source {source!r}")
+        param = g.get("param")
+        _require(isinstance(param, str) and _PARAM_NAME.match(param),
+                 f"bad guard param {param!r}")
+        if source == "args":
+            _require(param in param_types,
+                     f"guard names unknown param {param}")
+        rhs = [k for k in ("value", "state", "other_param", "values")
+               if k in g]  # value may legitimately be null
+        op = g["op"]
+        if op == "truthy":
+            _require(not rhs, "truthy guard takes no right side")
+        elif op == "in":
+            _require(rhs == ["values"]
+                     and isinstance(g["values"], list) and g["values"],
+                     "in guard needs a non-empty values list only")
+        else:
+            _require(len(rhs) == 1 and rhs[0] != "values",
+                     "comparison guard needs exactly one of "
+                     "value/state/other_param")
+        if g.get("state") is not None:
+            _require(isinstance(g["state"], str)
+                     and _PARAM_NAME.match(g["state"]),
+                     "bad guard state name")
+        if g.get("other_param") is not None:
+            _require(g["other_param"] in param_types,
+                     "guard other_param is not a param")
+        value = _value(g["value"], "guard value") \
+            if "value" in g else None
+        values = [_value(v, "guard values") for v in g["values"]] \
+            if g.get("values") is not None else None
+        if source == "args":
+            if "value" in g:
+                _literal_fits(value, param_types[param], "guard value")
+            for v in values or []:
+                _literal_fits(v, param_types[param], "guard values")
+        if op in ("<", "<=", ">", ">=") and value is not None:
+            _require(_is_exact_int(value) or _is_rational_form(value)
+                     or isinstance(value, str),
+                     "ordering guard bound must be numeric or string")
         guards.append({
-            "param": g["param"],
-            "source": g.get("source", "args"),
-            "op": g["op"],
-            "value": _value(g["value"], "guard value")
-                     if "value" in g else None,
-            "state": g.get("state"),
-            "other_param": g.get("other_param"),
-            "values": [_value(v, "guard values")
-                       for v in g["values"]] if "values" in g else None,
+            "param": param, "source": source, "op": op,
+            "value": value, "state": g.get("state"),
+            "other_param": g.get("other_param"), "values": values,
         })
+    caps_raw = pol.get("caps", [])
+    _require(isinstance(caps_raw, list), "caps must be a list")
     caps = []
-    for c in pol.get("caps", []):
-        if c.get("kind") not in CAP_KINDS:
-            raise Refuse(f"unknown cap kind {c.get('kind')!r} — refuse, "
+    for c in caps_raw:
+        _check_keys(c, {"kind", "param", "max", "per", "values"}, "cap")
+        kind = c.get("kind")
+        if kind not in CAP_KINDS:
+            raise Refuse(f"unknown cap kind {kind!r} — refuse, "
                          "never drop")
-        if c["kind"] == "calls" and c.get("per") not in ("hour", "day"):
-            raise Refuse("bad calls period")
-        if c["kind"] == "calls" and (isinstance(c.get("max"), bool)
-                or not isinstance(c.get("max"), int) or c["max"] < 0):
-            raise Refuse("bad calls max")
-        caps.append({
-            "kind": c["kind"],
-            "param": c.get("param"),
-            "max": _value(c["max"], "cap max") if "max" in c else None,
-            "per": c.get("per"),
-            "values": [_value(v, "cap values")
-                       for v in c["values"]] if "values" in c else None,
-        })
+        if kind == "calls":
+            _require(c.get("param") is None and c.get("values") is None,
+                     "calls cap takes no param/values")
+            _require(c.get("per") in ("hour", "day"),
+                     "bad calls period")
+            _require(_is_exact_int(c.get("max"))
+                     and 0 <= c["max"] <= MAX_CALLS_CAP,
+                     "bad calls max")
+            caps.append({"kind": kind, "param": None,
+                         "max": c["max"], "per": c["per"],
+                         "values": None})
+        elif kind == "max":
+            _require(c.get("param") in param_types,
+                     "cap names unknown param")
+            _require(c.get("per") is None and c.get("values") is None,
+                     "max cap takes no per/values")
+            _require("max" in c, "max cap needs a max")
+            mv = _value(c["max"], "cap max")
+            _require(_is_exact_int(mv) or _is_rational_form(mv),
+                     "cap max must be an exact number")
+            _require(param_types[c["param"]] not in
+                     ("boolean", "object"),
+                     "cap max on boolean/object param is meaningless")
+            caps.append({"kind": kind, "param": c["param"],
+                         "max": mv, "per": None, "values": None})
+        else:  # allowlist
+            _require(c.get("param") in param_types,
+                     "cap names unknown param")
+            _require(c.get("per") is None and c.get("max") is None,
+                     "allowlist cap takes no per/max")
+            _require(isinstance(c.get("values"), list)
+                     and c["values"],
+                     "allowlist cap needs non-empty values")
+            vals = [_value(v, "cap values") for v in c["values"]]
+            for v in vals:
+                _literal_fits(v, param_types[c["param"]], "cap values")
+            caps.append({"kind": kind, "param": c["param"],
+                         "max": None, "per": None, "values": vals})
     errors = pol.get("errors")
     if errors is None:
         errors = {"declared": False, "codes": [], "on_err": None}
     else:
-        errors = {"declared": True,
-                  "codes": list(errors.get("codes", [])),
-                  "on_err": errors.get("on_err")}
+        _check_keys(errors, {"codes", "on_err"}, "errors")
+        codes = errors.get("codes", [])
+        _require(isinstance(codes, list)
+                 and all(isinstance(x, str) and _ERR_CODE.match(x)
+                         for x in codes)
+                 and len(set(codes)) == len(codes),
+                 "error codes must be unique snake_case strings")
+        on_err = errors.get("on_err")
+        if on_err is not None:
+            _require(isinstance(on_err, str) and on_err in names,
+                     "on_err names an unregistered tool")
+            dest = next(t for t in doc["tools"]
+                        if t["name"] == on_err)
+            _require(dest.get("effect") == "channel"
+                     and dest.get("register") in (".chan", ".hum"),
+                     "on_err target must be a channel tool")
+        errors = {"declared": True, "codes": list(codes),
+                  "on_err": on_err}
+    layers = tool.get("layers")
+    if layers is None:
+        layers = ["audit"] + (["guard"] if guards else []) + \
+            (["approval", "least_privilege"] if effect == "write"
+             else ["channel_log"] if effect == "channel" else [])
+    _require(isinstance(layers, list)
+             and all(x in LAYERS for x in layers)
+             and len(set(layers)) == len(layers),
+             f"bad layers {layers!r}")
+    _require("audit" in layers, "layers must include audit")
+    if guards:
+        _require("guard" in layers, "guarded tool lacks guard layer")
+    if effect == "write":
+        _require("approval" in layers
+                 and "least_privilege" in layers,
+                 "write tool lacks approval/least_privilege layers")
+    if effect == "channel":
+        _require("channel_log" in layers,
+                 "channel tool lacks channel_log layer")
     return {
+        "hum": doc.get("hum"),
         "tool_id": hashlib.sha256(tool_name.encode()).hexdigest(),
         "tool": tool_name,
-        "register": tool["register"],
-        "effect": tool["effect"],
+        "register": register,
+        "effect": effect,
         "returns": tool.get("returns"),
         "language": tool.get("language"),
-        "layers": list(tool.get("layers", [])),
-        "owner": doc.get("owner"),
-        "agent_name": doc.get("agent", {}).get("name"),
-        "agent_base": doc.get("agent", {}).get("base"),
+        "doc": tool.get("doc"),
+        "rhythm": rhythm,
+        "layers": list(layers),
+        "owner": owner,
+        "agent_name": agent.get("name"),
+        "agent_base": base,
+        "default_approval": default_approval,
         # Numerical semantics are execution fields: changing how a
         # number means (exact rational vs float) changes decisions,
         # so it is inside the translation hash.
@@ -164,7 +509,7 @@ def translate(doc, tool_name):
             "non_finite": "refuse",
         },
         "params": params,
-        "logos_params": logos,
+        "logos_params": list(logos),
         "approval": approval,
         "approval_required": approval_required,
         "guards": guards,
@@ -172,18 +517,37 @@ def translate(doc, tool_name):
         "errors": errors,
     }
 
+def translate(doc, tool_name):
+    """Strict translation: the whole document validates, not
+    just the named tool — a malformed/downgraded sibling tool or
+    policy entry refuses the translation of any tool."""
+    result = _translate_one(doc, tool_name)
+    for t in doc["tools"]:
+        if t["name"] != tool_name:
+            _translate_one(doc, t["name"])
+    return result
+
 def policy_hash(struct):
+    """Hash of a translation struct. Type-tagged canon: a struct
+    with tuple/Fraction/int-key lookalikes hashes differently from
+    the JSON struct, and circular/set/custom content refuses."""
+    if not isinstance(struct, dict):
+        raise Refuse("policy struct must be an object")
     return hashlib.sha256(b".hum/policy-translation/v1\x00"
                           + _canon(struct)).hexdigest()
 
 def verify(doc, tool_name, struct, claimed_hash):
     """True only if struct is the exact translation of doc's policy
-    for tool_name and claimed_hash commits to it."""
+    for tool_name and claimed_hash commits to it. Malformed input
+    of any shape is False, never an exception."""
+    if not isinstance(claimed_hash, str) or not isinstance(struct, dict):
+        return False
     try:
         expected = translate(doc, tool_name)
-    except Refuse:
+        return struct == expected and \
+            claimed_hash == policy_hash(expected)
+    except Exception:
         return False
-    return struct == expected and claimed_hash == policy_hash(expected)
 
 # --- keccak-256 (Ethereum), pure Python, for Solidity struct hashes.
 # hashlib.sha3_256 is NIST SHA-3, NOT keccak; using it would silently
@@ -244,9 +608,14 @@ def _sol_value(v):
     if isinstance(v, bool):
         return {**base, "kind": 2, "boolean": v}
     if isinstance(v, int):
+        if not INT256_MIN <= v <= INT256_MAX:
+            raise Refuse("integer literal out of int256 range")
         return {**base, "kind": 1, "num": v}
     if isinstance(v, dict) and set(v) == {"$rational"}:
         num, den = v["$rational"]
+        if not (INT256_MIN <= num <= INT256_MAX
+                and 1 <= den <= INT256_MAX):
+            raise Refuse("rational literal out of int256 range")
         return {**base, "kind": 8, "num": num, "den": den}
     if isinstance(v, str):
         return {**base, "kind": 3,
@@ -260,7 +629,34 @@ def translate_solidity(doc, tool_name, state_index=None):
     deployer owns state layout); a state guard without an index
     refuses rather than guessing an index."""
     st = translate(doc, tool_name)
-    state_index = state_index or {}
+    if state_index is None:
+        state_index = {}
+    if not isinstance(state_index, dict) or any(
+            not isinstance(k, str) or not _PARAM_NAME.match(k)
+            or not _is_exact_int(v) or not 0 <= v <= (1 << 32) - 1
+            for k, v in state_index.items()):
+        raise Refuse("state_index must map state names to exact "
+                     "non-negative integer indices")
+    if len(set(state_index.values())) != len(state_index):
+        raise Refuse("state_index aliases two state names to one "
+                     "slot — refuse")
+    # HumGate adapter limits (MAX_PARAMS/GUARDS/CAPS/VALUES/CODES).
+    for what, items in (("params", st["params"]),
+                        ("guards", st["guards"]),
+                        ("caps", st["caps"]),
+                        ("error codes", st["errors"]["codes"])):
+        if len(items) > 64:
+            raise Refuse(f"too many {what} for HumGate (max 64)")
+    for g in st["guards"]:
+        if len(g["values"] or []) > 64:
+            raise Refuse("guard values exceed HumGate max 64")
+        if g["op"] in ("<", "<=", ">", ">=") \
+                and isinstance(g["value"], str):
+            raise Refuse("string ordering guard cannot emit to "
+                         "HumGate (numeric-only on-chain)")
+    for c in st["caps"]:
+        if len(c["values"] or []) > 64:
+            raise Refuse("cap values exceed HumGate max 64")
     idx = {p["name"]: i for i, p in enumerate(st["params"])}
     params = [{
         "nameHash": "0x" + keccak256(p["name"].encode()).hex(),
@@ -303,6 +699,7 @@ def translate_solidity(doc, tool_name, state_index=None):
                                           else 86400})
         elif c["kind"] == "max":
             mv = c["max"]
+            _sol_value(mv)  # int256 range check, structured Refuse
             if isinstance(mv, dict):  # rational cap: num/den exact
                 caps.append({"kind": 0, "paramIdx": idx[c["param"]],
                              "max": mv["$rational"][0], "values": [],
@@ -317,16 +714,22 @@ def translate_solidity(doc, tool_name, state_index=None):
                          "max": 0,
                          "values": [_sol_value(v) for v in c["values"]],
                          "scale": 0, "den": 1, "windowSeconds": 0})
-    return {
+    header = {
         "toolId": "0x" + keccak256(tool_name.encode()).hex(),
         "effect": EFFECT_CODE[st["effect"]],
+        "registerKind": REGISTER_CODE[st["register"]],
         "approvalMode": APPROVAL_CODE[st["approval"]],
-        "params": params, "guards": guards, "caps": caps,
+        "maxStateAgeBlocks": 0,
+        "policyHash": "0x" + "00" * 32,
         "hasErrors": st["errors"]["declared"],
         "anyError": st["errors"]["declared"] and not st["errors"]["codes"],
-        "errorCodes": ["0x" + keccak256(c.encode()).hex()
-                       for c in st["errors"]["codes"]],
         "onErr": ("0x" + keccak256(st["errors"]["on_err"].encode()).hex()
                   if st["errors"]["on_err"] else "0x" + "00" * 32),
         "translationHash": policy_hash(st),
+    }
+    return {
+        **header, "header": header,
+        "params": params, "guards": guards, "caps": caps,
+        "errorCodes": ["0x" + keccak256(c.encode()).hex()
+                       for c in st["errors"]["codes"]],
     }

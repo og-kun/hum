@@ -1,9 +1,13 @@
 // Compile HumGate.sol with solc, run gate decisions on local EVM.
-// Setup: npm i -D solc@0.8.26 ethers@6 @ethereumjs/vm @ethereumjs/util
+// Setup: npm i (in this directory; see package.json), then
+//        node test_humgate.mjs
+// Negative registration tests compute the REAL policyHash first, so
+// a revert proves the targeted check fired — not the hash check.
 import fs from "fs"; import path from "path";
 import { fileURLToPath } from "url";
 import solc from "solc"; import { ethers } from "ethers";
 import { createVM } from "@ethereumjs/vm";
+import { createBlock } from "@ethereumjs/block";
 import { Address, hexToBytes, bytesToHex } from "@ethereumjs/util";
 const root = process.env.HUM_ROOT || path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.join(root, "HumGate.sol"), "utf8");
@@ -21,88 +25,217 @@ const V = { missing: [0,0,false,ethers.ZeroHash,0,0,1],
   num: n => [1,n,false,ethers.ZeroHash,0,0,1],
   bool: b => [2,0,b,ethers.ZeroHash,0,0,1],
   str: s => [3,0,false,H(s),s.length,0,1],
+  arr: (seed,len) => [4,0,false,H("arr:"+seed),len,0,1],
+  obj: (seed,len) => [5,0,false,H("obj:"+seed),len,0,1],
+  any: (seed,len) => [6,0,false,H("any:"+seed),len,0,1],
   dec: (coeff,scale) => [7,coeff,false,ethers.ZeroHash,0,scale,1],
   rat: (num,den) => [8,num,false,ethers.ZeroHash,0,0,den] };
 const P = (name,kind,req,def) => [H(name),kind,req,!!def,def||V.missing];
+// Guard: [paramIdx,sourceState,op,rhsKind,rhsIdx,literal,values]
+// ops: 0 truthy 1 eq 2 ne 3 le 4 ge 5 lt 6 gt 7 in
+const G = (idx,op,literal,values=[]) => [idx,false,op,0,0,literal,values];
 // Cap: [kind,paramIdx,max,values,scale,den,windowSeconds]
 const capMax = (idx,max) => [0,idx,max,[],0,1,0];
 const capAllow = (idx,vals) => [1,idx,0,vals,0,1,0];
 const capRate = (max,win) => [2,0,max,[],0,1,win];
+// Registers: 0 .san 1 .kun 2 .chan 3 .hum; effects 0 read 1 write 2 channel
+const SAN=0, KUN=1, CHAN=2;
 const vm = await createVM();
 const owner = new Address(hexToBytes("0x1111111111111111111111111111111111111111"));
 const agent = new Address(hexToBytes("0x2222222222222222222222222222222222222222"));
 await vm.stateManager.putAccount(owner, undefined);
 await vm.stateManager.putAccount(agent, undefined);
-let contract;
+let contract, lastLogs = [];
+// Explicit block context so age/rate/approval expiry are testable;
+// tests only ever move it forward.
+let blockNumber = 0n, blockTimestamp = 1_700_000_000n;
+const currentBlock = () => createBlock({ header: {
+  number: blockNumber, timestamp: blockTimestamp, gasLimit: 30_000_000n } });
+function revertReason(returnValue) {
+  const hex = bytesToHex(returnValue);
+  if (hex.startsWith("0x08c379a0")) // Error(string)
+    return ethers.AbiCoder.defaultAbiCoder()
+      .decode(["string"], "0x" + hex.slice(10))[0];
+  if (hex.startsWith("0x4e487b71")) return "panic:" + hex.slice(10);
+  return "revert:" + hex;
+}
 async function call(fn, args, caller = owner, deploy = false) {
   const data = deploy ? undefined : hexToBytes(iface.encodeFunctionData(fn, args));
   const res = await vm.evm.runCall({ caller, gasLimit: 30_000_000n,
+    block: currentBlock(),
     ...(deploy ? { data: hexToBytes("0x"+c.evm.bytecode.object) } : { to: contract, data }) });
-  if (res.execResult.exceptionError) throw new Error(`${fn}: ${res.execResult.exceptionError.error}`);
+  lastLogs = res.execResult.logs || [];
+  if (res.execResult.exceptionError)
+    throw new Error(`${fn} reverted: ${revertReason(res.execResult.returnValue)}`);
   if (deploy) { contract = res.createdAddress; return; }
   return iface.decodeFunctionResult(fn, bytesToHex(res.execResult.returnValue));
 }
-async function callFails(fn, args, caller = owner) {
-  try { await call(fn, args, caller); return false; } catch { return true; }
-}
-await call(null, null, owner, true);
-async function register(tool, effect, params, guards, caps, hasErr, anyErr, codes, onErr, approvalMode, maxStateAgeBlocks = 0) {
-  // Auth from policy: writes default to exact-args single-use (3).
-  if (approvalMode === undefined) approvalMode = effect === 1 ? 3 : 0;
-  const translationHash = H("translation:" + tool);
-  const hash = (await call("computePolicyHash",
-    [H(tool),effect,approvalMode,maxStateAgeBlocks,params,guards,caps,hasErr,anyErr,codes,onErr,translationHash]))[0];
-  await call("registerTool", [H(tool),effect,approvalMode,maxStateAgeBlocks,hash,params,guards,caps,hasErr,anyErr,codes,onErr,translationHash]);
-}
 let pass=0,total=0;
 function check(name, cond) { total++; if (cond) pass++; else console.error("FAIL",name); }
+// Assert a call reverts AND the reason names the targeted check.
+async function expectRevert(name, fn, args, reasonPart, caller = owner) {
+  total++;
+  try { await call(fn, args, caller); console.error(`FAIL ${name}: did not revert`); }
+  catch (e) {
+    if (String(e.message).includes(reasonPart)) pass++;
+    else console.error(`FAIL ${name}: ${e.message} (want reason ~ ${reasonPart})`);
+  }
+}
+function lastAudit() {
+  for (const log of lastLogs) {
+    try {
+      const parsed = iface.parseLog({ topics: log[1].map(t => bytesToHex(t)),
+                                      data: bytesToHex(log[2]) });
+      if (parsed && parsed.name === "Audit") return parsed.args;
+    } catch { /* not our event */ }
+  }
+  return null;
+}
+await call(null, null, owner, true);
+// Full registerTool args with the REAL on-chain policyHash.
+async function regArgs(tool, effect, params, guards, caps, hasErr, anyErr,
+                       codes, onErr, approvalMode, maxStateAgeBlocks = 0,
+                       registerKind) {
+  if (registerKind === undefined)
+    registerKind = effect === 1 ? SAN : effect === 2 ? CHAN : KUN;
+  // Auth from policy: write or .san defaults to exact-args single-use.
+  if (approvalMode === undefined)
+    approvalMode = (effect === 1 || registerKind === SAN) ? 3 : 0;
+  const translationHash = H("translation:" + tool);
+  // ToolHeader: [toolId,effect,registerKind,approvalMode,
+  // maxStateAgeBlocks,policyHash,hasErrors,anyError,onErr,translationHash]
+  const header = [H(tool),effect,registerKind,approvalMode,
+    maxStateAgeBlocks,ethers.ZeroHash,hasErr,anyErr,onErr,translationHash];
+  header[5] = (await call("computePolicyHash",
+    [header,params,guards,caps,codes]))[0];
+  return [header,params,guards,caps,codes];
+}
+async function register(...a) { await call("registerTool", await regArgs(...a)); }
+// Registration that must revert for the named reason, real hash and all.
+async function registerReverts(name, reasonPart, ...a) {
+  await expectRevert(name, "registerTool", await regArgs(...a), reasonPart);
+}
+
 await register("move_value",1,[P("account",3,true),P("amount",1,true)],
   [[1,false,3,1,0,V.missing,[]],[1,false,6,0,0,V.num(0),[]]],[],false,false,[],ethers.ZeroHash);
 await register("write_note",1,[P("title",3,true),P("body",3,true),P("mode",3,true)],
-  [[2,false,1,0,0,V.str("live"),[]]],[capMax(1,65536)],true,true,[],H("log_skip"));
+  [G(2,1,V.str("live"))],[capMax(1,65536)],true,true,[],H("log_skip"));
 await register("get_note",0,[P("id",3,true)],[],[capMax(0,64)],
   true,false,[H("not_found"),H("locked")],H("log_skip"));
 await register("pick",0,[P("mode",3,true),P("level",1,true)],
-  [[1,false,7,0,0,V.missing,[V.num(1),V.num(2),V.num(3)]]],
+  [G(1,7,V.missing,[V.num(1),V.num(2),V.num(3)])],
   [capAllow(0,[V.str("live"),V.str("draft")])],false,false,[],ethers.ZeroHash);
 // price(amount: decimal) read [guard amount<=1.50, cap amount<=2.00, rate 2/hour]
 await register("price",0,[P("amount",7,true)],
-  [[0,false,3,0,0,V.dec(150,2),[]]],[capMax(0,200),capRate(2,3600)],
+  [G(0,3,V.dec(150,2))],[capMax(0,200),capRate(2,3600)],
   false,false,[],ethers.ZeroHash);
-// fix decimal cap scale via re-register under new id (cap above scale 0 = 200.00; use price2)
 await register("price2",0,[P("amount",7,true)],[],
   [[0,0,200,[],2,1,0]],false,false,[],ethers.ZeroHash);
 // ne_tool(x) read [guard x != "live"] with x numeric -> type-incompatible != fails closed
 await register("ne_tool",0,[P("x",6,true)],
-  [[0,false,2,0,0,V.str("live"),[]]],[],false,false,[],ethers.ZeroHash);
+  [G(0,2,V.str("live"))],[],false,false,[],ethers.ZeroHash);
+await register("int_tool",0,[P("amount",1,true)],[],[],false,false,[],ethers.ZeroHash);
+// aged_tool: maxStateAgeBlocks set; state never written yet -> stale
+await register("aged_tool",0,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,undefined,5);
+// identity-kind equality tools
+await register("arr_eq",0,[P("items",4,true)],[G(0,1,V.arr("a",2))],[],
+  false,false,[],ethers.ZeroHash);
+await register("arr_ne",0,[P("items",4,true)],[G(0,2,V.arr("a",2))],[],
+  false,false,[],ethers.ZeroHash);
+await register("obj_eq",0,[P("cfg",5,true)],[G(0,1,V.obj("o",3))],[],
+  false,false,[],ethers.ZeroHash);
+await register("any_eq",0,[P("v",6,true)],[G(0,1,V.any("x",4))],[],
+  false,false,[],ethers.ZeroHash);
+await register("any_ne",0,[P("v",6,true)],[G(0,2,V.any("x",4))],[],
+  false,false,[],ethers.ZeroHash);
+await register("allow_arr",0,[P("items",4,true)],[],
+  [capAllow(0,[V.arr("a",2),V.arr("b",1)])],false,false,[],ethers.ZeroHash);
+// string ordering guard: fails closed on-chain (documented divergence)
+await register("str_order",0,[P("s",3,true)],[G(0,5,V.str("m"))],[],
+  false,false,[],ethers.ZeroHash);
+// .san non-write tools: approval required on read AND channel
+await register("san_read",0,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,3,0,SAN);
+await register("san_channel",2,[P("id",3,true)],[],[],false,false,[],
+  ethers.ZeroHash,1,0,SAN);
+// rate + approval refund tool: 1 call/hour, write, single-use approval
+await register("rate_write",1,[P("id",3,true)],[],[capRate(1,3600)],
+  false,false,[],ethers.ZeroHash);
+await register("stale_tool",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash);
+await register("stale_tool2",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash);
+await register("stale_tool3",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash);
 
 async function expect(name, tool, values, err, want, caller = agent) {
   total++;
-  const [ok, code] = await call("gate",[H(tool),values,err?H(err):ethers.ZeroHash],caller);
-  const got = code==="err" ? `err:${err}` : code;
-  if (got===want && ok===(want==="ok")) pass++;
-  else console.error(`FAIL ${name}: got [${ok},${got}] want ${want}`);
+  const [ok, code] = err
+    ? await call("gateWithErrorCode",[H(tool),values,err],caller)
+    : await call("gate",[H(tool),values,ethers.ZeroHash],caller);
+  if (code===want && ok===(want==="ok")) pass++;
+  else console.error(`FAIL ${name}: got [${ok},${code}] want ${want}`);
 }
-// policy integrity: wrong hash reverts
-check("policy-hash-mismatch-reverts", await callFails("registerTool",
-  [H("evil"),0,0,0,H("wrong"),[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,H("t")]));
-// unknown cap kind reverts (rate caps enforced or rejected, never ignored)
-check("unknown-cap-reverts", await callFails("registerTool",
-  [H("evil2"),0,0,0,ethers.ZeroHash,[P("id",3,true)],[],[[9,0,1,[],0,1,0]],false,false,[],ethers.ZeroHash,H("t")]));
-// write without approvalMode reverts (auth from policy)
-check("write-no-approval-mode-reverts", await callFails("registerTool",
-  [H("evil3"),1,0,0,ethers.ZeroHash,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,H("t")]));
-// cap paramIdx out of bounds reverts
-check("cap-oob-reverts", await callFails("registerTool",
-  [H("evil4"),0,0,0,ethers.ZeroHash,[P("id",3,true)],[],[capMax(5,10)],false,false,[],ethers.ZeroHash,H("t")]));
-// required + hasDefault reverts; non-canonical missing default reverts
-check("required-default-reverts", await callFails("registerTool",
-  [H("evil5"),0,0,0,ethers.ZeroHash,[P("id",3,true,V.str("x"))],[],[],false,false,[],ethers.ZeroHash,H("t")]));
-// trusted state only: agent cannot updateState; no state yet -> guard fails
-check("agent-cannot-set-state", await callFails("updateState",[[V.num(100)]],agent));
+async function expectVersion(name, tool, values, prepared, want, caller = agent) {
+  total++;
+  const [ok, code] = await call("gateWithStateVersion",
+    [H(tool),values,ethers.ZeroHash,prepared],caller);
+  if (code===want && ok===(want==="ok")) pass++;
+  else console.error(`FAIL ${name}: got [${ok},${code}] want ${want}`);
+}
+async function approveFor(tool, values, caller = agent) {
+  const ah = (await call("deriveArgsHash",[H(tool),caller.toString(),values]))[0];
+  await call("approve",[H(tool),ah,caller.toString(),100]);
+  return ah;
+}
+
+// --- negative registration: REAL policyHash, asserted reasons ---
+{ // deliberate wrong hash: the one test that should hit the hash check
+  const args = await regArgs("evil_hash",0,[P("id",3,true)],[],[],
+    false,false,[],ethers.ZeroHash);
+  args[0][5] = H("wrong"); // header.policyHash
+  await expectRevert("policy-hash-mismatch-reverts","registerTool",args,
+    "policyHash mismatch");
+}
+await registerReverts("unknown-cap-reverts","unknown cap kind",
+  "evil_cap",0,[P("id",3,true)],[],[[9,0,1,[],0,1,0]],false,false,[],ethers.ZeroHash);
+await registerReverts("write-no-approval-mode-reverts","needs approvalMode",
+  "evil_write",1,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,0);
+await registerReverts("san-read-no-approval-mode-reverts","needs approvalMode",
+  "evil_san",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,0,0,SAN);
+await registerReverts("kun-read-approval-mode-reverts","approvalMode only",
+  "evil_kun",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,3,0,KUN);
+await registerReverts("bad-register-reverts","bad register",
+  "evil_reg",0,[P("id",3,true)],[],[],false,false,[],ethers.ZeroHash,0,0,9);
+await registerReverts("cap-oob-reverts","cap paramIdx out of bounds",
+  "evil_oob",0,[P("id",3,true)],[],[capMax(5,10)],false,false,[],ethers.ZeroHash);
+await registerReverts("required-default-reverts","required param cannot carry a default",
+  "evil_reqdef",0,[P("id",3,true,V.str("x"))],[],[],false,false,[],ethers.ZeroHash);
+await registerReverts("noncanonical-missing-default-reverts","canonical missing",
+  "evil_missdef",0,[[H("id"),3,false,false,V.num(0)]],[],[],false,false,[],ethers.ZeroHash);
+await registerReverts("cap-scale-and-den-reverts","max cap scale/den bounds",
+  "evil_capform",0,[P("amount",7,true)],[],[[0,0,3,[],2,2,0]],false,false,[],ethers.ZeroHash);
+await registerReverts("length-cap-scaled-reverts","length cap scale/den",
+  "evil_lencap",0,[P("id",3,true)],[],[[0,0,10,[],2,1,0]],false,false,[],ethers.ZeroHash);
+await registerReverts("rate-cap-too-big-reverts","rate cap needs",
+  "evil_rate",0,[P("id",3,true)],[],[capRate(10001,3600)],false,false,[],ethers.ZeroHash);
+await registerReverts("noncanonical-object-default-reverts","non-canonical string/array/object/any",
+  "evil_objdef",0,[[H("v"),6,false,true,[5,1,false,H("o"),1,0,1]]],[],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("noncanonical-any-guard-reverts","non-canonical string/array/object/any",
+  "evil_anyguard",0,[P("v",6,true)],[G(0,1,[6,0,true,H("x"),1,0,1])],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("zero-hash-string-guard-reverts","non-canonical string/array/object/any",
+  "evil_zerohash",0,[P("s",3,true)],[G(0,1,[3,0,false,ethers.ZeroHash,1,0,1])],[],
+  false,false,[],ethers.ZeroHash);
+
+// --- state: trusted-only, never-set staleness, type before stale ---
+await expectRevert("agent-cannot-set-state","updateState",[[V.num(100)]],
+  "state provider only",agent);
+await expect("aged-never-set-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
+await expect("aged-bad-type-before-stale","aged_tool",[V.num(1)],null,"bad_args");
 await expect("guard-no-state","move_value",[V.str("a"),V.num(50)],null,"guard_failed");
 await call("setStateProvider",[owner.toString()]);
-await call("updateState",[[V.num(100)]]);
+await call("updateState",[[V.num(100)]]); // stateVersion = 1
+await expect("aged-within-age-ok","aged_tool",[V.str("a")],null,"ok");
 await expect("unknown","nope",[],null,"unknown_tool");
 await expect("bad-type","move_value",[V.str("a"),V.str("50")],null,"bad_args");
 await expect("guard-state","move_value",[V.str("a"),V.num(150)],null,"guard_failed");
@@ -118,14 +251,30 @@ await expect("approval-single-use","move_value",vals,null,"approval_required");
 await expect("mode-guard","write_note",[V.str("t"),V.str("b"),V.str("draft")],null,"guard_failed");
 await expect("cap-body","write_note",[V.str("t"),V.str("x".repeat(70000)),V.str("live")],null,"cap_exceeded");
 const wvals=[V.str("t"),V.str("b"),V.str("live")];
-const wah=(await call("deriveArgsHash",[H("write_note"),agent.toString(),wvals]))[0];
-await call("approve",[H("write_note"),wah,agent.toString(),100]);
+await approveFor("write_note",wvals);
 await expect("any-err","write_note",wvals,"anything","err:anything");
 await expect("declared-err","get_note",[V.str("a")],"not_found","err:not_found");
+{ const a = lastAudit();
+  check("audit-err-code", a && a.code === "err:not_found"
+    && a.eventKind === "error" && a.errorCodeHash === H("not_found")); }
+{ // legacy hash entry point: returns "err", code hash in audit
+  total++;
+  const [ok, code] = await call("gate",[H("get_note"),[V.str("a")],H("locked")],agent);
+  const a = lastAudit();
+  if (!ok && code === "err" && a && a.code === "err"
+      && a.errorCodeHash === H("locked")) pass++;
+  else console.error(`FAIL legacy-err-hash: got [${ok},${code}] audit=${a && a.code}`);
+}
 await expect("undeclared-err","get_note",[V.str("a")],"boom","undeclared_error");
+{ const a = lastAudit();
+  check("audit-undeclared-code-hash", a && a.code === "undeclared_error"
+    && a.eventKind === "refused" && a.errorCodeHash === H("boom")); }
+await expect("overlong-err-code","get_note",[V.str("a")],"x".repeat(65),"bad_args");
 await expect("cap-id","get_note",[V.str("x".repeat(65))],null,"cap_exceeded");
 await expect("allow-ok","pick",[V.str("live"),V.num(2)],null,"ok");
 await expect("allow-cap","pick",[V.str("test"),V.num(2)],null,"cap_exceeded");
+await expect("allow-length-mismatch","pick",
+  [[3,0,false,H("live"),5,0,1],V.num(2)],null,"cap_exceeded");
 await expect("allow-guard","pick",[V.str("live"),V.num(9)],null,"guard_failed");
 // exact decimal: 1.5 == 1.50 guard passes; 1.51 fails; cap 2.01 > 2.00 fails
 await expect("decimal-exact-eq","price",[V.dec(15,1)],null,"ok");
@@ -138,28 +287,110 @@ await expect("decimal-cap-eq","price2",[V.dec(20,1)],null,"ok");
 await expect("ne-type-mismatch","ne_tool",[V.num(1)],null,"guard_failed");
 await expect("ne-string-ok","ne_tool",[V.str("draft")],null,"ok");
 await expect("ne-string-eq","ne_tool",[V.str("live")],null,"guard_failed");
-// Round-3: exact rational Logos (1/3), den=0 refusal, stale snapshot,
-// approval expiry bound, per-cap rate refund on approval refusal.
+await expect("ne-string-length-mismatch","ne_tool",
+  [[3,0,false,H("live"),5,0,1]],null,"ok");
+// integer param: non-integral decimal/rational bad_args, integral ok
+await expect("int-rational-nonintegral","int_tool",[V.rat(3,2)],null,"bad_args");
+await expect("int-decimal-nonintegral","int_tool",[V.dec(15,1)],null,"bad_args");
+await expect("int-rational-integral","int_tool",[V.rat(4,2)],null,"ok");
+await expect("int-decimal-integral","int_tool",[V.dec(20,1)],null,"ok");
+await expect("int-decimal-negative-scale","int_tool",[V.dec(2,-1)],null,"ok");
+await expect("int-number","int_tool",[V.num(7)],null,"ok");
+// identity-kind strictEq: identical (hash,length) passes ==, fails !=
+await expect("arr-eq-identical","arr_eq",[V.arr("a",2)],null,"ok");
+await expect("arr-eq-different","arr_eq",[V.arr("b",2)],null,"guard_failed");
+await expect("arr-eq-length-mismatch","arr_eq",[V.arr("a",3)],null,"guard_failed");
+await expect("arr-ne-identical","arr_ne",[V.arr("a",2)],null,"guard_failed");
+await expect("arr-ne-different","arr_ne",[V.arr("b",2)],null,"ok");
+await expect("obj-eq-identical","obj_eq",[V.obj("o",3)],null,"ok");
+await expect("obj-eq-different","obj_eq",[V.obj("p",3)],null,"guard_failed");
+await expect("any-eq-identical","any_eq",[V.any("x",4)],null,"ok");
+await expect("any-eq-cross-kind","any_eq",[V.obj("x",4)],null,"guard_failed");
+await expect("any-ne-identical","any_ne",[V.any("x",4)],null,"guard_failed");
+await expect("any-ne-different","any_ne",[V.any("y",4)],null,"ok");
+await expect("allow-arr-identical","allow_arr",[V.arr("b",1)],null,"ok");
+await expect("allow-arr-different","allow_arr",[V.arr("c",1)],null,"cap_exceeded");
+// non-canonical gate args are bad_args for every kind
+await expect("noncanonical-any-arg","any_eq",
+  [[6,1,false,H("any:x"),4,0,1]],null,"bad_args");
+await expect("zero-hash-object-arg","obj_eq",
+  [[5,0,false,ethers.ZeroHash,3,0,1]],null,"bad_args");
+await expect("noncanonical-string-arg","get_note",
+  [[3,1,false,H("a"),1,0,1]],null,"bad_args");
+await expect("noncanonical-bool-arg","ne_tool",
+  [[2,1,true,ethers.ZeroHash,0,0,1]],null,"bad_args");
+// string ordering fails closed even when lexicographically true
+await expect("string-ordering-fails-closed","str_order",[V.str("a")],null,"guard_failed");
+// .san read/channel approval flow
+await expect("san-read-approval","san_read",[V.str("a")],null,"approval_required");
+await approveFor("san_read",[V.str("a")]);
+await expect("san-read-approved","san_read",[V.str("a")],null,"ok");
+await expect("san-read-single-use","san_read",[V.str("a")],null,"approval_required");
+await expect("san-channel-approval","san_channel",[V.str("a")],null,"approval_required");
+await approveFor("san_channel",[V.str("a")]);
+await expect("san-channel-approved","san_channel",[V.str("a")],null,"ok");
+await expect("san-channel-each-time-consumes","san_channel",[V.str("a")],null,"approval_required");
+// rate refund: approval refusal refunds the reserved slot
+await expect("rate-refund-approval-first","rate_write",[V.str("a")],null,"approval_required");
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-refund-slot-reused","rate_write",[V.str("a")],null,"ok");
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-slot-kept-after-ok","rate_write",[V.str("a")],null,"cap_exceeded");
+// exact rational Logos (1/3), den=0 refusal
 await register("logos_tool",0,[P("v",8,true)],
-  [[0,false,3,0,0,V.rat(2,3),[]]],[[0,0,1,[],0,2,0]],
+  [G(0,3,V.rat(2,3))],[[0,0,1,[],0,2,0]],
   false,false,[],ethers.ZeroHash);
 await expect("rational-eq-third","logos_tool",[V.rat(1,3)],null,"ok");
 await expect("rational-half-cap-eq","logos_tool",[V.rat(1,2)],null,"ok");
 await expect("rational-den-zero","logos_tool",[V.rat(1,0)],null,"bad_args");
 await expect("rational-cap-over","logos_tool",[V.rat(2,3)],null,"cap_exceeded");
-// stale snapshot: prepared version ahead of stored state
-{
-  total++;
-  const [, code] = await call("gateWithStateVersion",
-    [H("move_value"),[V.str("a"),V.num(50)],ethers.ZeroHash,999], agent);
-  if (code === "stale_snapshot") pass++;
-  else console.error(`FAIL stale-snapshot: got ${code}`);
+// stale snapshot: exact-current, single-use per tool/version
+await expectVersion("stale-old-version","stale_tool",[V.str("a")],0,"stale_snapshot");
+await expectVersion("stale-future-version","stale_tool",[V.str("a")],999,"stale_snapshot");
+await expectVersion("stale-exact-current","stale_tool",[V.str("a")],1,"ok");
+await expectVersion("stale-replay-consumed","stale_tool",[V.str("a")],1,"stale_snapshot");
+await expectVersion("stale-other-tool-same-version","stale_tool2",[V.str("a")],1,"ok");
+await expectVersion("stale-bad-type-first","stale_tool3",[V.num(1)],999,"bad_args");
+await expectVersion("stale-not-consumed-by-bad-args","stale_tool3",[V.str("a")],1,"ok");
+// guard/approval refusals do not consume the prepared version
+await expectVersion("stale-guard-refusal","move_value",
+  [V.str("a"),V.num(150)],1,"guard_failed");
+await expectVersion("stale-approval-refusal","move_value",vals,1,"approval_required");
+await approveFor("move_value",vals);
+await expectVersion("stale-retry-after-approval","move_value",vals,1,"ok");
+await expectVersion("stale-consumed-after-run","move_value",vals,1,"stale_snapshot");
+// advancing state: yesterday's version is stale, current works
+await call("updateState",[[V.num(100)]]); // stateVersion = 2
+await expectVersion("stale-superseded-version","stale_tool",[V.str("a")],1,"stale_snapshot");
+await expectVersion("stale-new-current","stale_tool",[V.str("a")],2,"ok");
+// approval ttl / unknown tool revert with reasons
+await expectRevert("approve-ttl-zero-reverts","approve",
+  [H("move_value"),ahAgent,agent.toString(),0],"approval ttl bounds");
+await expectRevert("approve-unknown-tool-reverts","approve",
+  [H("nope"),ahAgent,agent.toString(),10],"unknown tool");
+await expectRevert("approve-no-approval-tool-reverts","approve",
+  [H("get_note"),ahAgent,agent.toString(),10],"tool needs no approval");
+// --- block/time expiry: state age, rate window, approval ttl ---
+blockNumber = 6n; // state last written at block 0, maxStateAgeBlocks=5
+await expect("aged-expired-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
+await call("updateState",[[V.num(100)]]); // fresh at block 6
+await expect("aged-fresh-again","aged_tool",[V.str("a")],null,"ok");
+blockNumber = 7n; blockTimestamp += 3601n; // rate_write hit aged out
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-window-expired","rate_write",[V.str("a")],null,"ok");
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-window-live-again","rate_write",[V.str("a")],null,"cap_exceeded");
+blockTimestamp += 3600n; // boundary hit expires (hit+window == now)
+await approveFor("rate_write",[V.str("a")]);
+await expect("rate-boundary-expires","rate_write",[V.str("a")],null,"ok");
+{ // approval ttl is in blocks: approve ttl=2 at block 7, use at 10
+  const ah = (await call("deriveArgsHash",
+    [H("san_read"),agent.toString(),[V.str("a")]]))[0];
+  await call("approve",[H("san_read"),ah,agent.toString(),2]);
+  blockNumber = 10n;
+  await expect("approval-expired-by-block","san_read",[V.str("a")],null,
+    "approval_required");
 }
-// approval ttl bounds revert
-check("approve-ttl-zero-reverts",
-  await callFails("approve",[H("move_value"),ahAgent,agent.toString(),0]));
-check("approve-unknown-tool-reverts",
-  await callFails("approve",[H("nope"),ahAgent,agent.toString(),10]));
 const seq=await call("auditSeq",[]);
 console.log(`solidity: ${pass}/${total} checks ok, auditSeq=${seq[0]}`);
 if (pass!==total) process.exit(1);
