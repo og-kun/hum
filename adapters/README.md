@@ -70,9 +70,9 @@ regenerates them and asserts every expected code against the Python
 simulator, so the vectors cannot drift from Python silently.
 
 - Ruby: `ruby ruby/test_hum.rb` → 28/28 + block/audit checks.
-  (Verified under Ruby 3.4 WASM; native CI still to be wired.)
+  (Verified under Ruby 3.3 WASM; native CI still to be wired.)
 - Solidity: `npm i` (in `adapters/contracts/`) then `node test_humgate.mjs` →
-  compiles with solc 0.8.26 (viaIR) and runs 110 checks on a
+  compiles with solc 0.8.26 (viaIR) and runs 133 checks on a
   local EVM covering the same decision classes, incl. approval
   single-use and audit sequence. Local only; nothing deployed.
 

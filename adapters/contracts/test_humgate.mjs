@@ -232,22 +232,24 @@ await expectRevert("agent-cannot-set-state","updateState",[[V.num(100)]],
   "state provider only",agent);
 await expect("aged-never-set-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
 await expect("aged-bad-type-before-stale","aged_tool",[V.num(1)],null,"bad_args");
-await expect("guard-no-state","move_value",[V.str("a"),V.num(50)],null,"guard_failed");
+await expect("unversioned-state-write-stale","move_value",[V.str("a"),V.num(50)],null,"stale_snapshot");
+await expectVersion("guard-no-state","move_value",[V.str("a"),V.num(50)],0,"guard_failed");
 await call("setStateProvider",[owner.toString()]);
 await call("updateState",[[V.num(100)]]); // stateVersion = 1
-await expect("aged-within-age-ok","aged_tool",[V.str("a")],null,"ok");
+await expectVersion("aged-within-age-ok","aged_tool",[V.str("a")],1,"ok");
 await expect("unknown","nope",[],null,"unknown_tool");
 await expect("bad-type","move_value",[V.str("a"),V.str("50")],null,"bad_args");
-await expect("guard-state","move_value",[V.str("a"),V.num(150)],null,"guard_failed");
-await expect("approval","move_value",[V.str("a"),V.num(50)],null,"approval_required");
+await expectVersion("guard-state","move_value",[V.str("a"),V.num(150)],1,"guard_failed");
+await expectVersion("approval","move_value",[V.str("a"),V.num(50)],1,"approval_required");
 // derived argsHash binds caller: approve for owner, agent still refused
 const vals=[V.str("a"),V.num(50)];
 const ahAgent=(await call("deriveArgsHash",[H("move_value"),agent.toString(),vals]))[0];
 await call("approve",[H("move_value"),ahAgent,owner.toString(),100]);
-await expect("approval-wrong-caller","move_value",vals,null,"approval_required");
+await expectVersion("approval-wrong-caller","move_value",vals,1,"approval_required");
 await call("approve",[H("move_value"),ahAgent,agent.toString(),100]);
-await expect("approved","move_value",vals,null,"ok");
-await expect("approval-single-use","move_value",vals,null,"approval_required");
+await expectVersion("approved","move_value",vals,1,"ok");
+await call("updateState",[[V.num(100)]]); // stateVersion = 2
+await expectVersion("approval-single-use","move_value",vals,2,"approval_required");
 await expect("mode-guard","write_note",[V.str("t"),V.str("b"),V.str("draft")],null,"guard_failed");
 await expect("cap-body","write_note",[V.str("t"),V.str("x".repeat(70000)),V.str("live")],null,"cap_exceeded");
 const wvals=[V.str("t"),V.str("b"),V.str("live")];
@@ -347,22 +349,22 @@ await expect("rational-cap-over","logos_tool",[V.rat(2,3)],null,"cap_exceeded");
 // stale snapshot: exact-current, single-use per tool/version
 await expectVersion("stale-old-version","stale_tool",[V.str("a")],0,"stale_snapshot");
 await expectVersion("stale-future-version","stale_tool",[V.str("a")],999,"stale_snapshot");
-await expectVersion("stale-exact-current","stale_tool",[V.str("a")],1,"ok");
-await expectVersion("stale-replay-consumed","stale_tool",[V.str("a")],1,"stale_snapshot");
-await expectVersion("stale-other-tool-same-version","stale_tool2",[V.str("a")],1,"ok");
+await expectVersion("stale-exact-current","stale_tool",[V.str("a")],2,"ok");
+await expectVersion("stale-replay-consumed","stale_tool",[V.str("a")],2,"stale_snapshot");
+await expectVersion("stale-other-tool-same-version","stale_tool2",[V.str("a")],2,"ok");
 await expectVersion("stale-bad-type-first","stale_tool3",[V.num(1)],999,"bad_args");
-await expectVersion("stale-not-consumed-by-bad-args","stale_tool3",[V.str("a")],1,"ok");
+await expectVersion("stale-not-consumed-by-bad-args","stale_tool3",[V.str("a")],2,"ok");
 // guard/approval refusals do not consume the prepared version
 await expectVersion("stale-guard-refusal","move_value",
-  [V.str("a"),V.num(150)],1,"guard_failed");
-await expectVersion("stale-approval-refusal","move_value",vals,1,"approval_required");
+  [V.str("a"),V.num(150)],2,"guard_failed");
+await expectVersion("stale-approval-refusal","move_value",vals,2,"approval_required");
 await approveFor("move_value",vals);
-await expectVersion("stale-retry-after-approval","move_value",vals,1,"ok");
-await expectVersion("stale-consumed-after-run","move_value",vals,1,"stale_snapshot");
+await expectVersion("stale-retry-after-approval","move_value",vals,2,"ok");
+await expectVersion("stale-consumed-after-run","move_value",vals,2,"stale_snapshot");
 // advancing state: yesterday's version is stale, current works
-await call("updateState",[[V.num(100)]]); // stateVersion = 2
-await expectVersion("stale-superseded-version","stale_tool",[V.str("a")],1,"stale_snapshot");
-await expectVersion("stale-new-current","stale_tool",[V.str("a")],2,"ok");
+await call("updateState",[[V.num(100)]]); // stateVersion = 3
+await expectVersion("stale-superseded-version","stale_tool",[V.str("a")],2,"stale_snapshot");
+await expectVersion("stale-new-current","stale_tool",[V.str("a")],3,"ok");
 // approval ttl / unknown tool revert with reasons
 await expectRevert("approve-ttl-zero-reverts","approve",
   [H("move_value"),ahAgent,agent.toString(),0],"approval ttl bounds");
@@ -374,7 +376,7 @@ await expectRevert("approve-no-approval-tool-reverts","approve",
 blockNumber = 6n; // state last written at block 0, maxStateAgeBlocks=5
 await expect("aged-expired-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
 await call("updateState",[[V.num(100)]]); // fresh at block 6
-await expect("aged-fresh-again","aged_tool",[V.str("a")],null,"ok");
+await expectVersion("aged-fresh-again","aged_tool",[V.str("a")],4,"ok");
 blockNumber = 7n; blockTimestamp += 3601n; // rate_write hit aged out
 await approveFor("rate_write",[V.str("a")]);
 await expect("rate-window-expired","rate_write",[V.str("a")],null,"ok");

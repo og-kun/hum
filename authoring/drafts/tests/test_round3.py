@@ -82,7 +82,7 @@ class AuthFromPolicy(unittest.TestCase):
                             policy=d, authority=auth)
         # No effect= parameter exists; write without grant refuses.
         self.assertEqual(gate.prepare("move_value", {"amount": 1},
-                                      {"quota": 9})[1],
+                                      {"quota": 9}, state_version=1)[1],
                          "approval_required")
         with self.assertRaises(TypeError):
             gate.prepare("move_value", {"amount": 1}, {"quota": 9},
@@ -92,7 +92,7 @@ class AuthFromPolicy(unittest.TestCase):
         grant = auth.issue(d, "move_value", {"amount": 1}, "alice")
         self.assertEqual(gate.prepare(
             "move_value", {"amount": 1}, {"quota": 9}, approval=grant,
-            manifest_hash="f" * 64)[1], "approval_args_mismatch")
+            manifest_hash="f" * 64, state_version=1)[1], "approval_args_mismatch")
 
     def test_write_without_policy_binding_fails_closed(self):
         d = doc()
@@ -145,13 +145,13 @@ class StaleSnapshotExpiry(unittest.TestCase):
         d, auth, gate = self.gate(clock, ttl=100)
         grant = auth.issue(d, "move_value", {"amount": 1}, "alice")
         tok, _ = gate.prepare("move_value", {"amount": 1},
-                              {"quota": 9}, approval=grant)
+                              {"quota": 9}, approval=grant, state_version=1)
         def slow_state():
             clock.advance(101)  # token expires during refresh
             return {"quota": 9}
         ran = []
         ok, code = gate.commit(tok, "move_value", {"amount": 1},
-                               slow_state, lambda: ran.append(1))
+                               slow_state, lambda: ran.append(1), state_version=1)
         self.assertEqual((ok, code), (False, "approval_expired"))
         self.assertEqual(ran, [])
 

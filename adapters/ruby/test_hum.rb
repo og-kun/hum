@@ -20,7 +20,8 @@ data["cases"].each do |c|
     end
   end
   ok, code, _msg = gate.call(c["tool"], c["args"], approval: grant,
-                             outcome_error: c["outcome_error"], state: c["state"])
+                             outcome_error: c["outcome_error"], state: c["state"],
+                             state_version: 1)
   unless ok == c["expected_ok"] && code == c["expected_code"] && gate.audit.valid_chain?
     failures << "#{c['name']}: got [#{ok}, #{code}], want [#{c['expected_ok']}, #{c['expected_code']}]"
   end
@@ -531,5 +532,44 @@ if r5.empty?
   puts "ruby round5: binding/register/absent-cap/shape/delegate/snapshot ok"
 else
   r5.each { |f| puts "FAIL #{f}" }
+  exit 1
+end
+
+# Round 6: state-dependent writes require a fresh state_version;
+# one snapshot version spends at most once (100 -> 40 -> never -20).
+r6 = []
+check6 = ->(name, cond) { r6 << name unless cond }
+doc = { "tools" => [mk_tool.call("move_value", "write",
+                                 [mk_param.call("amount", "integer")])],
+        "policy" => { "move_value" => {
+          "approval" => "exact-args single-use",
+          "guards" => [{ "param" => "amount", "op" => "<=",
+                         "state" => "balance" }] } } }
+auth6 = Hum::OwnerAuthority.new("owner")
+g = Hum::Gate.new(doc, authority: auth6)
+balance = 100
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state: { "balance" => balance }) { balance -= 60 }
+check6.call("unversioned state write", !ok && code == "stale_snapshot" && balance == 100)
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state: { "balance" => balance },
+                   state_version: 1) { balance -= 60 }
+check6.call("versioned state write", ok && balance == 40)
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state: { "balance" => 100 },
+                   state_version: 1) { balance -= 60 }
+check6.call("same version replay", !ok && code == "stale_snapshot" && balance == 40)
+grant = g.issue_approval("move_value", { "amount" => 60 }, "owner")
+ok, code, = g.call("move_value", { "amount" => 60 }, approval: grant,
+                   state: { "balance" => balance },
+                   state_version: 2) { balance -= 60 }
+check6.call("fresh version guard", !ok && code == "guard_failed" && balance == 40)
+if r6.empty?
+  puts "ruby round6: state-version mandatory + single-use ok"
+else
+  r6.each { |f| puts "FAIL #{f}" }
   exit 1
 end

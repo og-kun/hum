@@ -48,11 +48,11 @@ class SlowCheckExpiry(unittest.TestCase):
         g = gate(check=slow, clock=clock, ttl_ns=1000,
                  max_snapshot_age_ns=10 ** 12)
         tok, code = g.prepare("move_value", {"amount": 1},
-                              {"quota": 9}, approver="alice")
+                              {"quota": 9}, approver="alice", state_version=1)
         self.assertEqual(code, "ok")
         ran = []
         ok, code = g.commit(tok, "move_value", {"amount": 1},
-                            {"quota": 9}, lambda: ran.append(1))
+                            {"quota": 9}, lambda: ran.append(1), state_version=1)
         self.assertEqual((ok, code), (False, "approval_expired"))
         self.assertEqual(ran, [])
 
@@ -68,10 +68,10 @@ class SlowCheckExpiry(unittest.TestCase):
         g = gate(check=slow, clock=clock, ttl_ns=1000,
                  max_snapshot_age_ns=10 ** 12)
         tok, code = g.prepare("move_value", {"amount": 1},
-                              {"quota": 9}, approver="alice")
+                              {"quota": 9}, approver="alice", state_version=1)
         self.assertEqual(code, "ok")
         self.assertEqual(g.commit(tok, "move_value", {"amount": 1},
-                                  {"quota": 9}, lambda: "ran"),
+                                  {"quota": 9}, lambda: "ran", state_version=1),
                          (True, "ran"))
 
 
@@ -84,7 +84,7 @@ class PolicyMutation(unittest.TestCase):
         except Exception:
             pass  # frozen surface is also acceptable
         self.assertEqual(g.prepare("move_value", {"amount": 1},
-                                   {"quota": 9})[1],
+                                   {"quota": 9}, state_version=1)[1],
                          "approval_required")
 
     def test_source_doc_nested_mutation_cannot_downgrade(self):
@@ -93,10 +93,10 @@ class PolicyMutation(unittest.TestCase):
         d["policy"]["move_value"]["approval"] = None
         d["tools"][2]["effect"] = "read"
         self.assertEqual(g.prepare("move_value", {"amount": 1},
-                                   {"quota": 9})[1],
+                                   {"quota": 9}, state_version=1)[1],
                          "approval_required")
         tok, code = g.prepare("move_value", {"amount": 1},
-                              {"quota": 9}, approver="alice")
+                              {"quota": 9}, approver="alice", state_version=1)
         self.assertEqual(code, "ok")
 
     def test_check_cannot_mutate_approved_args(self):
@@ -108,9 +108,9 @@ class PolicyMutation(unittest.TestCase):
             return None
         g = gate(check=mut)
         tok, _ = g.prepare("move_value", args, {"quota": 9},
-                           approver="alice")
+                           approver="alice", state_version=1)
         ok, result = g.commit(tok, "move_value", args, {"quota": 9},
-                              lambda: args["amount"])
+                              lambda: args["amount"], state_version=1)
         self.assertEqual((ok, result), (True, 1))
         self.assertEqual(args, {"amount": 1})
 
@@ -347,12 +347,12 @@ class TransportBinding(unittest.TestCase):
         g = gate(transport_verify=verify)
         self.assertEqual(g.prepare("move_value", {"amount": 1},
                                    {"quota": 9},
-                                   approver="alice")[1], "ok")
+                                   approver="alice", state_version=1)[1], "ok")
         self.assertEqual(seen, [("alice", "move_value")])
         g2 = gate(transport_verify=lambda who, t, h: False)
         self.assertEqual(g2.prepare("move_value", {"amount": 1},
                                     {"quota": 9},
-                                    approver="alice")[1],
+                                    approver="alice", state_version=1)[1],
                          "approval_required")
 
     def test_grant_bearer_bound_to_approver_transport(self):
@@ -363,11 +363,11 @@ class TransportBinding(unittest.TestCase):
         # Bearer without the authenticated approver session refuses
         # and does not consume the grant.
         self.assertEqual(g.prepare("move_value", {"amount": 1},
-                                   {"quota": 9}, approval=grant)[1],
+                                   {"quota": 9}, approval=grant, state_version=1)[1],
                          "approval_required")
         tok, code = g.prepare("move_value", {"amount": 1},
                               {"quota": 9}, approval=grant,
-                              approver="alice")
+                              approver="alice", state_version=1)
         self.assertEqual(code, "ok")
         self.assertTrue(tok)
 

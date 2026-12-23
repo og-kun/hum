@@ -46,8 +46,15 @@ DurableRateCounter persists calls-cap windows across restarts in an
 HMAC-bound store, fail-closed on corruption or wall-clock rewind. Unknown tool, missing policy
 entry, or a write with no approval binding refuse fail-closed.
 
-Stale snapshots: prepare records the state snapshot version and the
-monotonic time it was observed. A snapshot already older than
+Stale snapshots: a state-dependent write (write effect whose guards
+reference state.*) MUST carry an authoritative state_version at
+prepare AND commit — unversioned entry refuses stale_snapshot, so
+two approved deductions against one balance cannot both execute.
+Prepare records the state snapshot version and the
+monotonic time it was observed. A prepared token's deadline never
+exceeds the original approval grant's expiry: token TTL is capped
+at grant expiry, and an authority whose grant expiry cannot be
+authenticated refuses approval_required. A snapshot already older than
 max_snapshot_age_ns at prepare, a commit whose fresh state version is
 older than the prepared version (state went backward), a commit that
 omits the version prepare bound, or a snapshot older than the max age
@@ -522,10 +529,24 @@ def _normalize_policy(policy):
             raise ValueError("policy keys must match tool names "
                              "exactly (missing entry drops "
                              "guards/caps/approval)")
+        _rank = {None: 0, "each-time": 1, "exact-args": 2,
+                 "exact-args single-use": 3}
         for t in tools:
             entries[t["name"]] = _validate_entry(
                 t["name"], pol[t["name"]],
                 register=t.get("register"), effect=t.get("effect"))
+            # Owner default_approval floor applies to hand-built
+            # docs too, not only compiler output.
+            _e = entries[t["name"]]
+            if default_approval is not None and (
+                    _e["effect"] == "write"
+                    or _e.get("register") == ".san"):
+                if _e.get("approval") is None:
+                    _e["approval"] = default_approval
+                elif _rank[_e["approval"]] < _rank[default_approval]:
+                    raise ValueError(
+                        f"{t['name']} approval weaker than owner "
+                        "default_approval floor — downgrade refused")
         return entries, owner, _hash(policy)
     for name, entry in policy.items():
         if name == "owner":
@@ -697,6 +718,16 @@ class TwoPhaseGate:
             return None
         return _copy_exact(entry)
 
+    @staticmethod
+    def _state_dependent_write(entry):
+        if entry.get("effect") != "write":
+            return False
+        for g in entry.get("guards") or []:
+            if isinstance(g, dict) and (g.get("source") == "state"
+                                        or g.get("state") is not None):
+                return True
+        return False
+
     def _run_check(self, tool, args, state):
         """(code|None, error_code|None): check exceptions and
         malformed/reserved return codes refuse structured, never
@@ -759,6 +790,9 @@ class TwoPhaseGate:
             # No policy, no prepare: effect/approval cannot be derived,
             # and guessing "read" would let a write through unapproved.
             return refuse("unknown_tool")
+        if self._state_dependent_write(entry) \
+                and state_version is None:
+            return refuse("stale_snapshot")
         if _has_non_finite(state):
             return refuse("non_finite")
         now = self._now()
@@ -777,6 +811,7 @@ class TwoPhaseGate:
         approval_required = entry["effect"] == "write" \
             or entry.get("approval") is not None
         consume_grant = None
+        grant_expires_ns = None
         if approval_required:
             mode = entry.get("approval")
             if not mode or mode not in APPROVAL_MODES:
@@ -822,6 +857,14 @@ class TwoPhaseGate:
                         self._authority.verify_and_consume(
                             approval, tool, ah, mode,
                             manifest_hash=self._manifest_hash)
+                try:
+                    grant_expires_ns = getattr(approval, "expires_ns",
+                                               None)
+                except Exception:
+                    grant_expires_ns = None
+                if isinstance(grant_expires_ns, bool) \
+                        or not isinstance(grant_expires_ns, int):
+                    return refuse("approval_required")
             elif self._owner is not None:
                 # Harness-asserted identity (no authority): approver
                 # must be the policy owner, type-strict, from the
@@ -855,10 +898,19 @@ class TwoPhaseGate:
                 ok = False
             if not ok:
                 return refuse("approval_required")
-        # Deadline runs from mint: a slow check/verify must not
-        # consume the grant for an already-expired token.
+        # Deadline runs from mint but NEVER past the original
+        # grant expiry: a grant with 10ns left cannot mint a
+        # 100ns token that executes after the approval died.
+        ttl_ns = self._ttl_ns
+        if grant_expires_ns is not None:
+            now_mint = self._now()
+            if now_mint is None:
+                return refuse("clock_rewind")
+            ttl_ns = min(ttl_ns, grant_expires_ns - now_mint)
+            if ttl_ns <= 0:
+                return refuse("approval_expired")
         try:
-            deadline = Deadline(self._clock, self._ttl_ns)
+            deadline = Deadline(self._clock, ttl_ns)
         except (ValueError, TypeError, AttributeError):
             return refuse("clock_rewind")
         with self._lock:
@@ -938,6 +990,9 @@ class TwoPhaseGate:
             # Policy changed under the token: the approval was for a
             # different policy than the one now in force.
             return refuse("approval_args_mismatch", consume=True)
+        if self._state_dependent_write(entry) and (
+                rec["state_version"] is None or state_version is None):
+            return refuse("stale_snapshot")
         if rec["state_version"] is not None:
             if state_version is None or isinstance(state_version, bool) \
                     or not isinstance(state_version, int) \
@@ -952,7 +1007,8 @@ class TwoPhaseGate:
         # not both commit against it: once a version has been
         # committed (reserved before execute), that snapshot (or
         # older) is stale for every later commit.
-        if state_version is not None \
+        if self._state_dependent_write(entry) \
+                and state_version is not None \
                 and self._last_committed_version is not None \
                 and state_version <= self._last_committed_version:
             return refuse("stale_snapshot")
@@ -994,7 +1050,8 @@ class TwoPhaseGate:
         entry_after = self._policy_for(tool)
         if entry_after is None or _hash(entry_after) != rec["policy_hash"]:
             return refuse("approval_args_mismatch", consume=True)
-        if state_version is not None \
+        if self._state_dependent_write(entry) \
+                and state_version is not None \
                 and self._last_committed_version is not None \
                 and state_version <= self._last_committed_version:
             return refuse("stale_snapshot")
@@ -1005,10 +1062,26 @@ class TwoPhaseGate:
             if rec["used"]:
                 return refuse("approval_replayed")
             rec["used"] = True
-        if state_version is not None:
+        if state_version is not None \
+                and self._state_dependent_write(entry):
+            # Only state-dependent writes claim versions: an
+            # unauthenticated read committing a huge version must
+            # not poison the namespace for legitimate writes.
             self._last_committed_version = state_version
         try:
-            result = execute()
+            # Hand execute() the gate's validated args copy when it
+            # accepts an argument, so what runs is what was
+            # approved — not a caller dict mutated after prepare.
+            try:
+                import inspect as _inspect
+                _n = len([q for q in _inspect.signature(
+                    execute).parameters.values()
+                    if q.kind in (q.POSITIONAL_ONLY,
+                                  q.POSITIONAL_OR_KEYWORD)])
+            except (TypeError, ValueError):
+                _n = 0
+            result = execute(_copy_exact(args)) if _n >= 1 \
+                else execute()
         except Exception:
             self._audit.record("commit", tool, "execution_failed", ah)
             return False, "execution_failed"

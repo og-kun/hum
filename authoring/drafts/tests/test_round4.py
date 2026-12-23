@@ -45,12 +45,12 @@ class AuthorityOnlyGrants(unittest.TestCase):
                    {"approval": True}, {}):
             self.assertEqual(
                 gate.prepare("move_value", {"amount": 1},
-                             {"quota": 9}, **kw)[1],
+                             {"quota": 9}, **kw, state_version=1)[1],
                 "approval_required")
         grant = auth.issue(d, "move_value", {"amount": 1}, "alice")
         tok, code = gate.prepare("move_value", {"amount": 1},
                                  {"quota": 9}, approval=grant,
-                                 approver="mallory")
+                                 approver="mallory", state_version=1)
         self.assertEqual(code, "ok")
         self.assertTrue(tok)
 
@@ -60,10 +60,10 @@ class AuthorityOnlyGrants(unittest.TestCase):
                             policy=d)
         self.assertEqual(gate.prepare("move_value", {"amount": 1},
                                       {"quota": 9},
-                                      approver="alice")[1], "ok")
+                                      approver="alice", state_version=1)[1], "ok")
         self.assertEqual(gate.prepare("move_value", {"amount": 1},
                                       {"quota": 9},
-                                      approver=True)[1],
+                                      approver=True, state_version=1)[1],
                          "approval_required")
 
     def test_delegate_grant_works(self):
@@ -231,22 +231,22 @@ class SameSnapshotReentrancy(unittest.TestCase):
         grant = auth.issue(d, "move_value", {"amount": 1}, "alice")
         # Prepare guard failure: grant not consumed, retry works.
         self.assertEqual(gate2.prepare("move_value", {"amount": 1},
-                                       state, approval=grant)[1],
+                                       state, approval=grant, state_version=1)[1],
                          "guard_failed")
         state["ok"] = True
         tok, code = gate2.prepare("move_value", {"amount": 1}, state,
-                                  approval=grant)
+                                  approval=grant, state_version=1)
         self.assertEqual(code, "ok")
         # Commit guard failure: token not consumed, retry works.
         state["ok"] = False
         self.assertEqual(gate2.commit(tok, "move_value",
                                       {"amount": 1}, state,
-                                      lambda: 1),
+                                      lambda: 1, state_version=1),
                          (False, "guard_failed_commit"))
         state["ok"] = True
         self.assertEqual(gate2.commit(tok, "move_value",
                                       {"amount": 1}, state,
-                                      lambda: 1), (True, 1))
+                                      lambda: 1, state_version=1), (True, 1))
         # humc simulate: guard failure does not consume either.
         grant2 = auth.issue(d, "move_value", {"amount": 1}, "alice")
         self.assertEqual(humc.simulate_call(

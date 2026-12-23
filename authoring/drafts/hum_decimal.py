@@ -49,7 +49,7 @@ def _check_scale(target, what="target scale"):
     return target
 
 MODES = ("half_even", "half_up", "down", "floor", "ceil")
-_LIT = re.compile(r"^(-?)([0-9]+)(?:\.([0-9]+))?(?:d([0-9]+)(?::([a-z_]+))?)?$")
+_LIT = re.compile(r"(-?)([0-9]+)(?:\.([0-9]+))?(?:d([0-9]+)(?::([a-z_]+))?)?")
 
 def _canon(coeff, scale):
     """Canonical: coeff not divisible by 10 (any scale sign), zero is
@@ -89,7 +89,7 @@ def parse_literal(text):
                      "(NaN/inf have no decimal spelling)")
     if len(text) > 64:
         raise Refuse("decimal_inexact", "literal too long")
-    m = _LIT.match(text)
+    m = _LIT.fullmatch(text) if type(text) is str else None
     if not m: raise Refuse("decimal_inexact", f"bad decimal literal {text!r}")
     sign, whole, frac, dscale, mode = m.groups()
     frac = frac or ""

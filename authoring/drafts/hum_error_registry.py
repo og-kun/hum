@@ -163,21 +163,40 @@ def _clock_now(clock):
     return _check_ns(now, "clock.now_ns()")
 
 class Deadline:
+    MAX_TTL_NS = 1 << 62
     def __init__(self, clock, ttl_ns):
         _check_ns(ttl_ns, "ttl_ns")
         if ttl_ns < 0: raise ValueError("negative ttl")
+        if ttl_ns > self.MAX_TTL_NS:
+            raise ValueError("ttl_ns beyond sane bound — a deadline "
+                             "that never expires is not a deadline")
+        if type(clock) is not MonotonicClock:
+            raise ValueError("Deadline requires a MonotonicClock "
+                             "(exact type): a duck-typed clock can "
+                             "rewind past an unobserved expiry and "
+                             "resurrect the deadline")
         self.clock = clock
         self.issued_ns = _clock_now(clock)
+        if self.issued_ns < 0:
+            raise ValueError("clock start must be >= 0")
         self.at = self.issued_ns + ttl_ns
         self._expired = ttl_ns == 0
+        self._high = self.issued_ns  # own high-water mark: a
+        # duck-typed clock rewinding past an unobserved expiry
+        # cannot resurrect this deadline.
         self._lock = threading.Lock()
+    def _now(self):
+        now = _clock_now(self.clock)
+        if now > self._high:
+            self._high = now
+        return self._high
     def expired(self):
         # Latched: once expired, a rewound clock cannot resurrect it.
         with self._lock:
             if self._expired:
                 return True
             try:
-                now = _clock_now(self.clock)
+                now = self._now()
             except (ValueError, TypeError, AttributeError):
                 self._expired = True  # broken clock: fail closed
                 return True
@@ -187,6 +206,12 @@ class Deadline:
     def remaining_ns(self):
         if self.expired():
             return 0
-        return max(0, self.at - _clock_now(self.clock))
+        try:
+            return max(0, self.at - self._now())
+        except (ValueError, TypeError, AttributeError):
+            return 0  # broken clock: fail closed
     def age_ns(self):
-        return max(0, _clock_now(self.clock) - self.issued_ns)
+        try:
+            return max(0, self._now() - self.issued_ns)
+        except (ValueError, TypeError, AttributeError):
+            return self.at - self.issued_ns  # broken: fully aged

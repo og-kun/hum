@@ -365,6 +365,27 @@ module Hum
       unless authority.nil? || authority.is_a?(OwnerAuthority)
         raise ArgumentError, "authority must be an OwnerAuthority"
       end
+      # A stripped doc must not silently ungate: every tool needs
+      # its policy entry and every param its type in the ORIGINAL
+      # doc; complete_defaults only fills intra-entry defaults.
+      if doc["tools"].is_a?(Array) && doc["policy"].is_a?(Hash)
+        doc["tools"].each do |tool|
+          next unless tool.is_a?(Hash) && tool["name"].is_a?(String)
+          unless doc["policy"].key?(tool["name"])
+            raise ArgumentError,
+                  "policy entry missing for #{tool['name']} — " \
+                  "stripped policy refuses, never defaults open"
+          end
+          if tool["params"].is_a?(Array)
+            tool["params"].each do |param|
+              if param.is_a?(Hash) && !param.key?("type")
+                raise ArgumentError,
+                      "param type missing for #{tool['name']} — refuse"
+              end
+            end
+          end
+        end
+      end
       @doc = self.class.complete_defaults(doc)
       @manifest_hash =
         begin
@@ -379,6 +400,11 @@ module Hum
       # window, even same max) each keep an independent counter.
       @rate_hits = Hash.new { |h, k| h[k] = [] }
       @rate_mutex = Mutex.new
+      # Consumed authoritative state versions (round 6): a
+      # state-dependent write executes at most once per snapshot
+      # version, so two deductions cannot both spend one balance.
+      @consumed_state_versions = {}
+      @state_version_mutex = Mutex.new
     end
 
     # Complete policy defaults: every tool carries approval/caps/
@@ -452,7 +478,10 @@ module Hum
       raise ArgumentError, "malformed policy: #{problem}" if problem
       normalized, error = validate_args(tool, args, pol)
       raise ArgumentError, "bad_args: #{error.inspect}" if error
-      [tool, pol, normalized, @manifest_hash]
+      # Deep copies: returning live internals would let a caller
+      # delete guards from the gate's own policy by mutation.
+      [Marshal.load(Marshal.dump(tool)),
+       Marshal.load(Marshal.dump(pol)), normalized, @manifest_hash]
     end
 
     # Harness helper: mint an owner grant for an exact call (args are
@@ -497,9 +526,10 @@ module Hum
     # rate windows run on the constructor's monotonic clock only, so
     # a caller cannot move time to escape or trigger a cap.
     def call(tool_name, args, approval: nil, outcome_error: nil,
-             state: nil, now: nil, &block)
+             state: nil, now: nil, state_version: nil, &block)
       _ignored_caller_now = now
-      call_inner(tool_name, args, approval, outcome_error, state, &block)
+      call_inner(tool_name, args, approval, outcome_error, state,
+                 state_version, &block)
     rescue StandardError => e
       # Safety net: malformed policy/args/state must surface as a
       # structured refusal with an audit record, never as a crash.
@@ -516,7 +546,8 @@ module Hum
 
     private
 
-    def call_inner(tool_name, args, approval, outcome_error, state, &block)
+    def call_inner(tool_name, args, approval, outcome_error, state,
+                   state_version, &block)
       tool, lookup_problem = find_tool(tool_name)
       args_hash = safe_args_hash(args)
       if lookup_problem
@@ -575,6 +606,22 @@ module Hum
         else
           state
         end
+      state_dependent_write =
+        (tool["effect"] != "read" || tool["register"] == ".san" ||
+         !pol["approval"].nil?) &&
+        pol["guards"].any? { |g| g.is_a?(Hash) &&
+          (g["source"] == "state" || !g["state"].nil?) }
+      if state_dependent_write &&
+         (!state_version.is_a?(Integer) || state_version < 0 ||
+          @state_version_mutex.synchronize {
+            @consumed_state_versions.key?([tool_name, state_version]) })
+        @audit.record("refused", tool_name,
+                      { "code" => "stale_snapshot",
+                        "args_sha256" => args_hash, "ran" => false })
+        return [false, "stale_snapshot",
+                "#{tool_name} is a state-dependent write and needs " \
+                "a fresh authoritative state_version — not run"]
+      end
       pol["guards"].each do |guard|
         next if guard_holds?(guard, normalized, state)
         @audit.record("refused", tool_name,
@@ -742,6 +789,24 @@ module Hum
                         "args_sha256" => args_hash, "ran" => false })
         return [false, "approval_required",
                 "#{tool_name} requires owner approval (#{mode}) — not run (#{auth_reason})"]
+      end
+      if state_dependent_write
+        fresh = @state_version_mutex.synchronize do
+          if @consumed_state_versions.key?([tool_name, state_version])
+            false
+          else
+            @consumed_state_versions[[tool_name, state_version]] = true
+            true
+          end
+        end
+        unless fresh
+          refund_rate(reserved_keys, rate_now)
+          @audit.record("refused", tool_name,
+                        { "code" => "stale_snapshot",
+                          "args_sha256" => args_hash, "ran" => false })
+          return [false, "stale_snapshot",
+                  "#{tool_name} state_version already consumed — not run"]
+        end
       end
       if block
         begin

@@ -26,7 +26,11 @@ prefix that exceeds the remaining buffer. Schema-bound values verify
 against an expected (manifest_hash, tool, version) at decode time via
 decode(..., expect_schema=(hash, tool, version)) — a schema-bound
 payload for a different manifest/tool/version is schema_mismatch,
-never silently accepted.
+never silently accepted. Round-6: header identity is not payload
+validation. decode(..., schema=<tool schema>) and
+decode_for_execution() additionally validate payload semantics
+(params/types/declared errors) against the authenticated schema;
+plain decode() without schema= is identity-only, NOT execution-safe.
 Round-5: exact value types only (a str/int/list subclass with lying
 methods is not a canonical value); tool names are identifiers
 [a-z][a-z0-9_]* (no control-char/homoglyph tool identities); private
@@ -42,7 +46,8 @@ from dataclasses import dataclass
 __all__ = ["Refuse", "Decimal", "Time", "Duration", "SchemaBound",
            "ErrorValue", "Extension", "encode", "decode", "decode_v1",
            "frame", "unframe", "signing_bytes", "hash_value",
-           "manifest_hash", "verify_schema_bound", "MAX_SIZE",
+           "manifest_hash", "verify_schema_bound", "validate_payload",
+           "schema_from_doc", "decode_for_execution", "MAX_SIZE",
            "MAX_DEPTH", "MAX_NODES", "I128_MIN", "I128_MAX"]
 
 class Refuse(ValueError):
@@ -434,7 +439,8 @@ def _schema_bounds(value, out):
     return out
 
 def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
-           expect_schema=None, known_schemas=None):
+           expect_schema=None, known_schemas=None, schema=None,
+           schema_kind="call"):
     _check_version(version)
     if type(data) not in (bytes, bytearray):
         raise Refuse("binary_type", "decode input must be bytes")
@@ -476,12 +482,27 @@ def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
             raise Refuse("schema_mismatch",
                          "schema-bound value does not match expected "
                          "(manifest_hash, tool, version)")
+    if schema is not None:
+        validate_payload(schema,
+                         v.payload if type(v) is SchemaBound else v,
+                         schema_kind)
     return v
 
 def decode_v1(data, **kw): return decode(data, version=1, **kw)
 
-def frame(value, version=2):
+def frame(value, version=2, expect_schema=None, schema=None,
+          schema_kind="call"):
     _check_version(version)  # bool/float/str versions refuse, no alias
+    if expect_schema is not None:
+        exp = _check_schema_expect(expect_schema)
+        if not verify_schema_bound(value, *exp):
+            raise Refuse("schema_mismatch",
+                         "producer-side schema expectation failed "
+                         "— refusing to frame/sign unknown schema")
+    if schema is not None:
+        validate_payload(schema,
+                         value.payload if type(value) is SchemaBound
+                         else value, schema_kind)
     payload = encode(value)
     if version == 1:
         decode_v1(payload)  # refuse v2 tags anywhere, recursively
@@ -513,12 +534,190 @@ def unframe(data, known_extensions=(), max_size=MAX_SIZE,
                            max_size=max_size, expect_schema=expect_schema,
                            known_schemas=known_schemas)
 
-def signing_bytes(value, version=2):
+def signing_bytes(value, version=2, expect_schema=None, schema=None,
+                  schema_kind="call"):
     """Domain-separated signing bytes. frame() refuses v2 tags under
     v1 (recursively) and unknown versions, so the domain can never
     claim a version the payload does not satisfy."""
     _check_version(version)
     return (f".hum/binary-canonical/v{version}".encode() + b"\x00"
-            + frame(value, version=version))
-def hash_value(value, version=2):
-    return hashlib.sha256(signing_bytes(value, version)).hexdigest()
+            + frame(value, version=version,
+                    expect_schema=expect_schema, schema=schema,
+                    schema_kind=schema_kind))
+def hash_value(value, version=2, expect_schema=None, schema=None,
+               schema_kind="call"):
+    return hashlib.sha256(signing_bytes(
+        value, version, expect_schema=expect_schema, schema=schema,
+        schema_kind=schema_kind)).hexdigest()
+
+# --- Semantic schema validation (round 6) ---
+# Header identity (manifest_hash, tool, version) is NOT payload
+# validation: the hash is a public identifier, not a MAC, and any
+# payload rides under a correct header. Execution-boundary code
+# MUST validate semantics against the authenticated tool schema:
+# decode(..., schema=schema) / decode_for_execution(...) refuse
+# wrong/missing/unknown params, wrong types, undeclared errors.
+# Plain decode() without schema= is identity-only and is NOT
+# execution-safe; that limitation is stated, not implied away.
+_PARAM_TYPES = ("string", "integer", "number", "boolean", "array",
+                "object", "any", "logos", "decimal")
+
+def _plain_data(v, depth=0):
+    if depth > MAX_DEPTH:
+        raise Refuse("binary_too_deep", "payload nested too deep")
+    t = type(v)
+    if v is None or t in (bool, int, str, bytes, Decimal, Time,
+                          Duration):
+        if t is float:
+            pass
+        return
+    if t is float:
+        if not math.isfinite(v):
+            raise Refuse("non_finite", "non-finite float in payload")
+        return
+    if t is list:
+        for x in v: _plain_data(x, depth + 1)
+        return
+    if t is dict:
+        for k, x in v.items():
+            if type(k) is not str:
+                raise Refuse("bad_args", "payload keys must be strings")
+            _plain_data(x, depth + 1)
+        return
+    raise Refuse("schema_mismatch",
+                 f"nested {t.__name__} is not plain payload data "
+                 "(schema-bound/extension/error values do not ride "
+                 "inside a validated payload)")
+
+def _type_fits(v, type_name, what):
+    t = type(v)
+    ok = {
+        "any": True,
+        "integer": t is int,
+        "boolean": t is bool,
+        "string": t is str,
+        "array": t is list,
+        "object": t is dict,
+        "number": t is int or t is Decimal
+                  or (t is float and math.isfinite(v)),
+        "logos": t is int or t is Decimal,
+        "decimal": t is int or t is Decimal,
+    }.get(type_name)
+    if ok is None:
+        raise Refuse("bad_policy", f"unknown param type {type_name!r}")
+    if not ok:
+        raise Refuse("bad_args",
+                     f"{what}: value does not fit type {type_name} "
+                     "(exact types; bool is not integer, float is "
+                     "not logos/decimal)")
+
+def _schema_parts(schema):
+    if type(schema) is not dict:
+        raise Refuse("bad_policy", "schema must be a tool dict")
+    params = schema.get("params")
+    if type(params) is not list:
+        raise Refuse("bad_policy", "schema params must be a list")
+    seen = set()
+    for p in params:
+        if type(p) is not dict or type(p.get("name")) is not str \
+                or p.get("type") not in _PARAM_TYPES \
+                or type(p.get("required")) is not bool:
+            raise Refuse("bad_policy", "malformed schema param")
+        if p["name"] in seen:
+            raise Refuse("bad_policy", "duplicate schema param")
+        seen.add(p["name"])
+    returns = schema.get("returns")
+    if returns is not None and type(returns) is not str:
+        raise Refuse("bad_policy", "schema returns must be a string")
+    errors = schema.get("errors")
+    codes, declared = [], False
+    if type(errors) is dict:
+        declared = errors.get("declared", True) is True
+        codes = errors.get("codes") or []
+        if type(codes) is not list or any(
+                type(c) is not str or not _ERROR_RE.fullmatch(c)
+                for c in codes):
+            raise Refuse("bad_policy", "malformed schema error codes")
+    elif returns and "| err" in returns:
+        declared = True
+        inner = returns.split("| err", 1)[1].strip()
+        if inner.startswith("(") and inner.endswith(")"):
+            codes = [c.strip() for c in inner[1:-1].split("|")
+                     if c.strip()]
+    return params, returns, declared, codes
+
+def validate_payload(schema, payload, kind="call"):
+    """Validate a decoded payload against an authenticated tool
+    schema. kind="call": payload is the args object — exactly the
+    declared params, required present, unknown refused, exact
+    types. kind="result": payload is the return value, or an
+    ErrorValue whose code must be declared (bare `| err` allows
+    any non-reserved code; no union refuses every error).
+    Returns payload or raises Refuse. Nested SchemaBound /
+    Extension / ErrorValue inside payload data always refuse."""
+    params, returns, declared, codes = _schema_parts(schema)
+    if kind == "call":
+        if type(payload) is not dict:
+            raise Refuse("bad_args", "call payload must be an "
+                                     "args object")
+        names = {p["name"] for p in params}
+        unknown = set(payload) - names
+        if unknown:
+            raise Refuse("bad_args",
+                         f"unknown param(s) {sorted(unknown)}")
+        for p in params:
+            if p["name"] not in payload:
+                if p["required"]:
+                    raise Refuse("bad_args",
+                                 f"missing required param "
+                                 f"{p['name']}")
+                continue
+            _plain_data(payload[p["name"]])
+            _type_fits(payload[p["name"]], p["type"],
+                       f"param {p['name']}")
+        return payload
+    if kind == "result":
+        if type(payload) is ErrorValue:
+            if not declared:
+                raise Refuse("undeclared_error",
+                             "error result but tool declares no "
+                             "error union")
+            if codes and payload.code not in codes:
+                raise Refuse("undeclared_error",
+                             f"error {payload.code!r} not in "
+                             f"declared union {codes}")
+            if payload.code == "ok" or not _ERROR_RE.fullmatch(
+                    payload.code or ""):
+                raise Refuse("undeclared_error", "bad error code")
+            _plain_data(payload.detail)
+            return payload
+        _plain_data(payload)
+        base = (returns or "any").split("|")[0].strip() or "any"
+        _type_fits(payload, base, "return value")
+        return payload
+    raise Refuse("bad_args", f"unknown payload kind {kind!r}")
+
+def schema_from_doc(doc, tool_name):
+    """Authenticated schema for one tool from a compiled doc:
+    params/returns from the tool, error union from policy."""
+    if type(doc) is not dict or type(doc.get("tools")) is not list:
+        raise Refuse("bad_policy", "doc must be a compiled dict")
+    matches = [t for t in doc["tools"]
+               if type(t) is dict and t.get("name") == tool_name]
+    if len(matches) != 1:
+        raise Refuse("unknown_tool", f"tool {tool_name!r} not "
+                                     "uniquely in doc")
+    tool = matches[0]
+    pol = (doc.get("policy") or {}).get(tool_name) or {}
+    return {"params": tool.get("params") or [],
+            "returns": tool.get("returns"),
+            "errors": pol.get("errors")}
+
+def decode_for_execution(data, schema, kind="call", **kw):
+    """Execution-boundary decode: header identity AND semantic
+    payload validation. This is the only decode whose success
+    means 'args/result fit the authenticated schema'."""
+    v = decode(data, **kw)
+    payload = v.payload if type(v) is SchemaBound else v
+    validate_payload(schema, payload, kind)
+    return v

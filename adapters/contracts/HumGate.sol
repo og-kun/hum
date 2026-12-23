@@ -23,7 +23,12 @@
 // a tool may bound state staleness in blocks (maxStateAgeBlocks —
 // if set and state was never written, the call refuses
 // stale_snapshot rather than treating "never" as fresh) and
-// gateWithStateVersion requires the prepared version to be EXACTLY
+// A state-dependent WRITE (write effect whose guards read state,
+// or with maxStateAgeBlocks) may ONLY enter through the versioned
+// entry points: plain gate()/gateWithErrorCode() refuse it
+// stale_snapshot, so two approved deductions against one balance
+// cannot both run unversioned. gateWithStateVersion requires the
+// prepared version to be EXACTLY
 // the current stateVersion (older and newer both refuse) and
 // consumes that (tool, version) pair single-use once a call actually
 // runs (allowed / declared err / undeclared_error); refusals before
@@ -248,6 +253,15 @@ contract HumGate {
     ) external onlyOwner {
         require(h.effect <= EFFECT_CHANNEL, "bad effect");
         require(h.registerKind <= REGISTER_HUM, "bad register");
+        // Register declares the effect (.kun read, .chan channel):
+        // a mismatch is a downgrade and cannot register. .san is
+        // approval-bound whatever its effect; .hum composes.
+        if (h.registerKind == REGISTER_KUN)
+            require(h.effect == EFFECT_READ,
+                    ".kun register means read effect");
+        if (h.registerKind == REGISTER_CHAN)
+            require(h.effect == EFFECT_CHANNEL,
+                    ".chan register means channel effect");
         // Auth from policy, same derivation as Python/Ruby
         // (_approval_required): write effect OR .san register
         // requires an approval mode — a .san read/channel is gated
@@ -274,6 +288,9 @@ contract HumGate {
         if (h.anyError)
             require(errorCodes.length == 0,
                     "bare err takes no error codes");
+        if (h.hasErrors && !h.anyError)
+            require(errorCodes.length > 0,
+                    "declared errors need codes or bare err");
         for (uint256 i = 0; i < errorCodes.length; i++)
             require(errorCodes[i] != bytes32(0),
                     "error code hash must be nonzero");
@@ -878,6 +895,15 @@ contract HumGate {
                      preparedStateVersion, true);
     }
 
+    function _stateDependent(Tool storage t) internal view returns (bool) {
+        if (t.maxStateAgeBlocks > 0) return true;
+        for (uint256 i = 0; i < t.guards.length; i++) {
+            if (t.guards[i].sourceState || t.guards[i].rhsKind == 1)
+                return true;
+        }
+        return false;
+    }
+
     function _gate(
         bytes32 toolId,
         Value[] calldata values,
@@ -934,6 +960,13 @@ contract HumGate {
         // never existed) and unconsumed for this tool; a declared
         // maxStateAgeBlocks refuses never-written state outright.
         bytes32 versionKey = keccak256(abi.encode(toolId, stateVersion));
+        if (!checkStateVersion && _stateDependent(t)
+                && (t.effect != EFFECT_READ
+                    || t.approvalMode != APPROVAL_NONE
+                    || t.maxStateAgeBlocks > 0)) {
+            _audit(toolId, "stale_snapshot", argsHash);
+            return (false, "stale_snapshot");
+        }
         if (checkStateVersion
                 && (preparedStateVersion != stateVersion
                     || stateVersionConsumed[versionKey])) {
