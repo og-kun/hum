@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "og-hum"
-version = "2.1.0"
+version = "3.7.0"
 description = "Hum: synthetic-first harness language for machine-to-machine conversation"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.9"
@@ -56,10 +56,10 @@ hum = "hum:main"
 
 [project.urls]
 Homepage = "https://oginterwebs.com"
-Repository = "https://github.com/interwebs-san/hum"
-Documentation = "https://github.com/interwebs-san/hum/blob/main/docs/index.md"
-Changelog = "https://github.com/interwebs-san/hum/blob/main/CHANGELOG.md"
-Issues = "https://github.com/interwebs-san/hum/issues"
+Repository = "https://github.com/og-kun/hum"
+Documentation = "https://github.com/og-kun/hum/blob/main/docs/index.md"
+Changelog = "https://github.com/og-kun/hum/blob/main/CHANGELOG.md"
+Issues = "https://github.com/og-kun/hum/issues"
 
 [tool.setuptools]
 # Flat single-file modules (no package directory). Keep this list in
@@ -75,15 +75,23 @@ py-modules = [
     "hum_compile",
     "hum_conformance",
     "hum_crypto",
+    "hum_deploy",
     "hum_errors",
+    "hum_evolve",
     "hum_fuzz",
     "hum_grammar",
+    "hum_harness",
     "hum_harness2",
     "hum_identity",
+    "hum_infras",
+    "hum_ir",
     "hum_limits",
+    "hum_mcp",
     "hum_migrate",
     "hum_observability",
     "hum_rosetta",
+    "hum_routing",
+    "hum_sandbox",
     "hum_schema",
     "hum_session",
 ]
@@ -95,6 +103,7 @@ py-modules = [
 [tool.setuptools.data-files]
 "share/og-hum/grammar" = ["grammar/hum.gbnf"]
 "share/og-hum" = ["sbom.spdx.json"]
+"share/og-hum/deploy" = ["deploy/Dockerfile", "deploy/hum.service", "deploy/com.oginterwebs.hum.plist"]
 "share/og-hum/conformance" = ["conformance/vectors.json", "conformance/profile-core.json"]
 "share/og-hum/schema" = ["schema/*.json"]
 "share/og-hum/fuzz_corpus/envelope" = ["fuzz_corpus/envelope/*.json"]
@@ -102,13 +111,18 @@ py-modules = [
 "share/og-hum/fuzz_corpus/session_hello" = ["fuzz_corpus/session_hello/*.json"]
 "share/og-hum/fuzz_corpus/sealed" = ["fuzz_corpus/sealed/*.json"]
 "share/og-hum/fuzz_corpus/bundle" = ["fuzz_corpus/bundle/*.json"]
-"share/og-hum/fuzz_corpus/rosetta" = ["fuzz_corpus/rosetta/*.bin"]
+"share/og-hum/fuzz_corpus/rosetta" = ["fuzz_corpus/rosetta/*.b64"]
 "share/og-hum/fuzz_corpus/capability" = ["fuzz_corpus/capability/*.json"]
-"share/og-hum/fuzz_corpus/binary" = ["fuzz_corpus/binary/*.bin"]
+"share/og-hum/fuzz_corpus/binary" = ["fuzz_corpus/binary/*.b64"]
 "share/og-hum/fuzz_corpus/algorithm_offer" = ["fuzz_corpus/algorithm_offer/*.json"]
 "share/og-hum/sdk/typescript" = ["sdk/typescript/hum.ts", "sdk/typescript/hum-binary.ts"]
 "share/og-hum/sdk/go" = ["sdk/go/humbinary.go", "sdk/go/go.mod"]
 "share/og-hum/sdk/rust" = ["sdk/rust/hum_binary.rs"]
+"share/og-hum/sdk/cpp" = ["sdk/cpp/hum_binary.hpp"]
+"share/og-hum/sdk/c" = ["sdk/c/hum_binary.h"]
+"share/og-hum/sdk/ruby" = ["sdk/ruby/hum_binary.rb"]
+"share/og-hum/sdk/wasm" = ["sdk/wasm/Cargo.toml", "sdk/wasm/Cargo.lock", "sdk/wasm/README.md", "sdk/wasm/build.sh", "sdk/wasm/verify.mjs"]
+"share/og-hum/sdk/wasm/src" = ["sdk/wasm/src/lib.rs"]
 "share/og-hum/docs" = [
     "docs/index.md",
     "docs/E2E.md",
@@ -121,4 +135,43 @@ py-modules = [
     "RUNBOOK.md",
     "PROFILE-CORE.md",
     "CHECKLIST-AUDIT-v2.0.md",
+    "CHECKLIST-AUDIT-v2.2.md",
+    "CHECKLIST-AUDIT-v2.3.md",
+    "SPEC-v2.3-pq-negotiation.md",
+    "SPEC-v2.2-routing.md",
+    "docs/SANDBOX.md",
+    "docs/CODEGEN-IR.md",
+    "docs/HTML.md",
+    "docs/INFRAS.md",
+    "SPEC-v2.6-poly-verbiage.md",
+    "SPEC-v2.7-infras.md",
+    "SPEC-v2.8-compiled-binary.md",
+    "SPEC-v2.9-efficiency-verification.md",
+    "CHECKLIST-AUDIT-v2.6.md",
+    "CHECKLIST-AUDIT-v2.7.md",
+    "CHECKLIST-AUDIT-v2.8.md",
+    "CHECKLIST-AUDIT-v2.9.md",
+    "SPEC-v3.0.md",
+    "CHECKLIST-AUDIT-v3.0.md",
+    "CHECKLIST-AUDIT-v3.1.md",
+    "CHECKLIST-AUDIT-v3.2.md",
+    "CHECKLIST-AUDIT-v3.3.md",
+    "CHECKLIST-AUDIT-v3.4.md",
+    "CHECKLIST-AUDIT-v3.5.md",
+    "CHECKLIST-AUDIT-v3.6.md",
+    "CHECKLIST-AUDIT-v3.7.md",
+    "SPEC-v3.2-harness.md",
+    "SPEC-v3.3-evolve.md",
+    "SPEC-v3.4-deploy.md",
+    "SPEC-v3.5-languages.md",
+    "SPEC-v3.6-languages.md",
+    "SPEC-v3.7-languages.md",
+    "docs/LANGUAGES.md",
+    "docs/DEPLOY.md",
+    "docs/HARNESS.md",
+    "docs/EVOLVE.md",
+    "docs/INTEROP.md",
+    "docs/FUZZING.md",
+    "docs/HARNESS2.md",
+    "docs/REGISTERS.md",
 ]
