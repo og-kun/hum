@@ -391,6 +391,67 @@ await expect("rate-boundary-expires","rate_write",[V.str("a")],null,"ok");
   await expect("approval-expired-by-block","san_read",[V.str("a")],null,
     "approval_required");
 }
+// --- round-5: absent capped param, canonical registration,
+// numeric cross-kind defaults, state-age underflow ---
+await register("opt_cap",0,[P("id",3,true),P("limit",1,false)],[],
+  [capMax(1,10)],false,false,[],ethers.ZeroHash);
+await expect("absent-capped-param","opt_cap",[V.str("a"),V.missing],null,"cap_exceeded");
+await expect("capped-param-present-ok","opt_cap",[V.str("a"),V.num(5)],null,"ok");
+await expect("capped-param-over","opt_cap",[V.str("a"),V.num(11)],null,"cap_exceeded");
+await register("opt_allow",0,[P("mode",3,false)],[],
+  [capAllow(0,[V.str("live")])],false,false,[],ethers.ZeroHash);
+await expect("absent-allowlist-param","opt_allow",[V.missing],null,"cap_exceeded");
+await expect("allowlist-param-present-ok","opt_allow",[V.str("live")],null,"ok");
+// defaults validate like supplied args: numeric kinds cross
+await register("dec_def",0,[P("amount",7,false,V.num(2))],
+  [G(0,3,V.dec(25,1))],[],false,false,[],ethers.ZeroHash);
+await expect("decimal-param-integer-default","dec_def",[V.missing],null,"ok");
+await register("int_def",0,[P("n",1,false,V.dec(20,1))],[],[],
+  false,false,[],ethers.ZeroHash);
+await expect("integer-param-integral-decimal-default","int_def",[V.missing],null,"ok");
+await registerReverts("integer-default-nonintegral-reverts","default must match",
+  "evil_intdef",0,[P("n",1,false,V.dec(15,1))],[],[],false,false,[],ethers.ZeroHash);
+await registerReverts("duplicate-param-name-reverts","duplicate param",
+  "evil_dupparam",0,[P("id",3,true),P("id",3,true)],[],[],false,false,[],ethers.ZeroHash);
+await registerReverts("zero-param-name-reverts","param nameHash",
+  "evil_zeroparam",0,[[ethers.ZeroHash,3,true,false,V.missing]],[],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("anyerr-without-errors-reverts","canonical errors header",
+  "evil_anyerr",0,[P("id",3,true)],[],[],false,true,[],ethers.ZeroHash);
+await registerReverts("onerr-without-errors-reverts","canonical errors header",
+  "evil_onerr",0,[P("id",3,true)],[],[],false,false,[],H("log_skip"));
+await registerReverts("codes-without-errors-reverts","canonical errors header",
+  "evil_codes",0,[P("id",3,true)],[],[],false,false,[H("boom")],ethers.ZeroHash);
+await registerReverts("bare-err-with-codes-reverts","bare err",
+  "evil_barecodes",0,[P("id",3,true)],[],[],true,true,[H("boom")],ethers.ZeroHash);
+await registerReverts("zero-error-code-reverts","error code hash",
+  "evil_zerocode",0,[P("id",3,true)],[],[],true,false,[ethers.ZeroHash],ethers.ZeroHash);
+await registerReverts("truthy-guard-literal-reverts","truthy/in guard takes no right side",
+  "evil_truthy",0,[P("flag",2,true)],[[0,false,0,0,0,V.bool(true),[]]],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("in-guard-state-rhs-reverts","truthy/in guard takes no right side",
+  "evil_inrhs",0,[P("n",1,true)],[[0,false,7,1,0,V.missing,[V.num(1)]]],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("literal-guard-rhsidx-reverts","literal guard rhsIdx",
+  "evil_rhsidx",0,[P("n",1,true)],[[0,false,1,0,3,V.num(1),[]]],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("state-guard-literal-reverts","state/args guard literal",
+  "evil_statelit",0,[P("n",1,true)],[[0,false,3,1,0,V.num(1),[]]],[],
+  false,false,[],ethers.ZeroHash);
+await registerReverts("state-rhs-idx-oob-reverts","rhs state idx bound",
+  "evil_stateidx",0,[P("n",1,true)],[[0,false,3,1,200,V.missing,[]]],[],
+  false,false,[],ethers.ZeroHash);
+{ // toolId zero: header check fires before the policyHash check
+  const args = await regArgs("evil_zerotool",0,[P("id",3,true)],[],[],
+    false,false,[],ethers.ZeroHash);
+  args[0][0] = ethers.ZeroHash;
+  await expectRevert("zero-tool-id-reverts","registerTool",args,
+    "toolId required");
+}
+// stateBlock (6) ahead of block.number: structured stale, no panic
+blockNumber = 5n;
+await expect("aged-stateblock-ahead-stale","aged_tool",[V.str("a")],null,"stale_snapshot");
+blockNumber = 10n;
 const seq=await call("auditSeq",[]);
 console.log(`solidity: ${pass}/${total} checks ok, auditSeq=${seq[0]}`);
 if (pass!==total) process.exit(1);

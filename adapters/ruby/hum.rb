@@ -189,7 +189,9 @@ module Hum
     # clock_ns: monotonic nanoseconds source (injectable for tests).
     def initialize(owner_id, ttl_ns: 300_000_000_000, clock_ns: nil,
                    verify: nil)
-      raise ArgumentError, "owner_id required" if owner_id.nil? || owner_id.to_s.empty?
+      unless owner_id.is_a?(String) && !owner_id.empty?
+        raise ArgumentError, "owner_id must be a non-empty string"
+      end
       raise ArgumentError, "ttl_ns must be positive Integer" unless ttl_ns.is_a?(Integer) && ttl_ns > 0
       raise ArgumentError, "clock_ns must be callable" if !clock_ns.nil? && !clock_ns.respond_to?(:call)
       raise ArgumentError, "verify must be callable" if !verify.nil? && !verify.respond_to?(:call)
@@ -215,43 +217,48 @@ module Hum
 
     # Mint a grant for one exact call. Mode comes from the compiled
     # policy; approver must be the policy owner (authenticated by the
-    # harness transport, or by the verify callback).
+    # harness transport, or by the verify callback — a delegate the
+    # callback authenticates may approve; the MAC proves this
+    # authority minted the grant only after that authentication).
     #
-    # The doc is run through the same Gate.complete_defaults the Gate
-    # applies, so a grant minted by direct issue(raw_doc, ...) carries
-    # the same manifest hash the Gate computes for that doc — direct
-    # issue and Gate#issue_approval grants are interchangeable.
+    # Normalization is DERIVED here through the same Gate validation
+    # call() applies, never trusted from the caller: the supplied
+    # normalized_args must canonical-equal the derived form or
+    # minting refuses, so an approver who approved args X cannot be
+    # handed a grant bound to different normalized args Y. The doc
+    # goes through Gate.complete_defaults, so direct issue(raw_doc)
+    # and Gate#issue_approval grants are interchangeable.
     def issue(doc, tool_name, args, approver, normalized_args)
       raise ArgumentError, "policy document must be an object" unless doc.is_a?(Hash)
-      doc = Gate.complete_defaults(doc)
-      tools = doc["tools"]
-      raise ArgumentError, "malformed policy: tools is not an array" unless tools.is_a?(Array)
-      tool = tools.find { |t| t.is_a?(Hash) && t["name"] == tool_name }
-      raise ArgumentError, "unknown_tool #{tool_name}" unless tool
-      unless Gate::EFFECTS.include?(tool["effect"])
-        raise ArgumentError, "malformed policy: unknown effect #{tool['effect'].inspect}"
+      unless approver.is_a?(String) && !approver.empty?
+        raise ArgumentError, "approver identity required"
       end
-      policy = doc["policy"]
-      raise ArgumentError, "malformed policy: policy is not an object" unless policy.is_a?(Hash)
-      pol = policy.key?(tool_name) ? policy[tool_name] : {}
-      raise ArgumentError, "malformed policy: policy entry is not an object" unless pol.is_a?(Hash)
+      gate = Gate.new(doc)
+      tool, pol, derived, manifest_hash = gate.normalized_for(tool_name, args)
       mode = pol["approval"]
-      required = tool["effect"] == "write" || tool["register"] == ".san"
+      required = tool["effect"] == "write" || tool["register"] == ".san" ||
+                 !mode.nil?
       raise ArgumentError, "#{tool_name} needs no approval" unless required
       unless APPROVAL_MODES.include?(mode)
         raise ArgumentError, "#{tool_name} has no approval binding in policy"
       end
-      if doc["owner"] && doc["owner"] != @owner_id
+      owner = gate.doc_owner
+      if owner && owner != @owner_id
         raise ArgumentError, "authority owner does not match policy owner"
       end
-      authenticated = @verify ? @verify.call(approver, tool_name, args)
-                              : approver == @owner_id
+      authenticated =
+        begin
+          @verify ? @verify.call(approver, tool_name, args)
+                  : approver == @owner_id
+        rescue StandardError
+          false
+        end
       raise ArgumentError, "approver is not the policy owner" unless authenticated
-      unless normalized_args.is_a?(Hash)
-        raise ArgumentError, "normalized_args must be an object"
+      unless normalized_args.is_a?(Hash) &&
+             AuditLog.canonical(normalized_args) == AuditLog.canonical(derived)
+        raise ArgumentError, "normalized_args does not match derived normalization"
       end
-      ah = self.class.args_hash(normalized_args)
-      manifest_hash = Digest::SHA256.hexdigest(AuditLog.canonical(doc))
+      ah = self.class.args_hash(derived)
       nonce = SecureRandom.hex(16)
       now_ns =
         begin
@@ -268,27 +275,41 @@ module Hum
 
     # Returns [ok, reason]; consumes nonce for single-use modes.
     # Tampered grant fields refuse as "forged", never raise.
+    # Grant fields are snapshotted into locals FIRST: ApprovalGrant
+    # is a mutable Struct, and re-reading fields after the MAC
+    # check would let a racing thread swap nonce/expiry between
+    # verification and consumption (replay / expiry extension).
+    # No approver==owner check: the MAC proves this authority
+    # minted the grant, which happens only after owner-or-delegate
+    # authentication in issue().
     def verify_and_consume(grant, tool_name, args_hash, mode,
                            manifest_hash = nil)
       return [false, "not_a_grant"] unless grant.is_a?(ApprovalGrant)
-      unless grant.tool.is_a?(String) && grant.args_hash.is_a?(String) &&
-             grant.mode.is_a?(String) && grant.nonce.is_a?(String) &&
-             !grant.nonce.empty? && grant.expires_ns.is_a?(Integer) &&
-             grant.mac.is_a?(String) &&
-             (grant.manifest_hash.nil? || grant.manifest_hash.is_a?(String))
+      g_tool = grant.tool
+      g_args_hash = grant.args_hash
+      g_mode = grant.mode
+      g_approver = grant.approver
+      g_nonce = grant.nonce
+      g_expires_ns = grant.expires_ns
+      g_mac = grant.mac
+      g_manifest_hash = grant.manifest_hash
+      unless g_tool.is_a?(String) && g_args_hash.is_a?(String) &&
+             g_mode.is_a?(String) && g_approver.is_a?(String) &&
+             !g_approver.empty? && g_nonce.is_a?(String) &&
+             !g_nonce.empty? && g_expires_ns.is_a?(Integer) &&
+             g_mac.is_a?(String) && g_manifest_hash.is_a?(String)
         return [false, "forged"]
       end
-      return [false, "mode_or_tool_mismatch"] if grant.tool != tool_name || grant.mode != mode
-      return [false, "args_mismatch"] if grant.args_hash != args_hash
-      return [false, "not_owner"] if grant.approver != @owner_id
-      if !manifest_hash.nil? && grant.manifest_hash != manifest_hash
+      return [false, "mode_or_tool_mismatch"] if g_tool != tool_name || g_mode != mode
+      return [false, "args_mismatch"] if g_args_hash != args_hash
+      if !manifest_hash.nil? && g_manifest_hash != manifest_hash
         return [false, "manifest_mismatch"]
       end
-      expect = mac(grant.tool, grant.args_hash, grant.mode,
-                   grant.approver, grant.nonce, grant.expires_ns,
-                   grant.manifest_hash)
-      unless grant.mac.length == expect.length &&
-             OpenSSL.fixed_length_secure_compare(expect, grant.mac)
+      expect = mac(g_tool, g_args_hash, g_mode,
+                   g_approver, g_nonce, g_expires_ns,
+                   g_manifest_hash)
+      unless g_mac.length == expect.length &&
+             OpenSSL.fixed_length_secure_compare(expect, g_mac)
         return [false, "forged"]
       end
       now_ns =
@@ -298,11 +319,11 @@ module Hum
           nil
         end
       return [false, "clock_error"] unless now_ns.is_a?(Integer)
-      return [false, "expired"] if now_ns >= grant.expires_ns
+      return [false, "expired"] if now_ns >= g_expires_ns
       if ["exact-args single-use", "each-time"].include?(mode)
         @mutex.synchronize do
-          return [false, "replayed"] if @used_nonces[grant.nonce]
-          @used_nonces[grant.nonce] = true
+          return [false, "replayed"] if @used_nonces[g_nonce]
+          @used_nonces[g_nonce] = true
         end
       end
       [true, "ok"]
@@ -313,6 +334,16 @@ module Hum
     attr_reader :audit
 
     EFFECTS = %w[read write channel].freeze
+    REGISTERS = %w[.san .kun .chan .hum].freeze
+    # Register declares the effect (.hum composes: any effect).
+    # A mismatch is a downgrade attempt and refuses — except .san,
+    # which requires owner approval whatever its effect (a .san
+    # read/channel is gated exactly like a write, never ungated).
+    REGISTER_EFFECT = { ".kun" => "read", ".chan" => "channel" }.freeze
+    POLICY_FIELDS = %w[approval caps guards logos_params errors].freeze
+    ERROR_FIELDS = %w[codes on_err].freeze
+    GUARD_FIELDS = %w[param source op value state other_param values].freeze
+    CAP_FIELDS = %w[kind param max per values].freeze
     PARAM_TYPES = %w[string integer number boolean array object any
                      logos decimal].freeze
     GUARD_OPS = %w[truthy in == != <= >= < >].freeze
@@ -331,6 +362,9 @@ module Hum
       raise ArgumentError, "policy block missing — refusing" unless doc.is_a?(Hash) && doc.key?("policy")
       raise ArgumentError, "audit must respond to record" unless audit.respond_to?(:record)
       raise ArgumentError, "clock must be callable" if !clock.nil? && !clock.respond_to?(:call)
+      unless authority.nil? || authority.is_a?(OwnerAuthority)
+        raise ArgumentError, "authority must be an OwnerAuthority"
+      end
       @doc = self.class.complete_defaults(doc)
       @manifest_hash =
         begin
@@ -400,10 +434,16 @@ module Hum
       doc
     end
 
-    # Harness helper: mint an owner grant for an exact call (args are
-    # normalized the same way call() normalizes them).
-    def issue_approval(tool_name, args, approver)
-      raise ArgumentError, "no authority configured" unless @authority
+    def doc_owner
+      @doc["owner"]
+    end
+
+    # Validate one call's args exactly as call() does and return
+    # [tool, policy_entry, normalized_args, manifest_hash]. Raises
+    # ArgumentError on unknown tool / malformed policy / bad args.
+    # OwnerAuthority#issue derives normalization through here so a
+    # grant can never bind caller-asserted normalized args.
+    def normalized_for(tool_name, args)
       tool, lookup_problem = find_tool(tool_name)
       raise ArgumentError, "malformed policy: #{lookup_problem}" if lookup_problem
       raise ArgumentError, "unknown_tool #{tool_name}" unless tool
@@ -412,6 +452,14 @@ module Hum
       raise ArgumentError, "malformed policy: #{problem}" if problem
       normalized, error = validate_args(tool, args, pol)
       raise ArgumentError, "bad_args: #{error.inspect}" if error
+      [tool, pol, normalized, @manifest_hash]
+    end
+
+    # Harness helper: mint an owner grant for an exact call (args are
+    # normalized the same way call() normalizes them).
+    def issue_approval(tool_name, args, approver)
+      raise ArgumentError, "no authority configured" unless @authority
+      _tool, _pol, normalized, _manifest = normalized_for(tool_name, args)
       @authority.issue(@doc, tool_name, args, approver, normalized)
     end
 
@@ -513,6 +561,20 @@ module Hum
               "bad arg #{param}: expected #{expected}, got #{got}"
         return [false, "bad_args", msg]
       end
+      # One authoritative state snapshot for every guard: a harness
+      # thread mutating the state hash mid-call must not let guards
+      # each see a different state. Uncopyable state fails closed
+      # (state guards then cannot hold).
+      state =
+        if state.is_a?(Hash)
+          begin
+            Marshal.load(Marshal.dump(state))
+          rescue StandardError
+            nil
+          end
+        else
+          state
+        end
       pol["guards"].each do |guard|
         next if guard_holds?(guard, normalized, state)
         @audit.record("refused", tool_name,
@@ -527,7 +589,8 @@ module Hum
       calls_caps = [] # [cap_index, cap], each with its own counter
       pol["caps"].each_with_index do |cap, cap_index|
         unless cap.is_a?(Hash) && %w[max allowlist calls].include?(cap["kind"]) &&
-               (cap["kind"] == "calls" || param_types.key?(cap["param"]))
+               (cap["kind"] == "calls" || param_types.key?(cap["param"])) &&
+               cap_shape_ok?(cap)
           kind = cap.is_a?(Hash) ? cap["kind"] : nil
           @audit.record("refused", tool_name,
                         { "code" => "cap_exceeded", "kind" => kind.to_s,
@@ -554,7 +617,16 @@ module Hum
             return [false, "cap_exceeded",
                     "#{cap['param']} cap bound is malformed — refused fail-closed"]
           end
-          next unless normalized.key?(cap["param"])
+          unless normalized.key?(cap["param"])
+            # Absence does not satisfy a cap: omitting an optional
+            # capped param is not a way around the bound.
+            @audit.record("refused", tool_name,
+                          { "code" => "cap_exceeded", "param" => cap["param"],
+                            "reason" => "capped_param_absent",
+                            "args_sha256" => args_hash, "ran" => false })
+            return [false, "cap_exceeded",
+                    "#{cap['param']} cap: capped param absent — refused fail-closed"]
+          end
           v = normalized[cap["param"]]
           # Decimal values are Rational by now: the cap compares the
           # numeric value, never the string length. String/array
@@ -581,7 +653,14 @@ module Hum
             return [false, "cap_exceeded",
                     "#{cap['param']} allowlist is malformed — refused fail-closed"]
           end
-          next unless normalized.key?(cap["param"])
+          unless normalized.key?(cap["param"])
+            @audit.record("refused", tool_name,
+                          { "code" => "cap_exceeded", "param" => cap["param"],
+                            "reason" => "capped_param_absent",
+                            "args_sha256" => args_hash, "ran" => false })
+            return [false, "cap_exceeded",
+                    "#{cap['param']} cap: capped param absent — refused fail-closed"]
+          end
           unless strict_in?(normalized[cap["param"]], cap["values"])
             @audit.record("refused", tool_name,
                           { "code" => "cap_exceeded", "param" => cap["param"],
@@ -635,9 +714,13 @@ module Hum
                   "#{tool_name} exceeds cap calls<=#{violated['max']}/#{violated['per']}"]
         end
       end
-      approval_required = tool["effect"] == "write" ||
-                          tool["register"] == ".san"
+      # Derived from policy/register, never the caller: write effect
+      # or .san register requires approval, and an approval BINDING
+      # present in policy requires it whatever the effect claims —
+      # a read/channel tool carrying a binding is gated, not open.
       mode = pol["approval"]
+      approval_required = tool["effect"] == "write" ||
+                          tool["register"] == ".san" || !mode.nil?
       auth_ok = false
       auth_reason = "no_grant"
       if approval_required
@@ -658,7 +741,7 @@ module Hum
                         "reason" => auth_reason,
                         "args_sha256" => args_hash, "ran" => false })
         return [false, "approval_required",
-                "#{tool_name} is a .san write; owner approval (#{mode}) required — not run (#{auth_reason})"]
+                "#{tool_name} requires owner approval (#{mode}) — not run (#{auth_reason})"]
       end
       if block
         begin
@@ -712,7 +795,21 @@ module Hum
     # approval. (Guard/cap entry shapes refuse at their own stage.)
     def policy_problem(tool, pol)
       return "policy_entry_not_object" unless pol.is_a?(Hash)
+      # Unknown policy fields refuse: a typo'd "guard" key must not
+      # silently drop the guards the policy meant to declare.
+      return "unknown_policy_field" unless (pol.keys - POLICY_FIELDS).empty?
+      unless tool["name"].is_a?(String) && !tool["name"].empty?
+        return "tool_name_missing"
+      end
       return "unknown_effect" unless EFFECTS.include?(tool["effect"])
+      # Register is required and must be known: stripping it (or
+      # spelling it ".SAN") must not downgrade a .san tool to an
+      # ungated read. Register/effect mismatch refuses likewise.
+      return "unknown_register" unless REGISTERS.include?(tool["register"])
+      declared = REGISTER_EFFECT[tool["register"]]
+      if declared && tool["effect"] != declared
+        return "register_effect_mismatch"
+      end
       params = tool["params"]
       return "params_missing_or_not_array" unless params.is_a?(Array)
       names = {}
@@ -730,6 +827,9 @@ module Hum
         unless [true, false].include?(param["has_default"])
           return "param_has_default_not_boolean"
         end
+        if param["required"] && param["has_default"]
+          return "param_required_with_default"
+        end
       end
       return "guards_not_array" unless pol["guards"].is_a?(Array)
       return "caps_not_array" unless pol["caps"].is_a?(Array)
@@ -741,6 +841,7 @@ module Hum
       errors = pol["errors"]
       unless errors.nil?
         return "errors_not_object" unless errors.is_a?(Hash)
+        return "unknown_errors_field" unless (errors.keys - ERROR_FIELDS).empty?
         codes = errors["codes"]
         unless codes.is_a?(Array) && codes.all? { |c| c.is_a?(String) }
           return "errors_codes_not_array"
@@ -751,6 +852,25 @@ module Hum
       approval = pol["approval"]
       return "approval_not_string" unless approval.nil? || approval.is_a?(String)
       nil
+    end
+
+    # Strict cap shape: unknown fields refuse, and each kind takes
+    # only its own fields (explicit null counts as absent). A calls
+    # cap carrying a param, or a max cap carrying values, is a
+    # malformed policy — never partially enforced.
+    def cap_shape_ok?(cap)
+      return false unless (cap.keys - CAP_FIELDS).empty?
+      case cap["kind"]
+      when "calls"
+        cap["param"].nil? && cap["values"].nil?
+      when "max"
+        cap["per"].nil? && cap["values"].nil? && cap.key?("max")
+      when "allowlist"
+        cap["per"].nil? && cap["max"].nil? &&
+          cap["values"].is_a?(Array) && !cap["values"].empty?
+      else
+        false
+      end
     end
 
     def refund_rate(reserved_keys, rate_now)
@@ -1047,7 +1167,18 @@ module Hum
         return [nil, false]
       end
       return [nil, false] unless canonicalizable?(value)
-      [value, true]
+      # Deep-copy: normalized args must be a snapshot. Aliasing the
+      # caller's nested array/hash/string would let a racing thread
+      # mutate the value after guards/caps/approval bound it and
+      # before the block runs — approval would cover other args
+      # than the ones executed.
+      copied =
+        begin
+          Marshal.load(Marshal.dump(value))
+        rescue StandardError
+          return [nil, false]
+        end
+      [copied, true]
     end
 
     def validate_args(tool, args, pol)
@@ -1159,11 +1290,30 @@ module Hum
     # Any malformed guard shape simply does not hold.
     def guard_holds?(guard, args, state)
       return false unless guard.is_a?(Hash)
+      return false unless (guard.keys - GUARD_FIELDS).empty?
       param = guard["param"]
       op = guard["op"]
-      return false unless param.is_a?(String) && GUARD_OPS.include?(op)
+      return false unless param.is_a?(String) && !param.empty? &&
+                          GUARD_OPS.include?(op)
       source_name = guard["source"]
-      return false unless source_name.nil? || %w[args state].include?(source_name)
+      if guard.key?("source")
+        return false unless %w[args state].include?(source_name)
+      end
+      # Exact right-side shape per op: truthy takes none, in takes
+      # only non-empty values, comparisons take exactly one of
+      # value/state/other_param. Extra fields are malformed policy,
+      # never silently ignored.
+      rhs_keys = %w[value state other_param values].select { |k| guard.key?(k) }
+      case op
+      when "truthy"
+        return false unless rhs_keys.empty?
+      when "in"
+        return false unless rhs_keys == ["values"] &&
+                            guard["values"].is_a?(Array) &&
+                            !guard["values"].empty?
+      else
+        return false unless rhs_keys.length == 1 && rhs_keys[0] != "values"
+      end
       source = source_name == "state" ? state : args
       return false unless source.is_a?(Hash) && source.key?(param)
       left = source[param]

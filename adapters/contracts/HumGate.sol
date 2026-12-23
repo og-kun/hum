@@ -263,6 +263,20 @@ contract HumGate {
                 && caps.length <= MAX_CAPS
                 && errorCodes.length <= MAX_ERROR_CODES,
                 "struct length bounds");
+        require(h.toolId != bytes32(0), "toolId required");
+        // Canonical errors header: unused fields must be empty, so
+        // the stored structs cannot claim an error path the gate
+        // will not honor (or hide one it will).
+        if (!h.hasErrors)
+            require(!h.anyError && errorCodes.length == 0
+                    && h.onErr == bytes32(0),
+                    "no-errors tool must carry canonical errors header");
+        if (h.anyError)
+            require(errorCodes.length == 0,
+                    "bare err takes no error codes");
+        for (uint256 i = 0; i < errorCodes.length; i++)
+            require(errorCodes[i] != bytes32(0),
+                    "error code hash must be nonzero");
         require(h.translationHash != bytes32(0),
                 "translationHash required: structs must be bound to "
                 "the policy translation proof");
@@ -374,12 +388,30 @@ contract HumGate {
             if (guards[i].rhsKind == 2)
                 require(guards[i].rhsIdx < paramsLength,
                         "guard rhsIdx out of bounds");
+            if (guards[i].rhsKind == 1)
+                require(guards[i].rhsIdx < MAX_PARAMS,
+                        "guard rhs state idx bound");
             if (guards[i].op == OP_IN)
                 require(guards[i].values.length > 0,
                         "in guard needs values");
             else
                 require(guards[i].values.length == 0,
                         "values only on in guards");
+            // Canonical unused fields: truthy/in take no right side,
+            // a state/args right side takes no literal, and a
+            // literal right side takes no rhsIdx. Committed-but-
+            // ignored fields would let the hash describe a guard
+            // the gate does not enforce.
+            if (guards[i].op == OP_TRUTHY || guards[i].op == OP_IN)
+                require(guards[i].rhsKind == 0 && guards[i].rhsIdx == 0
+                        && _isCanonicalMissing(guards[i].literal),
+                        "truthy/in guard takes no right side");
+            else if (guards[i].rhsKind == 0)
+                require(guards[i].rhsIdx == 0,
+                        "literal guard rhsIdx must be canonical");
+            else
+                require(_isCanonicalMissing(guards[i].literal),
+                        "state/args guard literal must be canonical");
             _requireValidValue(guards[i].literal);
             for (uint256 j = 0; j < guards[i].values.length; j++)
                 _requireValidValue(guards[i].values[j]);
@@ -391,14 +423,27 @@ contract HumGate {
             require(params[i].typeKind >= K_NUMBER
                     && params[i].typeKind <= K_RATIONAL,
                     "bad param type kind");
+            require(params[i].nameHash != bytes32(0),
+                    "param nameHash required");
+            for (uint256 j = 0; j < i; j++)
+                require(params[j].nameHash != params[i].nameHash,
+                        "duplicate param name");
             _requireValidValue(params[i].defaultValue);
             if (params[i].hasDefault) {
                 require(!params[i].required,
                         "required param cannot carry a default");
-                require(params[i].defaultValue.kind != K_MISSING
-                        && (params[i].typeKind == K_ANY
-                            || params[i].defaultValue.kind
-                               == params[i].typeKind),
+                // Defaults validate exactly like supplied args:
+                // numeric kinds cross (an integer default for a
+                // decimal param, an integral decimal/rational for
+                // an integer param), everything else must match.
+                Value memory dv = params[i].defaultValue;
+                bool typeOk = params[i].typeKind == K_ANY
+                    || dv.kind == params[i].typeKind
+                    || (_isNumeric(params[i].typeKind)
+                        && _isNumeric(dv.kind));
+                require(dv.kind != K_MISSING && typeOk
+                        && (params[i].typeKind != K_NUMBER
+                            || _isIntegral(dv)),
                         "default must match declared type");
             } else {
                 // Complete defaults: no hidden data in an unused slot.
@@ -896,7 +941,7 @@ contract HumGate {
             return (false, "stale_snapshot");
         }
         if (t.maxStateAgeBlocks > 0
-                && (stateVersion == 0
+                && (stateVersion == 0 || block.number < stateBlock
                     || block.number - stateBlock > t.maxStateAgeBlocks)) {
             _audit(toolId, "stale_snapshot", argsHash);
             return (false, "stale_snapshot");
@@ -930,7 +975,15 @@ contract HumGate {
                 return (false, "cap_exceeded");
             }
             Value memory v = args[c.paramIdx];
-            if (v.kind == K_MISSING) continue;
+            if (v.kind == K_MISSING) {
+                // Absence does not satisfy a cap: omitting an
+                // optional capped param (no default) is not a way
+                // around the bound. Refund any rate slot reserved
+                // earlier in this loop.
+                _refundRate(t, reserved, reservedCount);
+                _audit(toolId, "cap_exceeded", argsHash);
+                return (false, "cap_exceeded");
+            }
             if (c.kind == 0 && _isNumeric(v.kind)) {
                 // Exact cap: rational when den != 1 or scale set,
                 // else plain number. Overflow refuses, never wraps.

@@ -23,8 +23,11 @@ refused — a float cannot state a guard bound exactly, and NaN/inf
 must never reach an adapter as a bound that compares false to
 everything. translate_solidity() emits the HumGate registerTool
 argument shape (effect/approvalMode codes, param/guard/cap structs
-with complete Value defaults) from the same translation, so the
-on-chain structs and this proof cannot drift apart silently.
+with complete Value defaults, computed policyHash) from the same
+translation, so the on-chain structs and this proof cannot drift
+apart silently; emission refuses anything registration would
+revert on. verify() compares type-tagged, so 1/True/1.0 lookalike
+structs do not pass as exact.
 (c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 """
 import hashlib, json, math, re
@@ -59,22 +62,40 @@ _NAME = re.compile(r"^[\w.-]+$")
 _PARAM_NAME = re.compile(r"^[A-Za-z_]\w*$")
 _ERR_CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-def _tagged(obj, _seen=None, _depth=0):
+_MAX_NODES = 100_000
+_MAX_STR = 1_000_000
+
+def _tagged(obj, _seen=None, _depth=0, _budget=None):
     """Type-tagged canonical form for hashing: 1, 1.0, True, "1",
     (1,), [1], Fraction(1,2) and {"$rational":[1,2]} all hash
-    distinctly; circular/set/bytes/custom/non-finite refuse."""
+    distinctly; circular/set/bytes/custom/non-finite refuse.
+    Node/int/string budgets refuse shared-DAG expansion and
+    huge-int conversion crashes as structured Refuse."""
+    if _budget is None:
+        _budget = [_MAX_NODES]
+    _budget[0] -= 1 + (len(obj) // 4096 if isinstance(obj, str) else 0)
+    if _budget[0] < 0:
+        raise Refuse("value too large (node budget)")
     if _depth > 100:
         raise Refuse("value nested too deep")
     if obj is None: return ["null"]
     if isinstance(obj, bool): return ["bool", obj]
-    if isinstance(obj, int): return ["int", str(obj)]
+    if isinstance(obj, int):
+        if obj.bit_length() > 4096:
+            raise Refuse("integer too large")
+        return ["int", str(obj)]
     if isinstance(obj, Fraction):
+        if obj.numerator.bit_length() > 4096 \
+                or obj.denominator.bit_length() > 4096:
+            raise Refuse("fraction too large")
         return ["fraction", str(obj.numerator), str(obj.denominator)]
     if isinstance(obj, float):
         if not math.isfinite(obj):
             raise Refuse("non-finite float refused")
         return ["float", obj.hex()]
     if isinstance(obj, str):
+        if len(obj) > _MAX_STR:
+            raise Refuse("string too large")
         try: obj.encode("utf-8", "strict")
         except UnicodeEncodeError: raise Refuse("string is not utf-8")
         return ["str", obj]
@@ -84,18 +105,18 @@ def _tagged(obj, _seen=None, _depth=0):
         _seen.add(id(obj))
         try:
             if isinstance(obj, list):
-                return ["list", [_tagged(v, _seen, _depth + 1)
+                return ["list", [_tagged(v, _seen, _depth + 1, _budget)
                                   for v in obj]]
             if isinstance(obj, tuple):
-                return ["tuple", [_tagged(v, _seen, _depth + 1)
+                return ["tuple", [_tagged(v, _seen, _depth + 1, _budget)
                                    for v in obj]]
             items = []
             for k, v in obj.items():
                 if not (k is None or isinstance(k, (str, int, bool,
                                                     float, Fraction))):
                     raise Refuse(f"unsupported dict key {type(k).__name__}")
-                items.append([_tagged(k, _seen, _depth + 1),
-                              _tagged(v, _seen, _depth + 1)])
+                items.append([_tagged(k, _seen, _depth + 1, _budget),
+                              _tagged(v, _seen, _depth + 1, _budget)])
             items.sort(key=lambda kv: json.dumps(kv[0], sort_keys=True))
             return ["dict", items]
         finally:
@@ -107,10 +128,15 @@ def _canon(obj):
     return json.dumps(_tagged(obj), sort_keys=True,
                       separators=(",", ":"), ensure_ascii=False).encode()
 
-def _value(v, what, _seen=None, _depth=0):
+def _value(v, what, _seen=None, _depth=0, _budget=None):
     """Policy literal -> canonical exact form. Floats refuse; so do
     tuples/sets/circular structures/non-$rational dicts — a policy
     literal is JSON data plus exact rationals, nothing else."""
+    if _budget is None:
+        _budget = [10_000]
+    _budget[0] -= 1 + (len(v) // 4096 if isinstance(v, str) else 0)
+    if _budget[0] < 0:
+        raise Refuse(f"{what}: literal too large (node budget)")
     if _depth > 100:
         raise Refuse(f"{what}: nested too deep")
     if isinstance(v, Fraction):
@@ -141,6 +167,8 @@ def _value(v, what, _seen=None, _depth=0):
             raise Refuse(f"{what}: integer literal too large")
         return v
     if isinstance(v, str):
+        if len(v) > _MAX_STR:
+            raise Refuse(f"{what}: string too large")
         try: v.encode("utf-8", "strict")
         except UnicodeEncodeError:
             raise Refuse(f"{what}: string is not utf-8")
@@ -151,7 +179,7 @@ def _value(v, what, _seen=None, _depth=0):
             raise Refuse(f"{what}: circular literal refused")
         _seen.add(id(v))
         try:
-            return [_value(x, what, _seen, _depth + 1) for x in v]
+            return [_value(x, what, _seen, _depth + 1, _budget) for x in v]
         finally:
             _seen.discard(id(v))
     raise Refuse(f"{what}: unsupported literal {type(v).__name__}")
@@ -203,11 +231,12 @@ def _translate_one(doc, tool_name):
                       "tools", "policy"}, "doc")
     _require(isinstance(tool_name, str) and _NAME.match(tool_name),
              f"bad tool name {tool_name!r}")
-    _require(doc.get("hum") is None
-             or isinstance(doc.get("hum"), str),
-             "hum version must be a string")
-    _require(isinstance(doc.get("tools"), list) and doc["tools"],
-             "tools must be a non-empty list")
+    _require(doc.get("hum") in (None, "0.1", "0.2"),
+             f"unknown hum version {doc.get('hum')!r} — refuse to "
+             "apply known semantics to an unknown envelope")
+    _require(isinstance(doc.get("tools"), list) and doc["tools"]
+             and len(doc["tools"]) <= 1024,
+             "tools must be a non-empty list (max 1024)")
     _require(isinstance(doc.get("policy"), dict),
              "policy block missing or not an object")
     # Duplicate tools: first-match lookup would let a read shadow a
@@ -250,8 +279,9 @@ def _translate_one(doc, tool_name):
                  f"register {register} means effect "
                  f"{REGISTER_EFFECT[register]}, not {effect} "
                  "— downgrade refused")
-    _require(isinstance(tool.get("params"), list),
-             "params must be a list")
+    _require(isinstance(tool.get("params"), list)
+             and len(tool["params"]) <= 1024,
+             "params must be a list (max 1024)")
     for opt in ("returns", "language", "doc"):
         _require(tool.get(opt) is None
                  or isinstance(tool.get(opt), str),
@@ -261,7 +291,9 @@ def _translate_one(doc, tool_name):
              and all(isinstance(k, str) for k in rhythm),
              "rhythm must be an object")
     rhythm = {k: _value(v, "rhythm value") for k, v in rhythm.items()}
-    agent = doc.get("agent") or {}
+    agent = doc.get("agent")
+    if agent is None:
+        agent = {}
     _check_keys(agent, {"name", "base"}, "agent")
     _require(agent.get("name") is None
              or (isinstance(agent.get("name"), str)
@@ -292,7 +324,7 @@ def _translate_one(doc, tool_name):
     if not approval_required and approval:
         raise Refuse("approval binding on non-write tool")
     logos = pol.get("logos_params", [])
-    _require(isinstance(logos, list)
+    _require(isinstance(logos, list) and len(logos) <= 1024
              and all(isinstance(x, str) for x in logos)
              and len(set(logos)) == len(logos),
              "logos_params must be a list of unique param names")
@@ -340,7 +372,9 @@ def _translate_one(doc, tool_name):
     _require(all(x in param_types for x in logos),
              "logos_params names an unknown param")
     guards_raw = pol.get("guards", [])
-    _require(isinstance(guards_raw, list), "guards must be a list")
+    _require(isinstance(guards_raw, list)
+             and len(guards_raw) <= 1024,
+             "guards must be a list (max 1024)")
     guards = []
     for g in guards_raw:
         _check_keys(g, {"param", "source", "op", "value", "state",
@@ -362,7 +396,8 @@ def _translate_one(doc, tool_name):
             _require(not rhs, "truthy guard takes no right side")
         elif op == "in":
             _require(rhs == ["values"]
-                     and isinstance(g["values"], list) and g["values"],
+                     and isinstance(g["values"], list) and g["values"]
+                     and len(g["values"]) <= 1024,
                      "in guard needs a non-empty values list only")
         else:
             _require(len(rhs) == 1 and rhs[0] != "values",
@@ -394,7 +429,8 @@ def _translate_one(doc, tool_name):
             "other_param": g.get("other_param"), "values": values,
         })
     caps_raw = pol.get("caps", [])
-    _require(isinstance(caps_raw, list), "caps must be a list")
+    _require(isinstance(caps_raw, list) and len(caps_raw) <= 1024,
+             "caps must be a list (max 1024)")
     caps = []
     for c in caps_raw:
         _check_keys(c, {"kind", "param", "max", "per", "values"}, "cap")
@@ -433,7 +469,7 @@ def _translate_one(doc, tool_name):
             _require(c.get("per") is None and c.get("max") is None,
                      "allowlist cap takes no per/max")
             _require(isinstance(c.get("values"), list)
-                     and c["values"],
+                     and c["values"] and len(c["values"]) <= 1024,
                      "allowlist cap needs non-empty values")
             vals = [_value(v, "cap values") for v in c["values"]]
             for v in vals:
@@ -446,7 +482,7 @@ def _translate_one(doc, tool_name):
     else:
         _check_keys(errors, {"codes", "on_err"}, "errors")
         codes = errors.get("codes", [])
-        _require(isinstance(codes, list)
+        _require(isinstance(codes, list) and len(codes) <= 1024
                  and all(isinstance(x, str) and _ERR_CODE.match(x)
                          for x in codes)
                  and len(set(codes)) == len(codes),
@@ -544,7 +580,10 @@ def verify(doc, tool_name, struct, claimed_hash):
         return False
     try:
         expected = translate(doc, tool_name)
-        return struct == expected and \
+        # Type-tagged equality, not ==: 1 == True == 1.0 in Python,
+        # so a lookalike struct (required=0, agent_base=9.0,
+        # default=True for 1) must not pass as the exact struct.
+        return _canon(struct) == _canon(expected) and \
             claimed_hash == policy_hash(expected)
     except Exception:
         return False
@@ -597,10 +636,15 @@ def keccak256(data=b""):
             st[0] ^= rc
     return b"".join(st[i].to_bytes(8, "little") for i in range(4))[:32]
 
-def _sol_value(v):
+def _sol_value(v, type_name=None):
     """Canonical literal -> HumGate Value struct dict, complete fields.
     kind: 0 missing 1 number 2 bool 3 string 4 array 5 object 6 any
-    7 decimal 8 rational. den is 1 except rational; unused fields 0."""
+    7 decimal 8 rational. den is 1 except rational; unused fields 0.
+    With type_name (param defaults), the emitted kind matches the
+    declared typeKind — HumGate registration reverts when a default
+    kind differs from its param type, so an integer default for a
+    number/logos param emits rational kind 8 and a decimal coeff
+    emits decimal kind 7 (scale 0), never plain kind 1."""
     base = {"kind": 0, "num": 0, "boolean": False,
             "hash": "0x" + "00" * 32, "length": 0, "scale": 0, "den": 1}
     if v is None:
@@ -610,6 +654,10 @@ def _sol_value(v):
     if isinstance(v, int):
         if not INT256_MIN <= v <= INT256_MAX:
             raise Refuse("integer literal out of int256 range")
+        if type_name in ("number", "logos"):
+            return {**base, "kind": 8, "num": v, "den": 1}
+        if type_name == "decimal":
+            return {**base, "kind": 7, "num": v, "scale": 0}
         return {**base, "kind": 1, "num": v}
     if isinstance(v, dict) and set(v) == {"$rational"}:
         num, den = v["$rational"]
@@ -623,20 +671,81 @@ def _sol_value(v):
                 "length": len(v.encode())}
     raise Refuse(f"cannot emit Solidity value for {v!r}")
 
+def _abi_word(value):
+    """One abi.encode word: uint/bool/int (sign-extended) as
+    32-byte big-endian two's complement."""
+    if isinstance(value, bool):
+        value = int(value)
+    return (value % (1 << 256)).to_bytes(32, "big")
+
+def _abi_bytes32(hexstr):
+    raw = bytes.fromhex(hexstr[2:] if hexstr.startswith("0x")
+                        else hexstr)
+    if len(raw) != 32:
+        raise Refuse("bytes32 field must be 32 bytes")
+    return raw
+
+def _hash_sol_value(h, v):
+    return keccak256(h + b"".join((
+        _abi_word(v["kind"]), _abi_word(v["num"]),
+        _abi_word(v["boolean"]), _abi_bytes32(v["hash"]),
+        _abi_word(v["length"]), _abi_word(v["scale"]),
+        _abi_word(v["den"]))))
+
+def _sol_policy_hash(header, params, guards, caps, error_codes):
+    """HumGate.computePolicyHash, mirrored exactly (abi.encode
+    word order per the contract): the emitted structs are directly
+    registrable instead of carrying a zero policyHash placeholder
+    registration would revert on."""
+    h = keccak256(b"".join((
+        _abi_bytes32(header["toolId"]), _abi_word(header["effect"]),
+        _abi_word(header["registerKind"]),
+        _abi_word(header["approvalMode"]),
+        _abi_word(header["maxStateAgeBlocks"]),
+        _abi_word(header["hasErrors"]), _abi_word(header["anyError"]),
+        _abi_bytes32(header["onErr"]),
+        _abi_bytes32(header["translationHash"]))))
+    for p in params:
+        h = keccak256(h + b"".join((
+            _abi_bytes32(p["nameHash"]), _abi_word(p["typeKind"]),
+            _abi_word(p["required"]), _abi_word(p["hasDefault"]))))
+        h = _hash_sol_value(h, p["defaultValue"])
+    for g in guards:
+        h = keccak256(h + b"".join((
+            _abi_word(g["paramIdx"]), _abi_word(g["sourceState"]),
+            _abi_word(g["op"]), _abi_word(g["rhsKind"]),
+            _abi_word(g["rhsIdx"]))))
+        h = _hash_sol_value(h, g["literal"])
+        for v in g["values"]:
+            h = _hash_sol_value(h, v)
+    for c in caps:
+        h = keccak256(h + b"".join((
+            _abi_word(c["kind"]), _abi_word(c["paramIdx"]),
+            _abi_word(c["max"]), _abi_word(c["scale"]),
+            _abi_word(c["den"]), _abi_word(c["windowSeconds"]))))
+        for v in c["values"]:
+            h = _hash_sol_value(h, v)
+    for code in error_codes:
+        h = keccak256(h + _abi_bytes32(code))
+    return "0x" + h.hex()
+
 def translate_solidity(doc, tool_name, state_index=None):
     """HumGate registerTool arguments derived from translate().
     state_index maps state.* names to storedState indices (the
     deployer owns state layout); a state guard without an index
-    refuses rather than guessing an index."""
+    refuses rather than guessing an index. Emission refuses
+    anything HumGate registration would revert on (state index
+    past MAX_PARAMS, calls cap outside 1..10000) instead of
+    emitting unregistrable structs."""
     st = translate(doc, tool_name)
     if state_index is None:
         state_index = {}
     if not isinstance(state_index, dict) or any(
             not isinstance(k, str) or not _PARAM_NAME.match(k)
-            or not _is_exact_int(v) or not 0 <= v <= (1 << 32) - 1
+            or not _is_exact_int(v) or not 0 <= v <= 63
             for k, v in state_index.items()):
         raise Refuse("state_index must map state names to exact "
-                     "non-negative integer indices")
+                     "indices in 0..63 (HumGate MAX_PARAMS)")
     if len(set(state_index.values())) != len(state_index):
         raise Refuse("state_index aliases two state names to one "
                      "slot — refuse")
@@ -657,14 +766,18 @@ def translate_solidity(doc, tool_name, state_index=None):
     for c in st["caps"]:
         if len(c["values"] or []) > 64:
             raise Refuse("cap values exceed HumGate max 64")
+        if c["kind"] == "calls" and not 1 <= c["max"] <= 10000:
+            raise Refuse("calls cap max outside HumGate "
+                         "1..10000 — refuse to emit an "
+                         "unregistrable rate cap")
     idx = {p["name"]: i for i, p in enumerate(st["params"])}
     params = [{
         "nameHash": "0x" + keccak256(p["name"].encode()).hex(),
         "typeKind": TYPE_KIND[p["type"]],
         "required": p["required"],
         "hasDefault": p["has_default"],
-        "defaultValue": _sol_value(p["default"]) if p["has_default"]
-                        else _sol_value(None),
+        "defaultValue": _sol_value(p["default"], p["type"])
+                        if p["has_default"] else _sol_value(None),
     } for p in st["params"]]
     guards = []
     for g in st["guards"]:
@@ -725,11 +838,14 @@ def translate_solidity(doc, tool_name, state_index=None):
         "anyError": st["errors"]["declared"] and not st["errors"]["codes"],
         "onErr": ("0x" + keccak256(st["errors"]["on_err"].encode()).hex()
                   if st["errors"]["on_err"] else "0x" + "00" * 32),
-        "translationHash": policy_hash(st),
+        "translationHash": "0x" + policy_hash(st),
     }
+    error_codes = ["0x" + keccak256(c.encode()).hex()
+                   for c in st["errors"]["codes"]]
+    header["policyHash"] = _sol_policy_hash(
+        header, params, guards, caps, error_codes)
     return {
         **header, "header": header,
         "params": params, "guards": guards, "caps": caps,
-        "errorCodes": ["0x" + keccak256(c.encode()).hex()
-                       for c in st["errors"]["codes"]],
+        "errorCodes": error_codes,
     }

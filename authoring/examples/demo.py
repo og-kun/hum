@@ -10,7 +10,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from humc import AuditLog, compile_source, diff_manifests, simulate_call
+from humc import (AuditLog, OwnerAuthority, compile_source,
+                  diff_manifests, simulate_call)
 
 HERE = os.path.dirname(__file__)
 v1_src = open(os.path.join(HERE, "newsletter-v1.hum")).read()
@@ -33,17 +34,20 @@ args = {"subject": "Demo issue 1", "body": "Hello, demo subscribers."}
 audit = AuditLog()
 print("\n=== 3. Publish attempt against v1 (tool not registered) ===")
 ok, code, msg = simulate_call(v1, "publish_newsletter", args,
-                              approved=False, audit=audit)
+                              audit=audit)
 print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 4. Publish attempt against v2, no owner approval ===")
 ok, code, msg = simulate_call(v2, "publish_newsletter", args,
-                              approved=False, audit=audit)
+                              audit=audit)
 print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 5. Same call with owner approval (simulation) ===")
+auth = OwnerAuthority(v2.get("owner") or "owner")
+grant = auth.issue(v2, "publish_newsletter", args, auth.owner_id)
 ok, code, msg = simulate_call(v2, "publish_newsletter", args,
-                              approved=True, audit=audit)
+                              audit=audit, approval=grant,
+                              authority=auth)
 print(f"{'OK' if ok else 'REFUSED'} [{code}] {msg}")
 
 print("\n=== 6. Audit ledger (hash-chained; args hashed, never stored) ===")

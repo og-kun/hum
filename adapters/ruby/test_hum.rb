@@ -58,7 +58,7 @@ failures << "canonical false dropped" unless Hum::AuditLog.canonical({"a"=>false
 failures << "canonical symbol false" unless Hum::AuditLog.canonical({a: false}).include?("false")
 failures << "canonical nil" unless Hum::AuditLog.canonical({"a"=>nil}).include?("null")
 # exact decimal: Float refused for decimal type, string decimal exact in guard
-doc = {"tools"=>[{"name"=>"price","effect"=>"read","params"=>[{"name"=>"amount","type"=>"decimal","required"=>true,"default"=>nil}]}],
+doc = {"tools"=>[{"name"=>"price","register"=>".kun","effect"=>"read","params"=>[{"name"=>"amount","type"=>"decimal","required"=>true,"default"=>nil}]}],
        "policy"=>{"price"=>{"guards"=>[{"param"=>"amount","op"=>"<=","value"=>"1.50"}],"caps"=>[]}}}
 g = Hum::Gate.new(doc)
 ok, code, = g.call("price", {"amount"=>"1.5"}); failures << "decimal 1.5<=1.50 #{code}" unless ok
@@ -136,7 +136,10 @@ mk_param = ->(name, type, required = true) {
   { "name" => name, "type" => type, "required" => required, "default" => nil }
 }
 mk_tool = ->(name, effect, params) {
-  { "name" => name, "effect" => effect, "params" => params }
+  register = { "read" => ".kun", "write" => ".san",
+               "channel" => ".chan" }[effect]
+  { "name" => name, "register" => register, "effect" => effect,
+    "params" => params }
 }
 
 # Decimal numeric end-to-end: cap compares value, not string length;
@@ -365,5 +368,168 @@ if r4.empty?
   puts "ruby round4: decimal/canonical/rate/malformed/audit/defaults ok"
 else
   r4.each { |f| puts "FAIL #{f}" }
+  exit 1
+end
+
+# Round-5: approval binding honored on any effect, register required
+# and consistent, absent capped param fails, unknown policy/guard/cap
+# fields refuse, delegate grants, direct-issue normalization derived
+# (not caller-asserted), normalized-args snapshot vs caller mutation.
+# NOTE: written without a Ruby interpreter on the authoring box —
+# static-reviewed only there; CI/WASM execution still owed.
+r5 = []
+check5 = ->(name, cond) { r5 << name unless cond }
+
+# Approval binding on a read tool gates it (was: silently ignored).
+doc = { "owner" => "owner",
+        "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+        "policy" => { "peek" => { "approval" => "exact-args single-use" } } }
+authority = Hum::OwnerAuthority.new("owner")
+g = Hum::Gate.new(doc, authority: authority)
+check5.call("binding-on-read requires grant",
+            g.call("peek", { "x" => "a" })[1] == "approval_required")
+grant = g.issue_approval("peek", { "x" => "a" }, "owner")
+check5.call("binding-on-read grant ok", g.call("peek", { "x" => "a" }, approval: grant)[0])
+check5.call("binding-on-read single-use",
+            g.call("peek", { "x" => "a" }, approval: grant)[1] == "approval_required")
+doc["policy"]["peek"]["approval"] = "bogus-mode"
+g = Hum::Gate.new(doc, authority: authority)
+check5.call("binding garbage mode refuses",
+            g.call("peek", { "x" => "a" })[1] == "approval_required")
+
+# Register required/known/consistent; .san read gated like a write.
+[["missing register", nil], ["uppercase register", ".SAN"],
+ ["kun write mismatch", ".kun"], ["chan read mismatch", ".chan"]].each do |name, reg|
+  tool = mk_tool.call("peek", reg == ".kun" ? "write" : "read",
+                      [mk_param.call("x", "string")])
+  if reg.nil? then tool.delete("register") else tool["register"] = reg end
+  d = { "tools" => [tool], "policy" => { "peek" => {} } }
+  check5.call(name, Hum::Gate.new(d).call("peek", { "x" => "a" })[1] == "malformed_policy")
+end
+doc = { "owner" => "owner",
+        "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])
+                           .merge("register" => ".san")],
+        "policy" => { "peek" => { "approval" => "exact-args single-use" } } }
+g = Hum::Gate.new(doc, authority: authority)
+check5.call("san read requires grant",
+            g.call("peek", { "x" => "a" })[1] == "approval_required")
+grant = g.issue_approval("peek", { "x" => "a" }, "owner")
+check5.call("san read grant ok", g.call("peek", { "x" => "a" }, approval: grant)[0])
+
+# Absent capped param fails max and allowlist caps.
+doc = { "tools" => [mk_tool.call("list", "read",
+                      [mk_param.call("limit", "integer", false),
+                       mk_param.call("mode", "string", false)])],
+        "policy" => { "list" => { "caps" => [
+          { "kind" => "max", "param" => "limit", "max" => 10 },
+          { "kind" => "allowlist", "param" => "mode", "values" => ["live"] }] } } }
+g = Hum::Gate.new(doc)
+check5.call("absent capped params", g.call("list", {})[1] == "cap_exceeded")
+check5.call("absent allowlist param",
+            g.call("list", { "limit" => 5 })[1] == "cap_exceeded")
+check5.call("capped params present ok",
+            g.call("list", { "limit" => 5, "mode" => "live" })[0])
+
+# Unknown policy/errors fields refuse (typo must not drop guards).
+doc = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+        "policy" => { "peek" => { "guard" => [
+          { "param" => "x", "op" => "==", "value" => "live" }] } } }
+check5.call("unknown policy field",
+            Hum::Gate.new(doc).call("peek", { "x" => "draft" })[1] == "malformed_policy")
+doc = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "string")])],
+        "policy" => { "peek" => { "errors" => { "codes" => ["boom"],
+                                                "route" => "log" } } } }
+check5.call("unknown errors field",
+            Hum::Gate.new(doc).call("peek", { "x" => "a" })[1] == "malformed_policy")
+doc = { "tools" => [mk_tool.call("list", "read",
+                      [mk_param.call("limit", "integer")
+                               .merge("has_default" => true, "default" => 5)])],
+        "policy" => { "list" => {} } }
+check5.call("required with default",
+            Hum::Gate.new(doc).call("list", {})[1] == "malformed_policy")
+
+# Guard/cap exact shape.
+[[{ "param" => "x", "op" => "truthy", "value" => true }, true],
+ [{ "param" => "x", "op" => "in", "values" => ["a"], "value" => "a" }, "a"],
+ [{ "param" => "x", "op" => "==", "value" => "a", "bogus" => 1 }, "a"],
+ [{ "param" => "x", "op" => "==", "value" => "a", "source" => nil }, "a"]
+].each do |guard, value|
+  d = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "any")])],
+        "policy" => { "peek" => { "guards" => [guard] } } }
+  check5.call("guard shape #{guard.inspect}",
+              Hum::Gate.new(d).call("peek", { "x" => value })[1] == "guard_failed")
+end
+[{ "kind" => "max", "param" => "x", "max" => 10, "values" => [1] },
+ { "kind" => "calls", "max" => 5, "per" => "hour", "param" => "x" },
+ { "kind" => "allowlist", "param" => "x", "values" => [] },
+ { "kind" => "max", "param" => "x", "max" => 10, "bogus" => 1 }].each do |cap|
+  d = { "tools" => [mk_tool.call("peek", "read", [mk_param.call("x", "integer")])],
+        "policy" => { "peek" => { "caps" => [cap] } } }
+  check5.call("cap shape #{cap.inspect}",
+              Hum::Gate.new(d).call("peek", { "x" => 1 })[1] == "cap_exceeded")
+end
+
+# Delegate grant: verify callback authenticates a non-owner approver.
+doc = { "owner" => "owner",
+        "tools" => [mk_tool.call("write_note", "write", [mk_param.call("body", "string")])],
+        "policy" => { "write_note" => { "approval" => "exact-args single-use" } } }
+delegate_authority = Hum::OwnerAuthority.new(
+  "owner", verify: ->(approver, _tool, _args) { approver == "delegate" })
+g = Hum::Gate.new(doc, authority: delegate_authority)
+grant = g.issue_approval("write_note", { "body" => "b" }, "delegate")
+check5.call("delegate grant ok",
+            g.call("write_note", { "body" => "b" }, approval: grant)[0])
+plain_authority = Hum::OwnerAuthority.new("owner")
+g = Hum::Gate.new(doc, authority: plain_authority)
+begin
+  g.issue_approval("write_note", { "body" => "b" }, "delegate")
+  check5.call("delegate without verify mints", false)
+rescue ArgumentError
+  check5.call("delegate without verify mints", true)
+end
+
+# Direct issue derives normalization; caller-asserted mismatch raises.
+begin
+  plain_authority.issue(doc, "write_note", { "body" => "b" }, "owner",
+                        { "body" => "other" })
+  check5.call("direct issue normalized mismatch", false)
+rescue ArgumentError
+  check5.call("direct issue normalized mismatch", true)
+end
+grant = plain_authority.issue(doc, "write_note", { "body" => "b" }, "owner",
+                              { "body" => "b" })
+check5.call("direct issue derived ok",
+            Hum::Gate.new(doc, authority: plain_authority)
+                     .call("write_note", { "body" => "b" }, approval: grant)[0])
+begin
+  Hum::OwnerAuthority.new(:owner)
+  check5.call("symbol owner_id", false)
+rescue ArgumentError
+  check5.call("symbol owner_id", true)
+end
+
+# Normalized args are a snapshot: block mutation cannot reach the
+# caller's nested structures (and vice versa by construction).
+doc = { "tools" => [mk_tool.call("echo", "read", [mk_param.call("v", "any"),
+                                                  mk_param.call("s", "string")])],
+        "policy" => { "echo" => {} } }
+g = Hum::Gate.new(doc)
+caller_args = { "v" => { "x" => 1 }, "s" => "abc" }
+ok, = g.call("echo", caller_args) { |n| n["v"]["x"] = 999; n["s"] << "z"; true }
+check5.call("normalized snapshot",
+            ok && caller_args["v"]["x"] == 1 && caller_args["s"] == "abc")
+
+# Frozen authoritative state still satisfies state guards.
+doc = { "tools" => [mk_tool.call("move", "read", [mk_param.call("amount", "integer")])],
+        "policy" => { "move" => { "guards" => [
+          { "param" => "amount", "op" => "<=", "state" => "balance" }] } } }
+check5.call("frozen state guard",
+            Hum::Gate.new(doc).call("move", { "amount" => 5 },
+                                    state: { "balance" => 10 }.freeze)[0])
+
+if r5.empty?
+  puts "ruby round5: binding/register/absent-cap/shape/delegate/snapshot ok"
+else
+  r5.each { |f| puts "FAIL #{f}" }
   exit 1
 end

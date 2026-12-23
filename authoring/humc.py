@@ -48,6 +48,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from fractions import Fraction
 
 REGISTERS = (".san", ".kun", ".chan", ".hum")
@@ -63,11 +64,20 @@ KNOWN_TYPES = {"string", "integer", "number", "boolean", "array",
 # `verbs` CLI, and inside every mismatch error — never guess.
 WRITE_VERBS = {"write", "save", "create", "delete", "send", "publish",
                "deploy", "execute", "update", "remove", "post", "put",
-               "set", "add", "mint", "rotate", "revoke", "pay", "move"}
+               "set", "add", "mint", "rotate", "revoke", "pay", "move",
+               # Synonyms whose absence let a write compile as a read
+               # with no approval layer (round-5 audit).
+               "erase", "destroy", "drop", "truncate", "edit",
+               "modify", "upload", "transfer", "grant", "approve",
+               "authorize", "charge", "refund", "withdraw", "deposit",
+               "reset", "disable", "enable", "import", "copy",
+               "rename", "lock", "unlock", "sign", "issue", "cancel",
+               "commit", "push", "merge", "register", "install"}
 CHANNEL_VERBS = {"listen", "watch", "receive", "subscribe", "stream",
-                 "relay", "nurture", "hold", "await", "on"}
+                 "relay", "nurture", "hold", "await", "on", "broadcast"}
 READ_VERBS = {"get", "fetch", "read", "list", "search", "inspect",
-              "check", "show", "find", "query", "status", "describe"}
+              "check", "show", "find", "query", "status", "describe",
+              "download", "view"}
 # Lead verbs whose effect honestly depends on the body. Inference
 # refuses to guess: the author declares [effect ...] on the record.
 AMBIGUOUS_VERBS = {"sync", "refresh", "process", "handle", "manage",
@@ -138,22 +148,76 @@ class CompileError(Exception):
         self.message = message
 
 
-def lead_verb(name):
+_IRREGULAR_VERBS = {"sent": "send", "written": "write",
+                    "wrote": "write", "paid": "pay", "ran": "run"}
+
+
+def _verb_base(word):
+    """Base form of a lead verb: publishes/deleting/writes/sent must
+    not slip past the table by morphology. Only suffix forms that
+    land on a table verb count; anything else stays itself."""
+    if word in VERB_EFFECT:
+        return word
+    if word in _IRREGULAR_VERBS:
+        return _IRREGULAR_VERBS[word]
+    candidates = []
+    if word.endswith("ies") and len(word) > 3:
+        candidates.append(word[:-3] + "y")
+    if word.endswith("es"):
+        candidates += [word[:-2], word[:-1]]
+    elif word.endswith("s"):
+        candidates.append(word[:-1])
+    for suffix in ("ing", "ed"):
+        if word.endswith(suffix) and len(word) > len(suffix) + 1:
+            stem = word[:-len(suffix)]
+            candidates += [stem, stem + "e"]
+            if len(stem) > 1 and stem[-1] == stem[-2]:
+                candidates += [stem[:-1], stem[:-1] + "e"]
+    if word.endswith("d"):
+        candidates.append(word[:-1])
+    for cand in candidates:
+        if cand in VERB_EFFECT:
+            return cand
+    return word
+
+
+def _name_words(name):
     spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
-    words = re.findall(r"[a-z]+", spaced.lower())
-    return words[0] if words else ""
+    return re.findall(r"[a-z]+", spaced.lower())
+
+
+def lead_verb(name):
+    words = _name_words(name)
+    return _verb_base(words[0]) if words else ""
 
 
 def infer_effect(name, doc=""):
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
-    words = re.findall(r"[a-z]+", (spaced + " " + doc).lower())
-    lead = words[0] if words else ""
-    if lead in VERB_EFFECT and VERB_EFFECT[lead] != "ambiguous":
-        return VERB_EFFECT[lead]
-    if any(w in WRITE_VERBS for w in words):
-        return "write"
-    if any(w in CHANNEL_VERBS for w in words):
-        return "channel"
+    """Strongest effect the verbiage states, anywhere it states it:
+    the lead verb (morphology-normalized), any exact table verb in
+    the rest of the name (fetch_delete is not a read), and any exact
+    table verb in the doc (get_x { delete everything } is not a
+    read). A weaker lead verb never masks a stronger one; the
+    author resolves misleading verbiage with [effect ...] on the
+    record. Unlisted verbiage still defaults to read."""
+    words = _name_words(name)
+    effects = set()
+    if words:
+        lead = _verb_base(words[0])
+        if lead in VERB_EFFECT and VERB_EFFECT[lead] != "ambiguous":
+            effects.add(VERB_EFFECT[lead])
+    # Name words are identifiers: morphology-normalize them too
+    # (fetch_deletes is fetch_delete). Doc words are prose: exact
+    # table verbs only, so "list updates" stays a read.
+    for w in words[1:]:
+        base = _verb_base(w)
+        if base in VERB_EFFECT and VERB_EFFECT[base] != "ambiguous":
+            effects.add(VERB_EFFECT[base])
+    for w in re.findall(r"[a-z]+", doc.lower()):
+        if w in VERB_EFFECT and VERB_EFFECT[w] != "ambiguous":
+            effects.add(VERB_EFFECT[w])
+    for effect in ("write", "channel", "read"):
+        if effect in effects:
+            return effect
     return "read"
 
 
@@ -179,16 +243,18 @@ def _parse_returns(raw, line_no):
             raise CompileError(
                 line_no, "err is an error path, not a success type: "
                 "write `-> T | err` or `-> T | err(code|code)`")
-        if not re.fullmatch(r"[\w.\[\]]+", parts[0]):
-            raise CompileError(line_no, f"bad return type: {raw!r}")
+        if parts[0] not in KNOWN_TYPES and parts[0] != "logos":
+            raise CompileError(
+                line_no, f"unknown return type: {parts[0]!r} (one of "
+                + ", ".join(sorted(KNOWN_TYPES | {"logos"})) + ")")
         return parts[0], None
     if len(parts) != 2 or not parts[0]:
         raise CompileError(
             line_no, f"bad return union: {raw!r} (shape: "
             "`-> T | err` or `-> T | err(code|code)`)")
     success, err = parts
-    if not re.fullmatch(r"[\w.\[\]]+", success) or success == "err":
-        raise CompileError(line_no, f"bad return type: {success!r}")
+    if success not in KNOWN_TYPES and success != "logos":
+        raise CompileError(line_no, f"unknown return type: {success!r}")
     if err == "err":
         return success, []
     m = re.fullmatch(r"err\((?P<codes>[^)]*)\)", err)
@@ -251,7 +317,7 @@ def _canon_obj(obj, _seen=None, _depth=0):
         if isinstance(obj, str):
             obj.encode("utf-8", "strict")  # surrogates raise ValueError
         return obj
-    if isinstance(obj, (dict, list, tuple)):
+    if isinstance(obj, (dict, list)):
         if _seen is None:
             _seen = set()
         if id(obj) in _seen:
@@ -259,8 +325,23 @@ def _canon_obj(obj, _seen=None, _depth=0):
         _seen.add(id(obj))
         try:
             if isinstance(obj, dict):
-                return {str(k): _canon_obj(v, _seen, _depth + 1)
-                        for k, v in obj.items()}
+                # String keys only: str(k) coercion silently merged
+                # {1: "a"} into {"1": "b"} (and True into "True"),
+                # dropping a value from the projection and colliding
+                # audit hashes. The $non_finite marker shape is
+                # reserved for actual non-finite floats.
+                if set(obj) == {"$non_finite"} and obj["$non_finite"] \
+                        in ("nan", "inf", "-inf"):
+                    raise ValueError(
+                        "reserved $non_finite marker refused as data")
+                out = {}
+                for k, v in obj.items():
+                    if not isinstance(k, str):
+                        raise ValueError(
+                            f"non-string dict key {type(k).__name__} "
+                            "refused (keys are never coerced)")
+                    out[k] = _canon_obj(v, _seen, _depth + 1)
+                return out
             return [_canon_obj(v, _seen, _depth + 1) for v in obj]
         finally:
             _seen.discard(id(obj))
@@ -396,9 +477,15 @@ def parse_shadow(raw, line_no):
     otherwise a Fraction (0.1@3 == 1/3 exactly, 1.1@2 == 3/2).
     No float ever enters: a decimal shadow is a rational with
     denominator base**len(frac), reduced."""
+    # Bounded literals: an unbounded digit string crashes int()
+    # (ValueError, not CompileError) or builds a gigantic rational.
+    if len(raw) > 128:
+        raise CompileError(line_no, "numeric literal too long "
+                           "(128 characters max)")
     if "@" in raw:
         digits, _, base_s = raw.partition("@")
-        if not base_s.isdigit() or not 2 <= int(base_s) <= 36:
+        if len(base_s) > 2 or not base_s.isdigit() \
+                or not 2 <= int(base_s) <= 36:
             raise CompileError(line_no, f"shadow base must be 2..36: {raw!r}")
         base = int(base_s)
         sign = -1 if digits.startswith("-") else 1
@@ -426,6 +513,9 @@ def parse_shadow(raw, line_no):
 
 def _parse_default(raw, line_no):
     raw = raw.strip()
+    if len(raw) > 128 and not raw.startswith('"'):
+        raise CompileError(line_no, "literal too long "
+                           "(128 characters max)")
     if re.fullmatch(r"-?[0-9a-z]+(?:\.[0-9a-z]+)?@\d+", raw):
         return parse_shadow(raw, line_no)
     if raw in ("true", "false"):
@@ -462,10 +552,20 @@ def _parse_allowlist(raw, line_no):
     """Typed allowlist values: true/false/null/numbers keep their
     types, bare words are strings. Membership is strict — no
     string coercion of the compared value, ever."""
-    vals = [_parse_literal(v, line_no)
-            for v in raw.split("|") if v.strip()]
+    parts = raw.split("|")
+    if len(parts) > 1024:
+        raise CompileError(line_no, "allowlist too long "
+                           "(1024 values max)")
+    if any(not v.strip() for v in parts):
+        raise CompileError(line_no, "empty allowlist segment "
+                           "(a dropped segment is a silent edit)")
+    vals = [_parse_literal(v, line_no) for v in parts]
     if not vals:
         raise CompileError(line_no, "empty allowlist")
+    for i, v in enumerate(vals):
+        if any(_strict_in(v, [w]) for w in vals[:i]):
+            raise CompileError(line_no, f"duplicate allowlist "
+                               f"value: {v!r}")
     return vals
 
 
@@ -542,19 +642,35 @@ def _literal_fits(value, type_name):
     return _type_ok(value, type_name)
 
 
+# Names a param may never take: literal vocabulary (a param named
+# `true` hijacked [guard mode==true] into a caller-controlled
+# comparison) and the authoritative-state namespace.
+_RESERVED_PARAMS = {"true", "false", "null", "state"}
+
+
 def _parse_params(raw, line_no):
     params, seen = [], set()
-    for part in (raw or "").split(","):
+    if raw is not None and raw.strip():
+        parts = raw.split(",")
+        if any(not p.strip() for p in parts):
+            raise CompileError(line_no, "empty parameter segment "
+                               "(trailing/double comma)")
+    else:
+        parts = []
+    for part in parts:
         part = part.strip()
-        if not part:
-            continue
         m = _PARAM.match(part)
         if not m:
             raise CompileError(line_no, f"bad parameter: {part!r}")
         name = m.group("name")
-        if name in seen:
-            raise CompileError(line_no, f"duplicate parameter: {name}")
-        seen.add(name)
+        if name in _RESERVED_PARAMS:
+            raise CompileError(
+                line_no, f"reserved parameter name: {name} (literal/"
+                "state vocabulary cannot be a caller argument)")
+        if name.casefold() in seen:
+            raise CompileError(line_no, f"duplicate parameter: {name} "
+                               "(case variants shadow each other)")
+        seen.add(name.casefold())
         type_name = m.group("type") or "any"
         if type_name not in KNOWN_TYPES and type_name != "logos":
             raise CompileError(
@@ -631,20 +747,52 @@ def _parse_guard(clause, line_no, param_types):
         if sm:
             return {**fields, "op": m.group("op"),
                     "state": sm.group(1)}
-        if rhs in param_types:
+        # Reserved literals are literals, never param references
+        # (params named true/false/null/state are refused anyway).
+        # A bare word that is BOTH a param name and a plausible
+        # literal for the left side is ambiguous: [guard mode==live]
+        # with a string param `live` silently became a comparison
+        # against a caller-controlled argument, satisfiable by
+        # setting live=mode. Refuse; quote the literal or rename.
+        bare = re.fullmatch(r"[A-Za-z_][\w.-]*", rhs) \
+            and rhs not in ("true", "false", "null")
+        if bare and rhs in param_types:
             other = param_types[rhs]
             numeric = ("integer", "number", "logos")
-            if type_name and other and type_name != other and not (
-                    type_name in numeric and other in numeric):
+            compatible = not type_name or not other \
+                or type_name == other or type_name == "any" \
+                or other == "any" \
+                or (type_name in numeric and other in numeric)
+            if compatible and _literal_fits(rhs, type_name):
                 raise CompileError(
-                    line_no, f"guard compares {type_name} param "
-                    f"{m.group('param')} with {other} param {rhs}")
-            return {**fields, "op": m.group("op"), "other_param": rhs}
+                    line_no, f"ambiguous guard right side {rhs!r}: "
+                    f"the string literal or the {other} param of "
+                    f"that name? Write [guard {m.group('param')}"
+                    f"{m.group('op')}\"{rhs}\"] for the literal, or "
+                    "rename the param")
+            if compatible:
+                if m.group("op") in ("<", "<=", ">", ">=") and (
+                        type_name in ("boolean", "array", "object")
+                        or other in ("boolean", "array", "object")):
+                    raise CompileError(
+                        line_no, "ordering guard on a non-orderable "
+                        f"type ({type_name} vs {other})")
+                return {**fields, "op": m.group("op"),
+                        "other_param": rhs}
+            # Param reading is type-incompatible; the literal
+            # reading is the only one left — fall through to it.
         value = _parse_literal(rhs, line_no)
         if not _literal_fits(value, type_name):
             raise CompileError(
                 line_no, f"guard literal {value!r} does not fit "
                 f"type {type_name} of {m.group('param')}")
+        if m.group("op") in ("<", "<=", ">", ">=") and (
+                type_name in ("boolean", "array", "object")
+                or isinstance(value, bool) or value is None):
+            raise CompileError(
+                line_no, "ordering guard needs orderable operands "
+                f"({m.group('param')} is {type_name}, literal "
+                f"{value!r} never orders — the guard could never hold)")
         return {**fields, "op": m.group("op"), "value": value}
     m = _GUARD_FLAG.match(clause)
     if m:
@@ -667,10 +815,12 @@ def _parse_clauses(raw, line_no, param_types):
         None, None, [], [], None
     if raw is None:
         return effect_override, approval, caps, guards, on_err
+    if not raw.strip() or any(not c.strip() for c in raw.split(",")):
+        raise CompileError(line_no, "empty clause segment "
+                           "([] and trailing/double commas are "
+                           "silent edits, not clauses)")
     for clause in raw.split(","):
         clause = clause.strip()
-        if not clause:
-            continue
         if clause.startswith("effect "):
             if effect_override is not None:
                 raise CompileError(
@@ -695,6 +845,14 @@ def _parse_clauses(raw, line_no, param_types):
             approval = mode
         elif _CAP_CALLS.match(clause):
             m = _CAP_CALLS.match(clause)
+            if "calls" in param_types:
+                raise CompileError(
+                    line_no, "ambiguous cap: [cap calls<=N/hour] is "
+                    "the rate cap, but a param named `calls` exists "
+                    "— rename the param so the bound cannot be "
+                    "silently reinterpreted")
+            if len(m.group("max")) > 18:
+                raise CompileError(line_no, "calls cap too large")
             caps.append({"kind": "calls", "max": int(m.group("max")),
                          "per": m.group("per")})
         elif _CAP_MAX.match(clause):
@@ -708,8 +866,16 @@ def _parse_clauses(raw, line_no, param_types):
                     f"param {m.group('param')} is meaningless")
             # Decimal caps are first-class: [cap amount<=1.5],
             # shadow form [cap amount<=1.1@2] == 1.5.
+            cap_max = parse_shadow(m.group("max"), line_no)
+            if cap_max < 0 and param_types[m.group("param")] \
+                    in ("string", "array"):
+                raise CompileError(
+                    line_no, f"cap max {cap_max} on "
+                    f"{param_types[m.group('param')]} param "
+                    f"{m.group('param')} bounds a length and can "
+                    "never hold")
             caps.append({"kind": "max", "param": m.group("param"),
-                         "max": parse_shadow(m.group("max"), line_no)})
+                         "max": cap_max})
         elif _CAP_ENUM.match(clause):
             m = _CAP_ENUM.match(clause)
             if m.group("param") not in param_types:
@@ -752,6 +918,30 @@ def _layers(effect, guards=()):
     return layers
 
 
+def _name_key(name):
+    """Shadowing key: case, unicode normalization, and separator
+    spelling must not let a second tool hide behind the first
+    (get_x / GET_X / get-x / get.x are one name to any adapter
+    that normalizes, so they are one name here)."""
+    return re.sub(r"[-._]+", "_",
+                  unicodedata.normalize("NFC", name).casefold())
+
+
+def _valid_name(name):
+    return isinstance(name, str) and bool(name) \
+        and unicodedata.normalize("NFC", name) == name \
+        and re.fullmatch(r"[^\W\d_][\w-]*(?:\.[^\W\d_][\w-]*)*",
+                         name, re.UNICODE) is not None
+
+
+def _check_name(name, line_no, what):
+    if not _valid_name(name):
+        raise CompileError(
+            line_no, f"bad {what} name: {name!r} (letter-led "
+            "segments of letters/digits/_/-, dot-separated, "
+            "NFC-normalized)")
+
+
 def compile_source(text):
     """Compile .hum source text to the manifest document (dict).
 
@@ -760,6 +950,15 @@ def compile_source(text):
     if not isinstance(text, str):
         raise CompileError(0, f"source must be text, got "
                            f"{type(text).__name__}")
+    if len(text) > 4_000_000:
+        raise CompileError(0, "source too large (4M characters max)")
+    if text.startswith("\ufeff"):
+        text = text[1:]  # encoding marker, not content
+    try:
+        text.encode("utf-8", "strict")
+    except UnicodeEncodeError:
+        raise CompileError(0, "source is not valid utf-8 text "
+                           "(lone surrogates refused)")
     agent = {"name": None, "base": 9}
     default_approval = None
     owner = None
@@ -775,6 +974,7 @@ def compile_source(text):
             if tools:
                 raise CompileError(line_no, "agent header must come "
                                    "before tool lines")
+            _check_name(m.group("name"), line_no, "agent")
             agent["name"] = m.group("name")
             if m.group("base") == "logos":
                 # The whole, not one shadow of it: each layer projects
@@ -782,6 +982,8 @@ def compile_source(text):
                 # values stay invariant across the boundary.
                 agent["base"] = "logos"
             elif m.group("base"):
+                if len(m.group("base")) > 2:
+                    raise CompileError(line_no, "base must be 2..36")
                 base = int(m.group("base"))
                 if not 2 <= base <= 36:
                     raise CompileError(line_no, f"base must be 2..36, "
@@ -795,6 +997,7 @@ def compile_source(text):
             if tools:
                 raise CompileError(line_no, "owner line must come "
                                    "before tool lines")
+            _check_name(m.group("id"), line_no, "owner")
             owner = m.group("id")
             continue
         m = _DEFAULT_APPROVAL.match(line)
@@ -816,9 +1019,12 @@ def compile_source(text):
         if not m:
             raise CompileError(line_no, f"unparseable .hum line: {raw!r}")
         reg, name = m.group("reg"), m.group("name")
-        if name in seen:
-            raise CompileError(line_no, f"duplicate tool: {name}")
-        seen.add(name)
+        _check_name(name, line_no, "tool")
+        if _name_key(name) in seen:
+            raise CompileError(
+                line_no, f"duplicate tool: {name} (case/separator/"
+                "normalization variants shadow the first definition)")
+        seen.add(_name_key(name))
         params = _parse_params(m.group("params"), line_no)
         doc = (m.group("doc") or "").strip()
         override, approval, caps, guards, on_err = _parse_clauses(
@@ -866,6 +1072,19 @@ def compile_source(text):
         effect = declared
 
         if effect == "write":
+            if approval is not None and default_approval is not None \
+                    and APPROVAL_MODES.index(approval) > \
+                    APPROVAL_MODES.index(default_approval):
+                # APPROVAL_MODES is strongest-first. The owner
+                # default is a floor: a per-tool clause weaker than
+                # it is a silent downgrade, same as a weaker second
+                # approval clause.
+                raise CompileError(
+                    line_no, f"{name} approval {approval!r} is "
+                    f"weaker than the owner default "
+                    f"{default_approval!r} — the default is a floor, "
+                    "raise the clause or lower the default on the "
+                    "record")
             approval = approval or default_approval
             if approval is None:
                 raise CompileError(
@@ -954,10 +1173,80 @@ def canonical_tools_json(doc):
             "tools without their approval/caps/guards must not travel")
     names = [t.get("name") if isinstance(t, dict) else None
              for t in doc["tools"]]
-    if len(set(names)) != len(names) or None in names:
+    if len(set(names)) != len(names) or None in names \
+            or not all(isinstance(n, str) and n for n in names):
         raise ValueError(
             "refusing canonical projection: duplicate/malformed "
             "tool entries (a read must not shadow a write)")
+    if len({_name_key(n) for n in names}) != len(names):
+        raise ValueError(
+            "refusing canonical projection: tool names shadow each "
+            "other under case/separator normalization")
+    # Policy must cover exactly the tools, completely: a missing
+    # entry or field is dropped guards/caps/approval, an extra
+    # entry is unrecognized privilege. Neither travels.
+    if set(doc["policy"]) != set(names):
+        raise ValueError(
+            "refusing canonical projection: policy keys do not "
+            "match tool names exactly (missing entry drops "
+            "guards/caps; extra entry is unrecognized privilege)")
+    for tool in doc["tools"]:
+        if tool.get("register") not in REGISTERS \
+                or tool.get("effect") not in EFFECTS:
+            raise ValueError(
+                f"refusing canonical projection: {tool['name']} "
+                "has unknown register/effect")
+        if tool["register"] in REGISTER_EFFECT and \
+                tool["effect"] != REGISTER_EFFECT[tool["register"]]:
+            raise ValueError(
+                f"refusing canonical projection: {tool['name']} "
+                f"register {tool['register']} means "
+                f"{REGISTER_EFFECT[tool['register']]}, not "
+                f"{tool['effect']} — downgrade refused")
+        pol = doc["policy"][tool["name"]]
+        if not isinstance(pol, dict) or set(pol) != {
+                "approval", "caps", "guards", "logos_params",
+                "errors"}:
+            raise ValueError(
+                f"refusing canonical projection: {tool['name']} "
+                "policy entry incomplete (approval/caps/guards/"
+                "logos_params/errors must all be present)")
+        if pol["approval"] is not None \
+                and pol["approval"] not in APPROVAL_MODES:
+            raise ValueError(
+                f"refusing canonical projection: {tool['name']} "
+                "unknown approval mode")
+        if (tool["effect"] == "write"
+                or tool["register"] == ".san") \
+                and not pol["approval"]:
+            raise ValueError(
+                f"refusing canonical projection: write "
+                f"{tool['name']} has no approval binding")
+        if not isinstance(pol["caps"], list) \
+                or not isinstance(pol["guards"], list) \
+                or not isinstance(pol["logos_params"], list):
+            raise ValueError(
+                f"refusing canonical projection: {tool['name']} "
+                "caps/guards/logos_params must be lists")
+    agent = doc.get("agent")
+    if not isinstance(agent, dict) or set(agent) != {"name", "base"} \
+            or not (agent["name"] is None
+                    or _valid_name(agent["name"])) \
+            or not (agent["base"] == "logos"
+                    or (isinstance(agent["base"], int)
+                        and not isinstance(agent["base"], bool)
+                        and 2 <= agent["base"] <= 36)):
+        raise ValueError(
+            "refusing canonical projection: malformed agent header")
+    if not (doc.get("owner") is None
+            or _valid_name(doc.get("owner"))):
+        raise ValueError(
+            "refusing canonical projection: malformed owner")
+    if not (doc.get("default_approval") is None
+            or doc.get("default_approval") in APPROVAL_MODES):
+        raise ValueError(
+            "refusing canonical projection: malformed "
+            "default_approval")
     return json.dumps(_canon_obj({
         "agent": doc.get("agent"), "owner": doc.get("owner"),
         "default_approval": doc.get("default_approval"),
@@ -1114,10 +1403,18 @@ def _errors_wider(old_errors, new_errors):
         return old_errors != new_errors
     old_codes = old_errors.get("codes")
     new_codes = new_errors.get("codes")
-    if isinstance(old_codes, list) and old_codes:
-        if not isinstance(new_codes, list) or not new_codes:
+    def _code_set(codes):
+        if not isinstance(codes, list) \
+                or not all(isinstance(c, str) for c in codes):
+            return None  # malformed: unprovable, never crash
+        return set(codes)
+    old_set, new_set = _code_set(old_codes), _code_set(new_codes)
+    if old_set is None or new_set is None:
+        return old_errors != new_errors
+    if old_set:
+        if not new_set:
             return True  # declared codes -> any error
-        if not set(new_codes) <= set(old_codes):
+        if not new_set <= old_set:
             return True
     if new_errors.get("on_err") != old_errors.get("on_err") \
             and new_errors.get("on_err") is not None:
@@ -1145,7 +1442,10 @@ def diff_manifests(old, new):
         by_name = {}
         for t in doc["tools"]:
             if not isinstance(t, dict) \
-                    or not isinstance(t.get("name"), str):
+                    or not _valid_name(t.get("name")):
+                # A name with a newline could spoof diff lines in
+                # the owner-review output; malformed names are
+                # escalated and never echoed raw.
                 details.append(f"! {label} manifest has a "
                                "malformed tool entry")
                 escalated = True
@@ -1174,6 +1474,15 @@ def diff_manifests(old, new):
     if old.get("agent") != new.get("agent"):
         details.append(f"~ agent {old.get('agent')} -> "
                        f"{new.get('agent')}")
+        escalated = True  # who/what the agent is: always review
+    for label, doc, by_name in (("old", old, o), ("new", new, n)):
+        pol_keys = set(doc["policy"]) \
+            if isinstance(doc.get("policy"), dict) else None
+        if pol_keys != set(by_name):
+            details.append(f"! {label} manifest policy keys do not "
+                           "match its tools (dropped or extra "
+                           "privilege)")
+            escalated = True
     for name in sorted(set(n) - set(o)):
         t = n[name]
         pol = new.get("policy", {}).get(name, {}) \
@@ -1207,15 +1516,35 @@ def diff_manifests(old, new):
             details.append(f"~ {name}: definition changed "
                            f"({nt.get('effect')} unchanged)")
         # Param-level widening.
-        def params_of(t):
+        # Layer removal drops a defense an adapter may key on,
+        # even when policy still carries the binding.
+        old_layers = ot.get("layers")
+        new_layers = nt.get("layers")
+        if isinstance(old_layers, list) and old_layers and not (
+                isinstance(new_layers, list)
+                and set(map(str, old_layers))
+                <= set(map(str, new_layers))):
+            details.append(f"~ {name}: layers removed "
+                           f"{old_layers} -> {new_layers}")
+            escalated = True
+        def params_of(t, label):
             out = {}
             if isinstance(t.get("params"), list):
                 for p in t["params"]:
                     if isinstance(p, dict) \
                             and isinstance(p.get("name"), str):
+                        if p["name"] in out:
+                            details.append(
+                                f"! {label} {name} duplicates param "
+                                f"{p['name']} (shadowing)")
+                            nonlocal_escalate()
                         out[p["name"]] = p
             return out
-        op_params, np_params = params_of(ot), params_of(nt)
+        def nonlocal_escalate():
+            nonlocal escalated
+            escalated = True
+        op_params = params_of(ot, "old")
+        np_params = params_of(nt, "new")
         for pname in sorted(set(np_params) - set(op_params)):
             details.append(f"~ {name}: param +{pname} "
                            f"({np_params[pname].get('type')})")
@@ -1273,8 +1602,20 @@ def diff_manifests(old, new):
                 escalated = True
             if _caps_weaker(op.get("caps", []), np_.get("caps", [])):
                 escalated = True
-            old_logos = set(op.get("logos_params") or [])
-            new_logos = set(np_.get("logos_params") or [])
+            def _logos_set(pol):
+                raw = pol.get("logos_params")
+                if raw is None:
+                    return set()
+                if not isinstance(raw, list) or not all(
+                        isinstance(x, str) for x in raw):
+                    return None  # malformed: unprovable, no crash
+                return set(raw)
+            old_logos, new_logos = _logos_set(op), _logos_set(np_)
+            if old_logos is None or new_logos is None:
+                details.append(f"~ {name}: malformed logos_params")
+                escalated = True
+                old_logos = old_logos or set()
+                new_logos = new_logos or set()
             if old_logos - new_logos:
                 details.append(
                     f"~ {name}: logos params removed "
@@ -1780,6 +2121,16 @@ class OwnerAuthority:
             raise ValueError(f"{tool_name} has no policy entry "
                              "— fail closed")
         pol = policy[tool_name]
+        if tool["register"] in REGISTER_EFFECT and \
+                tool["effect"] != REGISTER_EFFECT[tool["register"]]:
+            raise ValueError(
+                f"{tool_name} register {tool['register']} means "
+                f"{REGISTER_EFFECT[tool['register']]}, not "
+                f"{tool['effect']} — downgrade refused")
+        if set(pol) != {"approval", "caps", "guards",
+                        "logos_params", "errors"}:
+            raise ValueError(f"{tool_name} policy entry incomplete "
+                             "— fail closed")
         mode = pol.get("approval")
         if not _approval_required(tool, pol):
             raise ValueError(f"{tool_name} needs no approval")
@@ -2014,25 +2365,43 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
                       f"{tool_name} has no policy entry — "
                       "guards/caps/approval must not be dropped")
     pol = policy[tool_name]
-    if set(pol) - {"approval", "caps", "guards", "logos_params",
-                   "errors"}:
+    if set(pol) != {"approval", "caps", "guards", "logos_params",
+                    "errors"}:
+        # Complete defaults are the contract: a missing field is
+        # dropped guards/caps/logos/errors, not a default to guess.
         return refuse("bad_policy",
-                      f"{tool_name} policy has unknown fields")
-    guards = pol.get("guards", [])
-    caps = pol.get("caps", [])
+                      f"{tool_name} policy entry incomplete — "
+                      "approval/caps/guards/logos_params/errors "
+                      "must all be present")
+    guards = pol["guards"]
+    caps = pol["caps"]
     if not isinstance(guards, list) or not isinstance(caps, list):
         return refuse("bad_policy", "guards/caps must be lists")
-    declared_errors = pol.get("errors")
+    declared_errors = pol["errors"]
     if declared_errors is not None and (
             not isinstance(declared_errors, dict)
-            or set(declared_errors) - {"codes", "on_err"}
-            or not isinstance(declared_errors.get("codes", []), list)
-            or not all(isinstance(c, str)
-                       for c in declared_errors.get("codes", []))
-            or not (declared_errors.get("on_err") is None
-                    or isinstance(declared_errors.get("on_err"),
-                                  str))):
+            or set(declared_errors) != {"codes", "on_err"}
+            or not isinstance(declared_errors["codes"], list)
+            or not all(isinstance(c, str) and _ERR_CODE.match(c)
+                       for c in declared_errors["codes"])
+            or len(set(declared_errors["codes"]))
+            != len(declared_errors["codes"])
+            or not (declared_errors["on_err"] is None
+                    or isinstance(declared_errors["on_err"], str))):
         return refuse("bad_policy", "malformed errors declaration")
+    if declared_errors is not None \
+            and declared_errors["on_err"] is not None:
+        # Same rule as the compiler, for hand-built docs: errors
+        # route to a registered channel tool only, never to a
+        # write (or to the tool itself).
+        target = declared_errors["on_err"]
+        dests = [t for t in doc["tools"] if isinstance(t, dict)
+                 and t.get("name") == target]
+        if len(dests) != 1 or dests[0].get("effect") != "channel" \
+                or target == tool_name:
+            return refuse("bad_policy",
+                          f"on_err target {target!r} is not a "
+                          "registered channel tool")
     # Typed validation first: a wrong-typed or unknown arg is
     # bad_args, never a guard verdict the caller can probe.
     args, error = _validate_args(tool, args, pol)
@@ -2048,6 +2417,14 @@ def simulate_call(doc, tool_name, args, audit, approval=None,
                       {"param": param, "expected": expected,
                        "got": got})
     param_names = {pp["name"] for pp in tool["params"]}
+    logos_params = pol["logos_params"]
+    if not isinstance(logos_params, list) \
+            or not all(isinstance(x, str) for x in logos_params) \
+            or len(set(logos_params)) != len(logos_params) \
+            or not set(logos_params) <= param_names:
+        return refuse("bad_policy",
+                      f"{tool_name} logos_params must be unique "
+                      "names of real params")
     # Malformed guard/cap shapes refuse before any verdict, so a
     # broken policy cannot be probed guard-by-guard.
     for guard in guards:
@@ -2287,11 +2664,28 @@ def main(argv=None):
             if len(paths) != 2:
                 return _cli_error("call needs FILE.hum and TOOL")
             approve_as = flags.get("--approve-as")
-            args = json.loads(flags["--args"]) \
+            def strict_json(raw, flag):
+                # Duplicate keys must not silently reinterpret the
+                # call ({"amount":1,"amount":999} approved 999);
+                # NaN/Infinity are not JSON and never exact args.
+                def no_dupes(pairs):
+                    obj = {}
+                    for k, v in pairs:
+                        if k in obj:
+                            raise ValueError(
+                                f"{flag} has duplicate key {k!r}")
+                        obj[k] = v
+                    return obj
+                def no_constant(name):
+                    raise ValueError(
+                        f"{flag} contains non-JSON constant {name}")
+                return json.loads(raw, object_pairs_hook=no_dupes,
+                                  parse_constant=no_constant)
+            args = strict_json(flags["--args"], "--args") \
                 if "--args" in flags else {}
             if not isinstance(args, dict):
                 return _cli_error("--args must be a JSON object")
-            state = json.loads(flags["--state"]) \
+            state = strict_json(flags["--state"], "--state") \
                 if "--state" in flags else None
             if state is not None and not isinstance(state, dict):
                 return _cli_error("--state must be a JSON object")
@@ -2328,6 +2722,8 @@ def main(argv=None):
     except CompileError as e:
         print(f"compile error: {e}", file=sys.stderr)
         return 1
+    except RecursionError:
+        return _cli_error("input nested too deep")
     except (ValueError, OSError) as e:
         # Bad flags, bad JSON, unreadable file: usage error, no
         # traceback, nothing simulated.

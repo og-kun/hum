@@ -13,6 +13,10 @@ import math
 import threading
 import time
 from fractions import Fraction
+from types import MappingProxyType
+
+__all__ = ["REGISTRY", "BY_ID", "UnknownErrorCode", "lookup",
+           "code_for_id", "finite_number", "MonotonicClock", "Deadline"]
 
 # id, severity (info|warn|error|fatal), retryable, phase
 REGISTRY = {
@@ -49,42 +53,64 @@ REGISTRY = {
     "execution_failed": (28, "fatal", False, "commit"),
     "malformed_guard": (29, "error", False, "prepare"),
     "malformed_cap": (30, "error", False, "prepare"),
+    # Round-5 additions: every code the binary/frame/decimal drafts
+    # emit is registered here (they previously refused with codes a
+    # strict peer would itself refuse as undeclared). Append-only.
+    "bad_binary_frame": (31, "error", False, "frame"),
+    "binary_bad_tag": (32, "error", False, "frame"),
+    "binary_bad_utf8": (33, "error", False, "frame"),
+    "binary_float": (34, "error", False, "frame"),
+    "binary_int_range": (35, "error", False, "frame"),
+    "binary_noncanonical": (36, "error", False, "frame"),
+    "binary_too_deep": (37, "error", False, "frame"),
+    "binary_too_large": (38, "error", False, "frame"),
+    "binary_trailing": (39, "error", False, "frame"),
+    # Retryable like frame_truncated: the same value, delivered
+    # whole, may succeed. (Root registry marks it non-retryable;
+    # that disagreement is an open taxonomy item, not silent.)
+    "binary_truncated": (40, "error", True, "frame"),
+    "binary_type": (41, "error", False, "frame"),
 }
-BY_ID = {v[0]: k for k, v in REGISTRY.items()}
+# Ids are a stable taxonomy: unique and contiguous, checked at import,
+# and the maps are frozen so a caller cannot renumber or collide ids
+# at runtime and desync REGISTRY from BY_ID.
+_ids = [v[0] for v in REGISTRY.values()]
+if sorted(_ids) != list(range(len(_ids))):
+    raise ValueError("error registry ids must be unique/contiguous")
+BY_ID = MappingProxyType({v[0]: k for k, v in REGISTRY.items()})
+REGISTRY = MappingProxyType(REGISTRY)
 
 class UnknownErrorCode(ValueError): pass
 
 def lookup(code):
     # Type-strict: an unhashable / non-string code is a structured
     # UnknownErrorCode, never a TypeError crash or an == match.
-    if not isinstance(code, str) or code not in REGISTRY:
+    if type(code) is not str or code not in REGISTRY:
         raise UnknownErrorCode(repr(code)[:80])
     i, sev, retry, phase = REGISTRY[code]
     return {"code": code, "id": i, "severity": sev, "retryable": retry, "phase": phase}
 
 def code_for_id(i):
     # True == 1 and 1.0 == 1 must not alias a registry id.
-    if isinstance(i, bool) or not isinstance(i, int) or i not in BY_ID:
+    if type(i) is not int or i not in BY_ID:
         raise UnknownErrorCode(f"id {i!r}"[:80])
     return BY_ID[i]
 
 def _check_ns(value, what):
     """Time values are exact integers. bool/float/NaN/inf refuse."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    if type(value) is not int:
         raise ValueError(f"{what} must be integer nanoseconds, "
                          f"got {type(value).__name__}")
     return value
 
 def finite_number(value):
     """True only for int/Fraction/finite float (never bool/NaN/inf)."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
+    if type(value) is int:
         return True
-    if isinstance(value, float):
+    if type(value) is float:
         return math.isfinite(value)
-    # isinstance, not a class-name string a spoof class could claim.
-    return isinstance(value, Fraction)
+    # Exact type, not a class-name string a spoof class could claim.
+    return type(value) is Fraction
 
 class MonotonicClock:
     """Injectable monotonic ns clock. Wall clock is separate, display-only.
@@ -94,7 +120,7 @@ class MonotonicClock:
     taken at construction would freeze every deadline forever.
     """
     def __init__(self, start_ns=0, wall_ns=0, _real=False):
-        if not isinstance(_real, bool):
+        if type(_real) is not bool:
             raise ValueError("_real must be bool")
         self._mono = _check_ns(start_ns, 'start_ns')
         self._wall = _check_ns(wall_ns, 'wall_ns')

@@ -28,8 +28,11 @@ class FrameRefuse(Refuse):
         super().__init__(code, msg or code)
 
 def frame(value, version=2, flags=0):
-    if isinstance(version, bool) or version not in SUPPORTED:
+    if type(version) is not int or version not in SUPPORTED:
         raise FrameRefuse("unsupported_version")
+    if type(flags) is not int:
+        raise FrameRefuse("binary_type",
+                          "flags must be exact int 0")
     if flags:
         raise FrameRefuse("unknown_critical_extension",
                           "reconciled frame has no flags field")
@@ -45,11 +48,10 @@ def unframe(data, known_extensions=(), max_payload=MAX_PAYLOAD,
     """Return (version, flags, value). flags is always 0 (no such
     field); kept in the tuple so callers cannot invent flag semantics.
     Fail-closed on every defect."""
-    if not isinstance(data, (bytes, bytearray)):
+    if type(data) not in (bytes, bytearray):
         raise FrameRefuse("binary_type", "frame input must be bytes")
     data = bytes(data)
-    if isinstance(max_payload, bool) or not isinstance(max_payload, int) \
-            or max_payload < 0:
+    if type(max_payload) is not int or max_payload < 0:
         raise FrameRefuse("frame_oversize", "bad max_payload")
     if not data.startswith(MAGIC):
         # v1 bare value; refuse v2 tags rather than guessing.
@@ -61,8 +63,10 @@ def unframe(data, known_extensions=(), max_payload=MAX_PAYLOAD,
                 max_size=max_payload, expect_schema=expect_schema,
                 known_schemas=known_schemas)
         except Refuse as e:
-            code = ("schema_mismatch" if e.code == "binary_bad_tag"
-                    else e.code)
+            code = {"binary_bad_tag": "schema_mismatch",
+                    "binary_truncated": "frame_truncated",
+                    "binary_too_large": "frame_oversize"}.get(
+                        e.code, e.code)
             raise FrameRefuse(code, str(e))
     try:
         version, value = _B.unframe(
@@ -73,15 +77,23 @@ def unframe(data, known_extensions=(), max_payload=MAX_PAYLOAD,
         code = {"bad_binary_frame": "non_canonical",
                 "binary_truncated": "frame_truncated",
                 "binary_too_large": "frame_oversize"}.get(e.code, e.code)
-        # Length-field mismatch on a truncated frame reads as truncated.
-        if e.code == "bad_binary_frame" and "truncated" in str(e):
+        # Length-field mismatch / short header reads as truncated.
+        if e.code == "bad_binary_frame" and \
+                ("truncated" in str(e) or "short" in str(e)):
             code = "frame_truncated"
         raise FrameRefuse(code, str(e))
     return version, 0, value
 
-def signing_bytes(frame_bytes):
+def signing_bytes(frame_bytes, known_extensions=(),
+                  max_payload=MAX_PAYLOAD, expect_schema=None,
+                  known_schemas=None):
     """Signing bytes for an already-framed value: the frame is parsed
     and re-framed canonically first, so non-canonical or mis-versioned
-    bytes can never be signed under this domain."""
-    version, _flags, value = unframe(frame_bytes)
+    bytes can never be signed under this domain. A schema-bound frame
+    needs its expectation here too — signing must not become the
+    path that skips manifest verification."""
+    version, _flags, value = unframe(
+        frame_bytes, known_extensions=known_extensions,
+        max_payload=max_payload, expect_schema=expect_schema,
+        known_schemas=known_schemas)
     return _B.signing_bytes(value, version=version)

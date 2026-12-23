@@ -4,12 +4,17 @@
 Generated from humc.py (`python3 humc.py verbs`) — the table in
 code is the truth; this file is its published copy.
 
-The lead verb of a tool name implies an effect. Inference must
-not contradict the register; mismatch errors quote this table.
-Ambiguous lead verbs refuse to guess: declare `[effect ...]`.
+The lead verb of a tool name implies an effect. Inference takes
+the strongest effect stated anywhere — lead verb, any name word
+(morphology normalized: `deleting_records` is a write), or any
+exact doc verb — so a weaker lead cannot mask a stronger one.
+Inference must not contradict the register; mismatch errors
+quote this table. Ambiguous lead verbs refuse to guess: declare
+`[effect ...]` (an on-record override also resolves misleading
+verbiage, e.g. `get_deleted_items [effect read]`).
 
-- read: check, describe, fetch, find, get, inspect, list, query, read, search, show, status
-- write: add, create, delete, deploy, execute, mint, move, pay, post, publish, put, remove, revoke, rotate, save, send, set, update, write
-- channel: await, hold, listen, nurture, on, receive, relay, stream, subscribe, watch
+- read: check, describe, download, fetch, find, get, inspect, list, query, read, search, show, status, view
+- write: add, approve, authorize, cancel, charge, commit, copy, create, delete, deploy, deposit, destroy, disable, drop, edit, enable, erase, execute, grant, import, install, issue, lock, merge, mint, modify, move, pay, post, publish, push, put, refund, register, remove, rename, reset, revoke, rotate, save, send, set, sign, transfer, truncate, unlock, update, upload, withdraw, write
+- channel: await, broadcast, hold, listen, nurture, on, receive, relay, stream, subscribe, watch
 - ambiguous: apply, close, handle, manage, open, prepare, process, refresh, resolve, run, start, stop, sync
 - ambiguous lead verbs must declare [effect ...]; unlisted verbs infer from the doc, default read

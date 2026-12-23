@@ -27,10 +27,23 @@ against an expected (manifest_hash, tool, version) at decode time via
 decode(..., expect_schema=(hash, tool, version)) — a schema-bound
 payload for a different manifest/tool/version is schema_mismatch,
 never silently accepted.
+Round-5: exact value types only (a str/int/list subclass with lying
+methods is not a canonical value); tool names are identifiers
+[a-z][a-z0-9_]* (no control-char/homoglyph tool identities); private
+extension ids >= 0x8000 are never critical, known or not; encode
+spends from the size budget as it goes, so an oversize value refuses
+before it is materialized, and there are no caller-supplied
+depth/counter parameters to bypass the caps with.
 © 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 """
 import hashlib, math, re, struct
 from dataclasses import dataclass
+
+__all__ = ["Refuse", "Decimal", "Time", "Duration", "SchemaBound",
+           "ErrorValue", "Extension", "encode", "decode", "decode_v1",
+           "frame", "unframe", "signing_bytes", "hash_value",
+           "manifest_hash", "verify_schema_bound", "MAX_SIZE",
+           "MAX_DEPTH", "MAX_NODES", "I128_MIN", "I128_MAX"]
 
 class Refuse(ValueError):
     def __init__(self, code, msg=""):
@@ -39,14 +52,24 @@ class Refuse(ValueError):
 MAX_SIZE, MAX_DEPTH, MAX_NODES = 16_777_216, 64, 1_000_000
 I128_MIN, I128_MAX = -(1 << 127), (1 << 127) - 1
 MAX_EXT_ID = (1 << 64) - 1
+PRIVATE_EXT_MIN = 0x8000  # private/experimental ids: never critical
 MAX_SCHEMA_VERSION = (1 << 32) - 1
 MAX_TOOL_LEN = 256
+_TOOL_RE = re.compile(r"[a-z][a-z0-9_]*")
+_ERROR_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 def _int_field(value, what):
-    """Exact int fields only: bool/float/NaN/inf are not integers here."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    """Exact int fields only: bool/float/NaN/inf/int-subclass are not
+    integers here."""
+    if type(value) is not int:
         raise Refuse("binary_type", f"{what} must be an exact integer")
     return value
+
+def _check_tool_name(tool):
+    if type(tool) is not str or len(tool) > MAX_TOOL_LEN \
+            or not _TOOL_RE.fullmatch(tool):
+        raise Refuse("schema_mismatch", "bad schema tool name")
+    return tool
 
 @dataclass(frozen=True)
 class Decimal: coeff: int; scale: int
@@ -83,101 +106,125 @@ def _canon_decimal(v):
     if v.coeff != 0 and v.coeff % 10 == 0:
         raise Refuse("binary_noncanonical", "decimal trailing zero")
 
-def encode(v, _depth=0, _counter=None):
-    if _counter is None: _counter = [0]
-    _counter[0] += 1
-    if _counter[0] > MAX_NODES: raise Refuse("binary_too_large", "node cap")
-    if _depth > MAX_DEPTH: raise Refuse("binary_too_deep")
-    out = _encode(v, _depth, _counter)
-    if _depth == 0 and len(out) > MAX_SIZE:
-        raise Refuse("binary_too_large", "size cap")
-    return out
+def encode(v):
+    """Canonical bytes for an exact-typed value, or Refuse.
 
-def _encode(v, _depth, _counter):
-    if v is None: return b"\x00"
-    if v is False: return b"\x01"
-    if v is True: return b"\x02"
-    if isinstance(v, int):
+    No caller-supplied depth/counter/budget: caps are not negotiable.
+    The size budget is spent fragment by fragment, so a value whose
+    encoding would exceed MAX_SIZE refuses before the oversize byte
+    string is materialized (a list repeating one 1MiB chunk 100 times
+    must not join 100MiB to learn it is too large)."""
+    return _encode(v, 0, [0], [MAX_SIZE])
+
+def _spend(budget, n):
+    if n > budget[0]:
+        raise Refuse("binary_too_large", "size cap")
+    budget[0] -= n
+
+def _encode(v, depth, counter, budget):
+    counter[0] += 1
+    if counter[0] > MAX_NODES: raise Refuse("binary_too_large", "node cap")
+    if depth > MAX_DEPTH: raise Refuse("binary_too_deep")
+    if v is None: _spend(budget, 1); return b"\x00"
+    if v is False: _spend(budget, 1); return b"\x01"
+    if v is True: _spend(budget, 1); return b"\x02"
+    if type(v) is int:
         if not I128_MIN <= v <= I128_MAX:
             raise Refuse("binary_int_range")
-        return b"\x03" + _zig(v)
-    if isinstance(v, float):
+        out = b"\x03" + _zig(v); _spend(budget, len(out)); return out
+    if type(v) is float:
         if not math.isfinite(v): raise Refuse("binary_float", "NaN/inf refused")
         if v == 0.0 and math.copysign(1.0, v) < 0:
             raise Refuse("binary_noncanonical", "-0.0 refused")
-        return b"\x04" + struct.pack(">d", v)
-    if isinstance(v, str):
+        _spend(budget, 9); return b"\x04" + struct.pack(">d", v)
+    if type(v) is str:
+        # utf-8 bytes >= char count: refuse before copying a huge str.
+        if len(v) > budget[0]: raise Refuse("binary_too_large")
         try: b = v.encode("utf-8", "strict")
         except UnicodeEncodeError: raise Refuse("binary_bad_utf8")
-        if len(b) > MAX_SIZE: raise Refuse("binary_too_large")
-        return b"\x05" + _lp(b)
-    if isinstance(v, (bytes, bytearray)):
-        if len(v) > MAX_SIZE: raise Refuse("binary_too_large")
+        out = b"\x05" + _lp(b); _spend(budget, len(out)); return out
+    if type(v) in (bytes, bytearray):
+        _spend(budget, 1 + len(_varint(len(v))) + len(v))
         return b"\x06" + _lp(bytes(v))
-    if isinstance(v, list):
+    if type(v) is list:
         if len(v) > MAX_NODES: raise Refuse("binary_too_large")
-        return b"\x07" + _varint(len(v)) + b"".join(
-            encode(x, _depth + 1, _counter) for x in v)
-    if isinstance(v, dict):
+        items = list(v)  # snapshot: header count must match parts
+        header = b"\x07" + _varint(len(items)); _spend(budget, len(header))
+        parts = [header]
+        for x in items:
+            parts.append(_encode(x, depth + 1, counter, budget))
+        return b"".join(parts)
+    if type(v) is dict:
         if len(v) > MAX_NODES: raise Refuse("binary_too_large")
         items = []
         for k in v:
-            if not isinstance(k, str): raise Refuse("binary_type", "dict key")
+            if type(k) is not str: raise Refuse("binary_type", "dict key")
+            if len(k) > budget[0]: raise Refuse("binary_too_large")
             try: kb = k.encode("utf-8", "strict")
             except UnicodeEncodeError: raise Refuse("binary_bad_utf8")
+            # Spend key bytes as copied, not after every key is held.
+            _spend(budget, len(_varint(len(kb))) + len(kb))
             items.append((kb, v[k]))
         items.sort(key=lambda kv: kv[0])
-        return b"\x08" + _varint(len(items)) + b"".join(
-            _lp(kb) + encode(x, _depth + 1, _counter) for kb, x in items)
-    if isinstance(v, Decimal):
+        header = b"\x08" + _varint(len(items)); _spend(budget, len(header))
+        parts = [header]
+        for kb, x in items:
+            parts.append(_lp(kb))
+            parts.append(_encode(x, depth + 1, counter, budget))
+        return b"".join(parts)
+    if type(v) is Decimal:
         _canon_decimal(v)
-        return b"\x09" + _zig(v.scale) + _zig(v.coeff)
-    if isinstance(v, Time):
+        out = b"\x09" + _zig(v.scale) + _zig(v.coeff)
+        _spend(budget, len(out)); return out
+    if type(v) is Time:
         _int_field(v.unix_nanos, "time nanos")
         _int_field(v.offset_minutes, "time offset")
         if not -840 <= v.offset_minutes <= 840:
             raise Refuse("binary_noncanonical", "offset out of range")
         if not I128_MIN <= v.unix_nanos <= I128_MAX:
             raise Refuse("binary_int_range")
-        return b"\x0a" + _zig(v.unix_nanos) + _zig(v.offset_minutes)
-    if isinstance(v, Duration):
+        out = b"\x0a" + _zig(v.unix_nanos) + _zig(v.offset_minutes)
+        _spend(budget, len(out)); return out
+    if type(v) is Duration:
         _int_field(v.nanos, "duration nanos")
         if not I128_MIN <= v.nanos <= I128_MAX:
             raise Refuse("binary_int_range", "duration out of i128")
-        return b"\x0b" + _zig(v.nanos)
-    if isinstance(v, SchemaBound):
-        if not isinstance(v.manifest_hash, (bytes, bytearray)) \
+        out = b"\x0b" + _zig(v.nanos); _spend(budget, len(out)); return out
+    if type(v) is SchemaBound:
+        if type(v.manifest_hash) not in (bytes, bytearray) \
                 or len(v.manifest_hash) != 32:
             raise Refuse("schema_mismatch", "manifest hash must be 32 bytes")
-        if not isinstance(v.tool, str) or not v.tool:
-            raise Refuse("schema_mismatch", "bad schema tool name")
-        try:
-            tool_bytes = v.tool.encode("utf-8", "strict")
-        except UnicodeEncodeError:
-            raise Refuse("binary_bad_utf8", "schema tool name")
-        if len(tool_bytes) > MAX_TOOL_LEN:
-            raise Refuse("schema_mismatch", "bad schema tool name")
+        _check_tool_name(v.tool)
         _int_field(v.version, "schema version")
         if not 1 <= v.version <= MAX_SCHEMA_VERSION:
             raise Refuse("schema_mismatch", "schema version out of range")
-        return (b"\x0c" + bytes(v.manifest_hash) + _lp(tool_bytes)
-                + _varint(v.version) + encode(v.payload, _depth + 1, _counter))
-    if isinstance(v, ErrorValue):
-        if not isinstance(v.code, str) or len(v.code) > 128 \
-                or not re.fullmatch(r"[a-z][a-z0-9_]*", v.code):
+        header = (b"\x0c" + bytes(v.manifest_hash)
+                  + _lp(v.tool.encode("ascii")) + _varint(v.version))
+        _spend(budget, len(header))
+        return header + _encode(v.payload, depth + 1, counter, budget)
+    if type(v) is ErrorValue:
+        if type(v.code) is not str or len(v.code) > 128 \
+                or not _ERROR_RE.fullmatch(v.code):
             raise Refuse("binary_noncanonical", "bad error code")
-        return b"\x0d" + _lp(v.code.encode()) + encode(v.detail, _depth + 1, _counter)
-    if isinstance(v, Extension):
+        header = b"\x0d" + _lp(v.code.encode("ascii"))
+        _spend(budget, len(header))
+        return header + _encode(v.detail, depth + 1, counter, budget)
+    if type(v) is Extension:
         _int_field(v.ext_id, "extension id")
         if not 0 <= v.ext_id <= MAX_EXT_ID:
             raise Refuse("binary_int_range", "extension id out of range")
-        if not isinstance(v.critical, bool):
+        if type(v.critical) is not bool:
             raise Refuse("binary_type", "extension critical must be bool")
-        if not isinstance(v.payload, (bytes, bytearray)):
+        if v.critical and v.ext_id >= PRIVATE_EXT_MIN:
+            raise Refuse("unknown_critical_extension",
+                         "private extension ids are never critical")
+        if type(v.payload) not in (bytes, bytearray):
             raise Refuse("binary_type", "extension payload must be bytes")
-        if len(v.payload) > MAX_SIZE: raise Refuse("binary_too_large")
-        return (b"\x0e" + _varint(v.ext_id)
-                + bytes([1 if v.critical else 0]) + _lp(bytes(v.payload)))
+        header = (b"\x0e" + _varint(v.ext_id)
+                  + bytes([1 if v.critical else 0])
+                  + _varint(len(v.payload)))
+        _spend(budget, len(header) + len(v.payload))
+        return header + bytes(v.payload)
     raise Refuse("binary_type", f"unencodable {type(v).__name__}")
 
 class _R:
@@ -261,14 +308,14 @@ def _decode(r, version, known_ext, depth):
         v = Duration(r.zig()); encode(v); return v
     if tag == 0x0C:
         h = r.take(32); tool = r.utf8(); ver = r.varint()
-        if not tool or len(tool.encode("utf-8")) > MAX_TOOL_LEN \
-                or not 1 <= ver <= MAX_SCHEMA_VERSION:
-            raise Refuse("schema_mismatch", "schema tool/version bounds")
+        _check_tool_name(tool)
+        if not 1 <= ver <= MAX_SCHEMA_VERSION:
+            raise Refuse("schema_mismatch", "schema version bounds")
         return SchemaBound(h, tool, ver,
                            _decode(r, version, known_ext, depth + 1))
     if tag == 0x0D:
         code = r.utf8()
-        if not re.fullmatch(r"[a-z][a-z0-9_]*", code):
+        if len(code) > 128 or not _ERROR_RE.fullmatch(code):
             raise Refuse("binary_noncanonical", "bad error code")
         return ErrorValue(code, _decode(r, version, known_ext, depth + 1))
     if tag == 0x0E:
@@ -278,29 +325,30 @@ def _decode(r, version, known_ext, depth):
         crit = r.byte()
         if crit not in (0, 1): raise Refuse("binary_noncanonical")
         payload = r.lp()
+        if crit and ext_id >= PRIVATE_EXT_MIN:
+            raise Refuse("unknown_critical_extension",
+                         "private extension ids are never critical")
         if ext_id not in known_ext and crit:
             raise Refuse("unknown_critical_extension", str(ext_id))
         return Extension(ext_id, bool(crit), payload)
     raise Refuse("binary_bad_tag", hex(tag))
 
 def manifest_hash(canonical_manifest_bytes):
-    if not isinstance(canonical_manifest_bytes, (bytes, bytearray)):
+    if type(canonical_manifest_bytes) not in (bytes, bytearray):
         raise Refuse("schema_mismatch", "manifest bytes required")
     return hashlib.sha256(bytes(canonical_manifest_bytes)).digest()
 
 def _check_version(version):
     """Frame/decode version is an exact int 1|2. True == 1 and
     1.0 == 1 must not alias a version (signing domain included)."""
-    if isinstance(version, bool) or not isinstance(version, int) \
-            or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2):
         raise Refuse("unsupported_version",
                      f"version must be exact int 1 or 2, "
                      f"got {type(version).__name__}")
     return version
 
 def _check_max_size(max_size):
-    if isinstance(max_size, bool) or not isinstance(max_size, int) \
-            or max_size < 0:
+    if type(max_size) is not int or max_size < 0:
         raise Refuse("binary_too_large", "bad max_size")
     return max_size
 
@@ -323,23 +371,16 @@ def _check_schema_expect(expect, what="expect_schema"):
     """Validate one (manifest_hash, tool, version) expectation
     strictly; malformed expectations refuse schema_mismatch instead
     of crashing on unpack/bytes() or aliasing True == version 1."""
-    if not isinstance(expect, (tuple, list)) or len(expect) != 3:
+    if type(expect) not in (tuple, list) or len(expect) != 3:
         raise Refuse("schema_mismatch",
                      f"{what} must be (manifest_hash, tool, version)")
     manifest_hash_bytes, tool, version = expect
-    if not isinstance(manifest_hash_bytes, (bytes, bytearray)) \
+    if type(manifest_hash_bytes) not in (bytes, bytearray) \
             or len(manifest_hash_bytes) != 32:
         raise Refuse("schema_mismatch",
                      f"{what} manifest_hash must be 32 bytes")
-    if not isinstance(tool, str) or not tool:
-        raise Refuse("schema_mismatch", f"{what} tool must be a name")
-    try:
-        tool_len = len(tool.encode("utf-8", "strict"))
-    except UnicodeEncodeError:
-        raise Refuse("schema_mismatch", f"{what} tool is not utf-8")
-    if tool_len > MAX_TOOL_LEN:
-        raise Refuse("schema_mismatch", f"{what} tool too long")
-    if isinstance(version, bool) or not isinstance(version, int) \
+    _check_tool_name(tool)
+    if type(version) is not int \
             or not 1 <= version <= MAX_SCHEMA_VERSION:
         raise Refuse("schema_mismatch",
                      f"{what} version must be exact int in range")
@@ -373,30 +414,29 @@ def verify_schema_bound(value, manifest_hash_bytes, tool, version):
             (manifest_hash_bytes, tool, version))
     except Refuse:
         return False
-    return (isinstance(value, SchemaBound)
-            and isinstance(value.manifest_hash, (bytes, bytearray))
+    return (type(value) is SchemaBound
+            and type(value.manifest_hash) in (bytes, bytearray)
             and bytes(value.manifest_hash) == exp_hash
             and type(value.tool) is str and value.tool == exp_tool
-            and isinstance(value.version, int)
-            and not isinstance(value.version, bool)
+            and type(value.version) is int
             and value.version == exp_version)
 
 def _schema_bounds(value, out):
-    if isinstance(value, SchemaBound):
+    if type(value) is SchemaBound:
         out.append(value)
         _schema_bounds(value.payload, out)
-    elif isinstance(value, list):
+    elif type(value) is list:
         for x in value: _schema_bounds(x, out)
-    elif isinstance(value, dict):
+    elif type(value) is dict:
         for x in value.values(): _schema_bounds(x, out)
-    elif isinstance(value, ErrorValue):
+    elif type(value) is ErrorValue:
         _schema_bounds(value.detail, out)
     return out
 
 def decode(data, version=2, known_extensions=(), max_size=MAX_SIZE,
            expect_schema=None, known_schemas=None):
     _check_version(version)
-    if not isinstance(data, (bytes, bytearray)):
+    if type(data) not in (bytes, bytearray):
         raise Refuse("binary_type", "decode input must be bytes")
     data = bytes(data)
     _check_max_size(max_size)
@@ -449,7 +489,7 @@ def frame(value, version=2):
 
 def unframe(data, known_extensions=(), max_size=MAX_SIZE,
             expect_schema=None, known_schemas=None):
-    if not isinstance(data, (bytes, bytearray)):
+    if type(data) not in (bytes, bytearray):
         raise Refuse("binary_type", "frame input must be bytes")
     data = bytes(data)
     _check_max_size(max_size)

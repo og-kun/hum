@@ -10,8 +10,9 @@ args (type-tagged hash: {1:"a"} != {"1":"a"}, tuple != list,
 Fraction != {"$rational":[...]}); different args refuse
 `approval_args_mismatch`. Expiry is monotonic-only and is re-checked
 after fresh state is resolved, at the execution moment — a slow state
-fetch cannot outlive the token. Every phase audits exactly once,
-hash-chained, under a lock.
+fetch or a slow guard check cannot outlive the token. Every phase
+audits exactly once, HMAC hash-chained, under a lock; exported logs
+verify against an anchored head/length (Audit.export/verify).
 
 Single-use consumption is consistent: a guard/check failure does NOT
 consume — not the approval grant at prepare (verify-without-consume,
@@ -28,15 +29,21 @@ reserved, so a same-snapshot retry cannot double-spend.
 Auth is derived from POLICY, never the caller: the gate is constructed
 with the compiled policy (doc or tool->entry mapping); effect and
 approval mode come from there, validated strictly (unknown/duplicate
-tools, unknown effects, register/effect downgrades refuse at
-construction). There is no caller `effect=` parameter to downgrade a
+tools/fields, unknown effects/registers/envelope versions,
+register/effect downgrades and conflicts refuse at construction;
+policy/owner/authority are frozen thereafter, so later mutation
+of the source doc or gate surface cannot downgrade a write). There is no caller `effect=` parameter to downgrade a
 write to a read, and no caller boolean. A write — or any tool with an
 approval binding — needs approval: if an authority is configured, an
 approval GRANT verified by it (duck-typed verify+consume, or
 verify_and_consume, e.g. humc.OwnerAuthority) is the ONLY path; the
 approver-string fallback is unavailable when an authority exists.
 Without an authority, an approver exactly matching the policy owner
-(harness-asserted identity) is accepted. Unknown tool, missing policy
+(harness-asserted identity) is accepted. Optional
+transport_verify binds either path to an authenticated transport
+identity (with an authority, the grant's approver must present it).
+DurableRateCounter persists calls-cap windows across restarts in an
+HMAC-bound store, fail-closed on corruption or wall-clock rewind. Unknown tool, missing policy
 entry, or a write with no approval binding refuse fail-closed.
 
 Stale snapshots: prepare records the state snapshot version and the
@@ -57,20 +64,42 @@ Stale-lock release uses monotonic TTL only — wall-clock jumps cannot
 steal or extend a lock.
 (c) 2026 Zachary Scott Nelson (O.G. Interwebs) / ANTE — MIT.
 """
-import hashlib, json, math, re, secrets, threading
+import hashlib, hmac, json, math, os, re, secrets, tempfile
+import threading, time
 from fractions import Fraction
 from hum_error_registry import MonotonicClock, Deadline
+try:
+    import fcntl
+except ImportError:  # non-POSIX: thread lock only (documented)
+    fcntl = None
 
 EFFECTS = ("read", "write", "channel")
 REGISTERS = (".san", ".kun", ".chan", ".hum")
 REGISTER_EFFECT = {".san": "write", ".kun": "read", ".chan": "channel"}
 APPROVAL_MODES = ("exact-args single-use", "exact-args", "each-time")
 _CODE = re.compile(r"^[a-z][a-z0-9_]*$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# Resource bounds: exact data is hashed by traversal, so a shared-DAG
+# value ([x, x] nested) would otherwise expand exponentially, and a
+# huge int crashes int->str conversion. Both refuse structured.
+_MAX_NODES = 100_000
+_MAX_INT_BITS = 4096
+_MAX_STR = 1_000_000
 
-def _canon(obj, _seen=None, _depth=0):
+def _spend(budget, obj=None):
+    budget[0] -= 1
+    if isinstance(obj, str):
+        budget[0] -= len(obj) // 4096
+    if budget[0] < 0:
+        raise ValueError("value too large (node budget)")
+
+def _canon(obj, _seen=None, _depth=0, _budget=None):
     """Type-tagged exact canonical form. Mirrors humc._tagged_canon
     exactly — the manifest hash must agree across both modules.
     Circular/set/bytes/custom raise ValueError."""
+    if _budget is None:
+        _budget = [_MAX_NODES]
+    _spend(_budget, obj)
     if _depth > 100:
         raise ValueError("value nested too deep")
     if obj is None:
@@ -78,8 +107,13 @@ def _canon(obj, _seen=None, _depth=0):
     if isinstance(obj, bool):
         return ["bool", obj]
     if isinstance(obj, int):
+        if obj.bit_length() > _MAX_INT_BITS:
+            raise ValueError("integer too large")
         return ["int", str(obj)]
     if isinstance(obj, Fraction):
+        if (obj.numerator.bit_length() > _MAX_INT_BITS
+                or obj.denominator.bit_length() > _MAX_INT_BITS):
+            raise ValueError("fraction too large")
         return ["fraction", str(obj.numerator), str(obj.denominator)]
     if isinstance(obj, float):
         if not math.isfinite(obj):
@@ -87,6 +121,8 @@ def _canon(obj, _seen=None, _depth=0):
                     else ("inf" if obj > 0 else "-inf")]
         return ["float", obj.hex()]
     if isinstance(obj, str):
+        if len(obj) > _MAX_STR:
+            raise ValueError("string too large")
         obj.encode("utf-8", "strict")
         return ["str", obj]
     if isinstance(obj, (list, tuple, dict)):
@@ -97,10 +133,10 @@ def _canon(obj, _seen=None, _depth=0):
         _seen.add(id(obj))
         try:
             if isinstance(obj, list):
-                return ["list", [_canon(v, _seen, _depth + 1)
+                return ["list", [_canon(v, _seen, _depth + 1, _budget)
                                   for v in obj]]
             if isinstance(obj, tuple):
-                return ["tuple", [_canon(v, _seen, _depth + 1)
+                return ["tuple", [_canon(v, _seen, _depth + 1, _budget)
                                    for v in obj]]
             items = []
             for k, v in obj.items():
@@ -108,8 +144,8 @@ def _canon(obj, _seen=None, _depth=0):
                         k, (str, int, bool, float, Fraction))):
                     raise ValueError(
                         f"unsupported dict key {type(k).__name__}")
-                items.append([_canon(k, _seen, _depth + 1),
-                              _canon(v, _seen, _depth + 1)])
+                items.append([_canon(k, _seen, _depth + 1, _budget),
+                              _canon(v, _seen, _depth + 1, _budget)])
             items.sort(key=lambda kv: json.dumps(kv[0], sort_keys=True))
             return ["dict", items]
         finally:
@@ -121,16 +157,31 @@ def _hash(obj):
         _canon(obj), sort_keys=True, separators=(",", ":"),
         ensure_ascii=False).encode()).hexdigest()
 
-def _exact_error(obj, _seen=None, _depth=0):
+def _exact_error(obj, _seen=None, _depth=0, _budget=None):
     """None if exact-args data, else reason ('non_finite' distinct
-    so callers can keep that code)."""
+    so callers can keep that code). Node/int/string budgets refuse
+    shared-DAG expansion and huge-int conversion crashes."""
+    if _budget is None:
+        _budget = [_MAX_NODES]
+    _budget[0] -= 1 + (len(obj) // 4096 if isinstance(obj, str) else 0)
+    if _budget[0] < 0:
+        return "value too large"
     if _depth > 100:
         return "nested too deep"
-    if obj is None or isinstance(obj, (bool, int, Fraction)):
+    if obj is None or isinstance(obj, bool):
         return None
+    if isinstance(obj, int):
+        return None if obj.bit_length() <= _MAX_INT_BITS \
+            else "integer too large"
+    if isinstance(obj, Fraction):
+        return None if (obj.numerator.bit_length() <= _MAX_INT_BITS
+                        and obj.denominator.bit_length()
+                        <= _MAX_INT_BITS) else "fraction too large"
     if isinstance(obj, float):
         return None if math.isfinite(obj) else "non_finite"
     if isinstance(obj, str):
+        if len(obj) > _MAX_STR:
+            return "string too large"
         try:
             obj.encode("utf-8", "strict")
         except UnicodeEncodeError:
@@ -147,12 +198,17 @@ def _exact_error(obj, _seen=None, _depth=0):
                 for k, v in obj.items():
                     if not (k is None or isinstance(k, (str, int, bool))):
                         return f"bad dict key {type(k).__name__}"
-                    err = _exact_error(v, _seen, _depth + 1)
+                    if isinstance(k, int) and not isinstance(k, bool) \
+                            and k.bit_length() > _MAX_INT_BITS:
+                        return "integer key too large"
+                    if isinstance(k, str) and len(k) > _MAX_STR:
+                        return "string key too large"
+                    err = _exact_error(v, _seen, _depth + 1, _budget)
                     if err:
                         return err
                 return None
             for v in obj:
-                err = _exact_error(v, _seen, _depth + 1)
+                err = _exact_error(v, _seen, _depth + 1, _budget)
                 if err:
                     return err
             return None
@@ -160,58 +216,212 @@ def _exact_error(obj, _seen=None, _depth=0):
             _seen.discard(id(obj))
     return f"non-JSON value {type(obj).__name__}"
 
-def _has_non_finite(obj, _seen=None):
-    if isinstance(obj, float):
-        return not math.isfinite(obj)
-    if isinstance(obj, (dict, list, tuple)):
-        if _seen is None:
-            _seen = set()
-        if id(obj) in _seen:
-            return False
-        _seen.add(id(obj))
-        try:
-            values = obj.values() if isinstance(obj, dict) else obj
-            return any(_has_non_finite(v, _seen) for v in values)
-        finally:
-            _seen.discard(id(obj))
+def _copy_exact(obj, _depth=0, _budget=None):
+    """Deep copy of exact/policy data (dict/list/tuple/scalars),
+    preserving tuple-vs-list and dict key types. Raises ValueError
+    on custom/set/bytes/circular content. Used so check() and
+    source-doc mutation cannot rewrite approved args or policy."""
+    if _budget is None:
+        _budget = [_MAX_NODES]
+    _spend(_budget, obj)
+    if _depth > 100:
+        raise ValueError("value nested too deep")
+    if obj is None or isinstance(obj, (bool, int, float, str, Fraction)):
+        return obj
+    if isinstance(obj, list):
+        return [_copy_exact(v, _depth + 1, _budget) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_copy_exact(v, _depth + 1, _budget) for v in obj)
+    if isinstance(obj, dict):
+        return {k: _copy_exact(v, _depth + 1, _budget) for k, v in obj.items()}
+    raise ValueError(f"non-exact value {type(obj).__name__} refused")
+
+def _has_non_finite(obj):
+    """Iterative scan (keys and values, sets included): a deeply
+    nested or huge state refuses instead of RecursionError, and a
+    NaN dict key is non-finite state, not a free pass."""
+    stack, seen, budget = [obj], set(), _MAX_NODES
+    while stack:
+        cur = stack.pop()
+        budget -= 1
+        if budget < 0:
+            return True
+        if isinstance(cur, float):
+            if not math.isfinite(cur):
+                return True
+        elif isinstance(cur, (dict, list, tuple, set, frozenset)):
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            if isinstance(cur, dict):
+                stack.extend(cur.keys())
+                stack.extend(cur.values())
+            else:
+                stack.extend(cur)
     return False
 
+def _audit_text(value, fallback):
+    """Audit field as safe text: non-strings become their type name
+    (never repr() — a hostile __repr__ must not crash or leak into
+    the log), surrogates are escaped, overlong names are hashed so
+    truncation cannot alias two tools."""
+    if not isinstance(value, str):
+        return fallback
+    text = value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if len(text) > 1024:
+        return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    return text
+
 class Audit:
-    """Hash-chained audit, thread-safe: seq/prev/hash/append are
-    one locked step, so concurrent phases cannot fork the chain."""
-    def __init__(self):
-        self.entries, self._prev = [], "0" * 64
+    """Hash-chained audit, thread-safe and HMAC-bound: seq/prev/
+    hash/append are one locked step, so concurrent phases cannot
+    fork the chain, and an exported log cannot be rewritten or
+    truncated undetectably — verify() checks the live head/length,
+    and verify(exported, expected_head, expected_len) anchors an
+    export. The HMAC key is per-instance random unless the harness
+    supplies one (then a second Audit(key=...) can verify exports).
+    In-process code holding the object can still append via
+    record(); the key protects the log at rest / in transit, which
+    is where audit forgery happens."""
+    def __init__(self, key=None):
+        if key is None:
+            key = secrets.token_bytes(32)
+        elif isinstance(key, str):
+            key = key.encode("utf-8", "strict")
+        if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
+            raise ValueError("audit key must be >=16 bytes")
+        self._key = bytes(key)
+        self._entries, self._prev = [], "0" * 64
         self._lock = threading.Lock()
+
+    @property
+    def entries(self):
+        with self._lock:
+            return [dict(e) for e in self._entries]
+
+    @property
+    def head(self):
+        with self._lock:
+            return self._prev
+
+    def __len__(self):
+        with self._lock:
+            return len(self._entries)
+
+    def export(self):
+        """(entries copy, head, length) — anchor head+length
+        outside the log; verify() against them detects truncation
+        and rewriting of the exported copy."""
+        with self._lock:
+            return ([dict(e) for e in self._entries],
+                    self._prev, len(self._entries))
+
+    def _mac(self, body):
+        return hmac.new(self._key,
+                        b".hum/audit/v1\x00" + json.dumps(
+                            _canon(body), sort_keys=True,
+                            separators=(",", ":"),
+                            ensure_ascii=False).encode(),
+                        hashlib.sha256).hexdigest()
+
     def record(self, phase, tool, code, args_hash):
         with self._lock:
-            e = {"seq": len(self.entries), "phase": str(phase),
-                 "tool": tool if isinstance(tool, str) else repr(tool),
-                 "code": code if isinstance(code, str) else "bad_policy",
-                 "args_sha256": args_hash, "prev": self._prev}
-            e["hash"] = _hash(e)
+            e = {"seq": len(self._entries),
+                 "phase": _audit_text(phase, "unknown"),
+                 "tool": _audit_text(tool, type(tool).__name__),
+                 "code": code if isinstance(code, str)
+                         and _CODE.match(code) else "bad_policy",
+                 "args_sha256": _audit_text(args_hash, "unknown"),
+                 "prev": self._prev}
+            e["hash"] = self._mac(e)
             self._prev = e["hash"]
-            self.entries.append(e)
-            return e
-    def verify(self):
-        with self._lock:
-            entries = list(self.entries)
+            self._entries.append(e)
+            return dict(e)
+
+    def verify(self, entries=None, expected_head=None,
+               expected_len=None):
+        """True only for an exact, HMAC-valid chain. Malformed
+        input of any shape is False, never an exception. With no
+        arguments the live log is checked against its own head and
+        length, so truncation is detected; for an exported log
+        pass expected_head/expected_len from export()."""
+        if entries is None:
+            entries, live_head, live_len = self.export()
+            if expected_head is None:
+                expected_head = live_head
+            if expected_len is None:
+                expected_len = live_len
+        if not isinstance(entries, list):
+            return False
+        if expected_len is not None and (
+                isinstance(expected_len, bool)
+                or not isinstance(expected_len, int)
+                or expected_len != len(entries)):
+            return False
+        if expected_head is not None and not (
+                isinstance(expected_head, str)
+                and _HEX64.match(expected_head)):
+            return False
         prev = "0" * 64
         for i, e in enumerate(entries):
-            if e.get("seq") != i or e.get("prev") != prev:
+            if not isinstance(e, dict) or set(e) != {
+                    "seq", "phase", "tool", "code", "args_sha256",
+                    "prev", "hash"}:
+                return False
+            if isinstance(e["seq"], bool) or e["seq"] != i \
+                    or e["prev"] != prev:
+                return False
+            if not all(isinstance(e[k], str) for k in
+                       ("phase", "tool", "code", "args_sha256")) \
+                    or not _CODE.match(e["code"]) \
+                    or not isinstance(e["hash"], str) \
+                    or not _HEX64.match(e["hash"]):
                 return False
             body = {k: v for k, v in e.items() if k != "hash"}
             try:
-                if _hash(body) != e.get("hash"):
+                if not hmac.compare_digest(self._mac(body),
+                                           e["hash"]):
                     return False
-            except ValueError:
+            except (ValueError, TypeError):
                 return False
             prev = e["hash"]
-        return True
+        return expected_head is None or prev == expected_head
+
+_ENTRY_KEYS = {"approval", "caps", "guards", "logos_params",
+               "errors", "register", "effect"}
+_TOOL_KEYS = {"name", "language", "register", "effect", "params",
+              "returns", "doc", "rhythm", "layers"}
+_DOC_KEYS = {"hum", "agent", "owner", "default_approval",
+             "tools", "policy"}
 
 def _validate_entry(name, entry, register=None, effect=None):
     if not isinstance(entry, dict):
         raise ValueError(f"policy entry for {name} must be an object")
-    entry = dict(entry)
+    unknown = set(entry) - _ENTRY_KEYS
+    if unknown:
+        # A typo'd field ("approvall") must not silently drop an
+        # approval binding: refuse to guess unrecognized semantics.
+        raise ValueError(f"policy entry for {name} has unknown "
+                         f"field(s) {sorted(map(str, unknown))}")
+    for field in ("guards", "caps", "logos_params"):
+        if field in entry and not isinstance(entry[field], list):
+            raise ValueError(f"policy {field} for {name} must be "
+                             "a list")
+    if entry.get("errors") is not None and not isinstance(
+            entry["errors"], dict):
+        raise ValueError(f"policy errors for {name} must be an "
+                         "object or null")
+    # Conflicting declarations refuse: the weaker of tool-entry vs
+    # policy-entry register/effect must never win by precedence.
+    if register is not None and entry.get("register") is not None \
+            and entry["register"] != register:
+        raise ValueError(f"{name} register declared as both "
+                         f"{register} and {entry['register']}")
+    if effect is not None and entry.get("effect") is not None \
+            and entry["effect"] != effect:
+        raise ValueError(f"{name} effect declared as both "
+                         f"{effect} and {entry['effect']}")
+    entry = _copy_exact(entry)
     approval = entry.get("approval")
     if approval is not None and approval not in APPROVAL_MODES:
         raise ValueError(f"unknown approval mode for {name}: "
@@ -241,10 +451,13 @@ def _validate_entry(name, entry, register=None, effect=None):
 def _normalize_policy(policy):
     """Accept a compiled doc or {tool: entry}. Returns
     ({tool: entry}, owner, manifest_hash). Strict: duplicate or
-    malformed tools, unknown effects/registers/approval modes,
-    register/effect downgrades, and missing/extra policy entries
-    raise ValueError at construction — a gate that cannot derive
-    privilege exactly must not run at all."""
+    malformed tools, unknown fields/effects/registers/approval
+    modes, unknown envelope versions, register/effect downgrades
+    or conflicts, and missing/extra policy entries raise
+    ValueError at construction — a gate that cannot derive
+    privilege exactly must not run at all. Entries are deep-copied:
+    later mutation of the source doc cannot rewrite the policy
+    this gate enforces (the manifest hash was taken over it)."""
     if policy is None:
         return {}, None, _hash({})
     if not isinstance(policy, dict):
@@ -255,8 +468,37 @@ def _normalize_policy(policy):
         raise ValueError("policy owner must be a name or None")
     entries = {}
     if "tools" in policy:
+        unknown = set(policy) - _DOC_KEYS
+        if unknown:
+            raise ValueError("policy doc has unknown field(s) "
+                             f"{sorted(map(str, unknown))}")
+        if policy.get("hum") not in (None, "0.1", "0.2"):
+            raise ValueError(f"unknown hum version "
+                             f"{policy.get('hum')!r} — refuse to "
+                             "apply known semantics to an unknown "
+                             "envelope")
+        default_approval = policy.get("default_approval")
+        if default_approval is not None and \
+                default_approval not in APPROVAL_MODES:
+            raise ValueError(f"bad default_approval "
+                             f"{default_approval!r}")
+        agent = policy.get("agent")
+        if agent is not None:
+            if not isinstance(agent, dict) or \
+                    set(agent) - {"name", "base"}:
+                raise ValueError("policy agent must be an object "
+                                 "with name/base only")
+            if agent.get("name") is not None and not isinstance(
+                    agent["name"], str):
+                raise ValueError("policy agent name must be a string")
+            base = agent.get("base", 9)
+            if not (base == "logos" or (isinstance(base, int)
+                    and not isinstance(base, bool)
+                    and 2 <= base <= 36)):
+                raise ValueError(f"bad agent base {base!r}")
         tools, pol = policy["tools"], policy.get("policy")
-        if not isinstance(tools, list) or not isinstance(pol, dict):
+        if not isinstance(tools, list) or not tools \
+                or not isinstance(pol, dict):
             raise ValueError("compiled doc needs tools list and "
                              "policy object")
         names = []
@@ -265,6 +507,13 @@ def _normalize_policy(policy):
                     or not isinstance(t.get("name"), str) \
                     or not t["name"]:
                 raise ValueError("malformed tool entry in policy doc")
+            if set(t) - _TOOL_KEYS:
+                raise ValueError(f"tool {t['name']} has unknown "
+                                 "field(s)")
+            if t.get("register") not in REGISTERS \
+                    or t.get("effect") not in EFFECTS:
+                raise ValueError(f"tool {t['name']} must declare a "
+                                 "known register and effect")
             names.append(t["name"])
         if len(set(names)) != len(names):
             raise ValueError("duplicate tool names in policy doc "
@@ -283,21 +532,39 @@ def _normalize_policy(policy):
             continue
         if not isinstance(name, str) or not name:
             raise ValueError("policy tool names must be names")
-        entries[name] = _validate_entry(name, entry or {})
+        entries[name] = _validate_entry(name, entry)
     return entries, owner, _hash(entries)
 
 class TwoPhaseGate:
     """check(tool,args,state)->code|None supplied by harness (guards/caps/
-    bad_args/unknown ordering lives there, e.g. humc.simulate_call)."""
+    bad_args/unknown ordering lives there, e.g. humc.simulate_call).
+
+    Policy, owner, manifest hash, authority, check, clock and audit
+    are frozen at construction (read-only properties; policy returns
+    a copy): mutating the source doc, gate.policy, or the entry a
+    check() callback can reach cannot downgrade a write to a read
+    under an already-taken manifest hash. To change policy, build a
+    new gate. check() receives deep copies of args/state, so guard
+    evaluation cannot rewrite the approved args execute() reads.
+    Expiry and snapshot age are re-validated after check() at
+    commit, at the execution moment: a slow guard check cannot
+    outlive the token any more than a slow state fetch can."""
     def __init__(self, check, clock=None, audit=None, ttl_ns=300_000_000_000,
                  policy=None, authority=None, owner=None,
-                 max_snapshot_age_ns=None):
+                 max_snapshot_age_ns=None, transport_verify=None):
         """policy: compiled doc or {tool:{effect,approval}} — the ONLY
         source of effect/approval requirements. authority: grant
         verifier (see module docstring); when set, grants are the
-        only approval path. owner: policy owner identity override
-        for harness-asserted approver matching (no-authority mode).
-        max_snapshot_age_ns: defaults to ttl_ns."""
+        only approval path, and an authority exposing owner_id must
+        agree with the policy owner. owner: harness-asserted owner
+        identity for no-authority mode; it must agree with the
+        policy owner when both are present (no silent override).
+        transport_verify(approver, tool, args_hash)->bool: optional
+        authenticated-transport binding. When set, approval requires
+        an approver identity the transport authenticates — in
+        no-authority mode as the approver, with an authority as the
+        grant's approver presenting it (a stolen bearer grant alone
+        is not enough). max_snapshot_age_ns: defaults to ttl_ns."""
         if not callable(check):
             raise ValueError("check must be callable")
         if isinstance(ttl_ns, bool) or not isinstance(ttl_ns, int) or ttl_ns <= 0:
@@ -317,15 +584,46 @@ class TwoPhaseGate:
         if owner is not None and (not isinstance(owner, str)
                                   or not owner):
             raise ValueError("owner must be a name or None")
-        self.check, self.clock = check, clock or MonotonicClock.real()
-        if not callable(getattr(self.clock, "now_ns", None)):
+        if transport_verify is not None and not callable(transport_verify):
+            raise ValueError("transport_verify must be callable")
+        if audit is not None and not callable(
+                getattr(audit, "record", None)):
+            raise ValueError("audit must provide record()")
+        self._check = check
+        self._clock = clock or MonotonicClock.real()
+        if not callable(getattr(self._clock, "now_ns", None)):
             raise ValueError("clock must provide now_ns()")
-        self.audit, self.ttl_ns = audit or Audit(), ttl_ns
-        self.max_snapshot_age_ns = max_snapshot_age_ns
-        self.policy, policy_owner, self.manifest_hash = \
+        self._audit, self._ttl_ns = audit or Audit(), ttl_ns
+        self._max_snapshot_age_ns = max_snapshot_age_ns
+        self._policy, policy_owner, self._manifest_hash = \
             _normalize_policy(policy)
-        self.authority = authority
-        self.owner = owner if owner is not None else policy_owner
+        self._entry_hashes = {name: _hash(entry)
+                              for name, entry in self._policy.items()}
+        if owner is not None and policy_owner is not None \
+                and owner != policy_owner:
+            raise ValueError("owner conflicts with policy owner — "
+                             "refuse to silently rebind approval")
+        try:
+            authority_owner = getattr(authority, "owner_id", None) \
+                if authority is not None else None
+        except Exception:
+            raise ValueError("authority owner_id unreadable")
+        if authority_owner is not None:
+            if not isinstance(authority_owner, str) \
+                    or not authority_owner:
+                raise ValueError("authority owner_id must be a name")
+            if policy_owner is not None \
+                    and authority_owner != policy_owner:
+                raise ValueError("authority owner does not match "
+                                 "policy owner")
+            if owner is not None and authority_owner != owner:
+                raise ValueError("authority owner does not match "
+                                 "owner")
+        self._authority = authority
+        self._transport_verify = transport_verify
+        self._owner = owner if owner is not None else (
+            policy_owner if policy_owner is not None
+            else authority_owner)
         self._last_committed_version = None
         self._tokens, self._lock = {}, threading.Lock()
         self._commit_lock = threading.Lock()  # non-reentrant by design
@@ -333,10 +631,47 @@ class TwoPhaseGate:
         self._last_now = None
         self._now_lock = threading.Lock()
 
+    # Frozen construction surface (see class docstring).
+    @property
+    def check(self):
+        return self._check
+
+    @property
+    def clock(self):
+        return self._clock
+
+    @property
+    def audit(self):
+        return self._audit
+
+    @property
+    def ttl_ns(self):
+        return self._ttl_ns
+
+    @property
+    def max_snapshot_age_ns(self):
+        return self._max_snapshot_age_ns
+
+    @property
+    def policy(self):
+        return _copy_exact(self._policy)
+
+    @property
+    def manifest_hash(self):
+        return self._manifest_hash
+
+    @property
+    def authority(self):
+        return self._authority
+
+    @property
+    def owner(self):
+        return self._owner
+
     def _now(self):
         """Validated monotonic reading; None on malformed/rewind."""
         try:
-            now = self.clock.now_ns()
+            now = self._clock.now_ns()
         except Exception:
             return None
         if isinstance(now, bool) or not isinstance(now, int):
@@ -348,27 +683,62 @@ class TwoPhaseGate:
         return now
 
     def _policy_for(self, tool):
-        return self.policy.get(tool) if isinstance(tool, str) else None
+        """Frozen entry copy, or None for unknown tool / an entry
+        whose hash no longer matches construction (tampered)."""
+        if not isinstance(tool, str):
+            return None
+        entry = self._policy.get(tool)
+        if entry is None:
+            return None
+        try:
+            if _hash(entry) != self._entry_hashes.get(tool):
+                return None
+        except ValueError:
+            return None
+        return _copy_exact(entry)
 
     def _run_check(self, tool, args, state):
         """(code|None, error_code|None): check exceptions and
-        malformed return codes refuse structured, never propagate
-        into an unaudited crash."""
+        malformed/reserved return codes refuse structured, never
+        propagate into an unaudited crash. Args/state are deep
+        copies where exact, so check cannot mutate approved data."""
         try:
-            code = self.check(tool, args, state)
+            args_copy = _copy_exact(args)
+        except ValueError:
+            args_copy = args
+        try:
+            state_copy = _copy_exact(state) \
+                if isinstance(state, (dict, list, tuple)) else state
+        except ValueError:
+            state_copy = state
+        try:
+            code = self._check(tool, args_copy, state_copy)
         except Exception:
             return None, "execution_failed"
         if code is None:
             return None, None
-        if not isinstance(code, str) or not _CODE.match(code):
+        if not isinstance(code, str) or not _CODE.match(code) \
+                or code == "ok":
+            # "ok" is the gate's own success code; a check returning
+            # it as a refusal would read as success with no token.
             return None, "bad_policy"
         return code, None
+
+    def _transport_ok(self, approver, tool, ah):
+        if self._transport_verify is None:
+            return True
+        if not isinstance(approver, str) or not approver:
+            return False
+        try:
+            return self._transport_verify(approver, tool, ah) is True
+        except Exception:
+            return False
 
     def prepare(self, tool, args, state, manifest_hash="",
                 approval=None, approver=None, state_version=None,
                 state_observed_ns=None):
         def refuse(code):
-            self.audit.record("prepare", tool, code, ah)
+            self._audit.record("prepare", tool, code, ah)
             return None, code
         err = _exact_error(args)
         ah = _hash(args) if err is None else hashlib.sha256(
@@ -379,7 +749,7 @@ class TwoPhaseGate:
                           else "bad_args")
         if not isinstance(manifest_hash, str):
             return refuse("approval_args_mismatch")
-        if manifest_hash and manifest_hash != self.manifest_hash:
+        if manifest_hash and manifest_hash != self._manifest_hash:
             # Manifest is authenticated at gate construction; a caller
             # naming a different manifest gets no token. The grant
             # is not consumed by this refusal.
@@ -398,16 +768,12 @@ class TwoPhaseGate:
             if (isinstance(state_observed_ns, bool)
                     or not isinstance(state_observed_ns, int)
                     or state_observed_ns > now
-                    or now - state_observed_ns > self.max_snapshot_age_ns):
+                    or now - state_observed_ns > self._max_snapshot_age_ns):
                 return refuse("stale_snapshot")
         if state_version is not None and (
                 isinstance(state_version, bool)
                 or not isinstance(state_version, int) or state_version < 0):
             return refuse("stale_snapshot")
-        try:
-            deadline = Deadline(self.clock, self.ttl_ns)
-        except (ValueError, TypeError, AttributeError):
-            return refuse("clock_rewind")
         approval_required = entry["effect"] == "write" \
             or entry.get("approval") is not None
         consume_grant = None
@@ -415,42 +781,54 @@ class TwoPhaseGate:
             mode = entry.get("approval")
             if not mode or mode not in APPROVAL_MODES:
                 return refuse("approval_required")
-            if self.authority is not None:
+            if self._authority is not None:
                 # Authority configured: grant or nothing. The
                 # approver-string fallback does not exist here,
                 # even if approver names the owner.
                 if approval is None:
                     return refuse("approval_required")
-                verify = getattr(self.authority, "verify", None)
-                consume = getattr(self.authority, "consume", None)
+                try:
+                    grant_approver = getattr(approval, "approver",
+                                             None)
+                except Exception:
+                    grant_approver = None
+                if self._transport_verify is not None and (
+                        approver != grant_approver
+                        or not self._transport_ok(approver, tool, ah)):
+                    # Bearer grant must be presented by its approver
+                    # over the authenticated transport.
+                    return refuse("approval_required")
+                verify = getattr(self._authority, "verify", None)
+                consume = getattr(self._authority, "consume", None)
                 if callable(verify) and callable(consume):
                     # Peek now, consume only after checks pass:
                     # a guard failure must not spend the grant.
                     try:
                         ok, _ = verify(
                             approval, tool, ah, mode,
-                            manifest_hash=self.manifest_hash)
+                            manifest_hash=self._manifest_hash)
                     except Exception:
                         ok = False
                     if not ok:
                         return refuse("approval_required")
                     consume_grant = lambda: consume(
                         approval, tool, ah, mode,
-                        manifest_hash=self.manifest_hash)
+                        manifest_hash=self._manifest_hash)
                 else:
                     # verify_and_consume-only authority: defer the
                     # whole verification until after the check, so
                     # a guard failure still does not consume.
                     consume_grant = lambda: \
-                        self.authority.verify_and_consume(
+                        self._authority.verify_and_consume(
                             approval, tool, ah, mode,
-                            manifest_hash=self.manifest_hash)
-            elif self.owner is not None:
+                            manifest_hash=self._manifest_hash)
+            elif self._owner is not None:
                 # Harness-asserted identity (no authority): approver
                 # must be the policy owner, type-strict, from the
                 # authenticated transport.
                 if not (isinstance(approver, str)
-                        and approver == self.owner):
+                        and approver == self._owner
+                        and self._transport_ok(approver, tool, ah)):
                     return refuse("approval_required")
             else:
                 return refuse("approval_required")
@@ -459,6 +837,17 @@ class TwoPhaseGate:
             return refuse(error)
         if code:
             return refuse(code)  # grant not consumed
+        # Re-validate after check: policy untouched, clock sane,
+        # snapshot still fresh — before spending the grant.
+        if self._policy_for(tool) is None:
+            return refuse("bad_policy")
+        now_after = self._now()
+        if now_after is None:
+            return refuse("clock_rewind")
+        observed = state_observed_ns if state_observed_ns is not None \
+            else now
+        if now_after - observed > self._max_snapshot_age_ns:
+            return refuse("stale_snapshot")
         if consume_grant is not None:
             try:
                 ok, _ = consume_grant()
@@ -466,19 +855,32 @@ class TwoPhaseGate:
                 ok = False
             if not ok:
                 return refuse("approval_required")
-        token = secrets.token_hex(16)
+        # Deadline runs from mint: a slow check/verify must not
+        # consume the grant for an already-expired token.
+        try:
+            deadline = Deadline(self._clock, self._ttl_ns)
+        except (ValueError, TypeError, AttributeError):
+            return refuse("clock_rewind")
         with self._lock:
+            if len(self._tokens) > 1024:
+                # Prune spent/expired tokens so prepare spam cannot
+                # grow memory without bound; replaying a pruned
+                # token still refuses approval_replayed.
+                self._tokens = {
+                    t: r for t, r in self._tokens.items()
+                    if not r["used"] and not r["deadline"].expired()}
+            token = secrets.token_hex(16)
+            while token in self._tokens:
+                token = secrets.token_hex(16)
             self._tokens[token] = {
                 "tool": tool, "args_hash": ah,
-                "manifest_hash": self.manifest_hash,
+                "manifest_hash": self._manifest_hash,
                 "policy_hash": _hash(entry),
                 "state_version": state_version,
-                "state_observed_ns": (state_observed_ns
-                                      if state_observed_ns is not None
-                                      else now),
+                "state_observed_ns": observed,
                 "used": False,
                 "deadline": deadline}
-        self.audit.record("prepare", tool, "ok", ah)
+        self._audit.record("prepare", tool, "ok", ah)
         return token, "ok"
 
     def commit(self, token, tool, args, fresh_state, execute,
@@ -493,11 +895,11 @@ class TwoPhaseGate:
             # instead of deadlocking on the non-reentrant lock or
             # double-committing the same snapshot. The outer
             # commit (and its token) is unaffected.
-            self.audit.record("commit", tool, "reentrant_commit", ah)
+            self._audit.record("commit", tool, "reentrant_commit", ah)
             return False, "reentrant_commit"
         if err is not None:
             code = "non_finite" if err == "non_finite" else "bad_args"
-            self.audit.record("commit", tool, code, ah)
+            self._audit.record("commit", tool, code, ah)
             return False, code
         with self._commit_lock:
             self._commit_owner = threading.get_ident()
@@ -515,7 +917,7 @@ class TwoPhaseGate:
             if consume and rec is not None:
                 with self._lock:
                     rec["used"] = True
-            self.audit.record("commit", tool, code, ah)
+            self._audit.record("commit", tool, code, ah)
             return False, code
         with self._lock:
             rec = self._tokens.get(token) \
@@ -568,7 +970,7 @@ class TwoPhaseGate:
         now = self._now()
         if now is None:
             return refuse("clock_rewind")
-        if now - rec["state_observed_ns"] > self.max_snapshot_age_ns:
+        if now - rec["state_observed_ns"] > self._max_snapshot_age_ns:
             return refuse("stale_snapshot")
         if _has_non_finite(state):
             return refuse("non_finite")
@@ -579,6 +981,23 @@ class TwoPhaseGate:
             out = "guard_failed_commit" if code == "guard_failed" \
                 else code
             return refuse(out)  # token not consumed: retryable
+        # Execution-moment re-validation after check(): a slow or
+        # clock-advancing guard check cannot outlive the token,
+        # age the snapshot past its bound, or rewrite policy.
+        if rec["deadline"].expired():
+            return refuse("approval_expired", consume=True)
+        now = self._now()
+        if now is None:
+            return refuse("clock_rewind")
+        if now - rec["state_observed_ns"] > self._max_snapshot_age_ns:
+            return refuse("stale_snapshot")
+        entry_after = self._policy_for(tool)
+        if entry_after is None or _hash(entry_after) != rec["policy_hash"]:
+            return refuse("approval_args_mismatch", consume=True)
+        if state_version is not None \
+                and self._last_committed_version is not None \
+                and state_version <= self._last_committed_version:
+            return refuse("stale_snapshot")
         # Reserve BEFORE execute: token spent and snapshot version
         # claimed, so reentrancy, exceptions, and racing commits
         # cannot double-spend this snapshot.
@@ -591,49 +1010,93 @@ class TwoPhaseGate:
         try:
             result = execute()
         except Exception:
-            self.audit.record("commit", tool, "execution_failed", ah)
+            self._audit.record("commit", tool, "execution_failed", ah)
             return False, "execution_failed"
-        self.audit.record("commit", tool, "ok", ah)
+        self._audit.record("commit", tool, "ok", ah)
         return True, result
 
 def _session_key(session):
     """Type-strict session identity, or None if unusable. 1, True,
-    1.0 and "1" are distinct; unhashable/NaN identities refuse."""
+    1.0 and "1" are distinct; unhashable/NaN identities and objects
+    whose __hash__/__eq__ raise refuse structured, never crash."""
     if session is None:
         return None
     if isinstance(session, float) and not math.isfinite(session):
         return None
     try:
         hash(session)
-    except TypeError:
+        neq = session != session  # NaN-like
+    except Exception:
         return None
-    if session != session:  # NaN-like
+    if neq is not False:
         return None
     return (type(session), session)
 
+def _key_eq(a, b):
+    try:
+        return a is not None and b is not None and a == b
+    except Exception:
+        return False
+
 class LockManager:
-    """First-opener exclusivity with monotonic stale TTL."""
+    """First-opener exclusivity with monotonic stale TTL. A broken
+    clock refuses structured (never grants ownership on a deadline
+    that cannot be computed)."""
     def __init__(self, clock=None, ttl_ns=60_000_000_000):
         if isinstance(ttl_ns, bool) or not isinstance(ttl_ns, int) or ttl_ns <= 0:
             raise ValueError("ttl_ns must be positive integer ns")
-        self.clock, self.ttl_ns = clock or MonotonicClock.real(), ttl_ns
+        self._clock = clock or MonotonicClock.real()
+        if not callable(getattr(self._clock, "now_ns", None)):
+            raise ValueError("clock must provide now_ns()")
+        self._ttl_ns = ttl_ns
         self._lock = threading.Lock()
-        self.owner = None
+        self._owner = None
         self._owner_key = None
-        self.subordinates = set()
+        self._subordinates = set()
         self._sub_keys = {}  # session key -> session
         self._deadline = None
-        self.generation = 0
+        self._generation = 0
+
+    @property
+    def clock(self):
+        return self._clock
+
+    @property
+    def ttl_ns(self):
+        return self._ttl_ns
+
+    @property
+    def owner(self):
+        with self._lock:
+            self._expire_stale()
+            return self._owner
+
+    @property
+    def subordinates(self):
+        with self._lock:
+            self._expire_stale()
+            return set(self._subordinates)
+
+    @property
+    def generation(self):
+        with self._lock:
+            return self._generation
 
     def _expire_stale(self):
         if self._owner_key is not None and self._deadline \
                 and self._deadline.expired():
-            self.owner, self._owner_key = None, None
-            self.subordinates, self._sub_keys = set(), {}
+            self._owner, self._owner_key = None, None
+            self._subordinates, self._sub_keys = set(), {}
             self._deadline = None
-            self.generation += 1
+            self._generation += 1
             return True
         return False
+
+    def _new_deadline(self):
+        try:
+            return Deadline(self._clock, self._ttl_ns)
+        except (ValueError, TypeError, AttributeError):
+            return None
 
     def open(self, session):
         key = _session_key(session)
@@ -642,13 +1105,19 @@ class LockManager:
         with self._lock:
             stale = self._expire_stale()
             if self._owner_key is None:
-                self.owner, self._owner_key = session, key
-                self._deadline = Deadline(self.clock, self.ttl_ns)
+                deadline = self._new_deadline()
+                if deadline is None:
+                    return ("refused", "not_owner")
+                self._owner, self._owner_key = session, key
+                self._deadline = deadline
                 return ("owner", "stale_lock" if stale else "ok")
-            if key == self._owner_key:
+            if _key_eq(key, self._owner_key):
                 return ("owner", "ok")
-            self.subordinates.add(session)
-            self._sub_keys[key] = session
+            try:
+                self._subordinates.add(session)
+                self._sub_keys[key] = session
+            except Exception:
+                return ("refused", "not_owner")
             return ("subordinate", "lock_held")
 
     def heartbeat(self, session):
@@ -656,9 +1125,12 @@ class LockManager:
         with self._lock:
             self._expire_stale()
             if key is None or self._owner_key is None \
-                    or key != self._owner_key:
+                    or not _key_eq(key, self._owner_key):
                 return "not_owner"
-            self._deadline = Deadline(self.clock, self.ttl_ns)
+            deadline = self._new_deadline()
+            if deadline is None:
+                return "not_owner"
+            self._deadline = deadline
             return "ok"
 
     def kick(self, session, target):
@@ -666,12 +1138,15 @@ class LockManager:
         with self._lock:
             self._expire_stale()
             if key is None or self._owner_key is None \
-                    or key != self._owner_key:
+                    or not _key_eq(key, self._owner_key):
                 return "not_owner"
-            if target_key is not None \
-                    and target_key in self._sub_keys:
-                self.subordinates.discard(
-                    self._sub_keys.pop(target_key))
+            if target_key is not None:
+                try:
+                    if target_key in self._sub_keys:
+                        self._subordinates.discard(
+                            self._sub_keys.pop(target_key))
+                except Exception:
+                    pass
             return "ok"
 
     def close(self, session):
@@ -683,13 +1158,298 @@ class LockManager:
             return set()
         with self._lock:
             self._expire_stale()
-            if self._owner_key is not None and key == self._owner_key:
-                closed = {self.owner} | self.subordinates
-                self.owner, self._owner_key = None, None
-                self.subordinates, self._sub_keys = set(), {}
+            if self._owner_key is not None \
+                    and _key_eq(key, self._owner_key):
+                closed = {self._owner} | self._subordinates
+                self._owner, self._owner_key = None, None
+                self._subordinates, self._sub_keys = set(), {}
                 self._deadline = None
-                self.generation += 1
+                self._generation += 1
                 return closed
-            if key in self._sub_keys:
-                self.subordinates.discard(self._sub_keys.pop(key))
+            try:
+                if key in self._sub_keys:
+                    self._subordinates.discard(self._sub_keys.pop(key))
+            except Exception:
+                pass
             return {session}
+
+_RATE_WINDOWS = {"hour": 3600.0, "day": 86400.0}
+
+class DurableRateCounter:
+    """Restart-surviving calls-cap counter (drop-in for the
+    in-memory RateCounter interface: reserve/refund/count/last_now).
+
+    Window accounting uses a WALL clock (monotonic timestamps do
+    not survive reboot), persisted to an HMAC-bound JSON store:
+    every reserve reloads, checks, appends and atomically persists
+    (tmp + fsync + rename + dir fsync, 0600) under a thread lock
+    and, on POSIX, an flock on a sidecar lock file, so concurrent
+    processes cannot both take the last slot. Corruption, tampering
+    (wrong key), a rewound wall clock (below the persisted
+    high-water mark), or a failed write all refuse fail-closed —
+    a spent slot is never resurrected by deleting or editing the
+    store unless the editor holds the key. The key must come from
+    the harness's secret store, never from the store file itself.
+    `now` arguments keep the monotonic-seconds interface (rewind
+    refused in-process); the wall clock is the durable authority,
+    so it must be trusted (NTP-disciplined): a far-future jump is
+    accepted once and then poisons earlier times, exactly like the
+    monotonic counter. Key rotation is not supported: rotating the
+    key invalidates the store (fail-closed) by design."""
+    def __init__(self, path, key, wall_clock=None):
+        if isinstance(key, str):
+            key = key.encode("utf-8", "strict")
+        if not isinstance(key, (bytes, bytearray)) or len(key) < 16:
+            raise ValueError("rate store key must be >=16 bytes")
+        self._key = bytes(key)
+        self._path = os.fspath(path)
+        if not isinstance(self._path, str) or not self._path:
+            raise ValueError("rate store path must be a file path")
+        parent = os.path.dirname(os.path.abspath(self._path))
+        if not os.path.isdir(parent):
+            raise ValueError("rate store directory does not exist")
+        if os.path.isdir(self._path):
+            raise ValueError("rate store path is a directory")
+        self._wall_clock = wall_clock or time.time
+        if not callable(self._wall_clock):
+            raise ValueError("wall_clock must be callable")
+        self._lock = threading.Lock()
+        self.last_now = None
+        self._pending = []  # (tool, per, wall_ts) reserved here
+        with self._locked():
+            self._hits, self._high_water = self._load()
+
+    # -- store plumbing ------------------------------------------------
+    def _locked(self):
+        counter = self
+
+        class _Guard:
+            def __enter__(self):
+                counter._lock.acquire()
+                self._fh = None
+                if fcntl is not None:
+                    try:
+                        self._fh = open(counter._path + ".lock", "a+")
+                        fcntl.flock(self._fh, fcntl.LOCK_EX)
+                    except OSError:
+                        if self._fh is not None:
+                            self._fh.close()
+                        counter._lock.release()
+                        raise
+                return self
+
+            def __exit__(self, *exc):
+                try:
+                    if self._fh is not None:
+                        fcntl.flock(self._fh, fcntl.LOCK_UN)
+                        self._fh.close()
+                finally:
+                    counter._lock.release()
+                return False
+
+        return _Guard()
+
+    def _mac(self, body):
+        return hmac.new(self._key,
+                        b".hum/rate-store/v1\x00" + json.dumps(
+                            body, sort_keys=True,
+                            separators=(",", ":")).encode(),
+                        hashlib.sha256).hexdigest()
+
+    def _load(self):
+        """({(tool, per): [wall_ts]}, high_water). Missing file is
+        an empty store; anything malformed/tampered raises."""
+        try:
+            with open(self._path, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError:
+            return {}, None
+        try:
+            data = json.loads(raw.decode("utf-8", "strict"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("rate store corrupt: not JSON")
+        if not isinstance(data, dict) or set(data) != {
+                "v", "high_water", "hits", "mac"} or data["v"] != 1 \
+                or not isinstance(data["mac"], str):
+            raise ValueError("rate store corrupt: bad shape")
+        body = {k: data[k] for k in ("v", "high_water", "hits")}
+        if not hmac.compare_digest(self._mac(body), data["mac"]):
+            raise ValueError("rate store corrupt: HMAC mismatch "
+                             "(tampered or wrong key)")
+        high = data["high_water"]
+        if high is not None and not self._is_wall(high):
+            raise ValueError("rate store corrupt: bad high-water")
+        if not isinstance(data["hits"], list):
+            raise ValueError("rate store corrupt: bad hits")
+        hits = {}
+        for row in data["hits"]:
+            if not (isinstance(row, list) and len(row) == 3
+                    and isinstance(row[0], str)
+                    and row[1] in _RATE_WINDOWS
+                    and isinstance(row[2], list)
+                    and all(self._is_wall(t) for t in row[2])):
+                raise ValueError("rate store corrupt: bad hit row")
+            hits[(row[0], row[1])] = sorted(float(t) for t in row[2])
+        return hits, (float(high) if high is not None else None)
+
+    def _persist(self, hits, high_water):
+        body = {"v": 1, "high_water": high_water,
+                "hits": [[tool, per, list(ts)]
+                         for (tool, per), ts in sorted(hits.items())
+                         if ts]}
+        data = {**body, "mac": self._mac(body)}
+        parent = os.path.dirname(os.path.abspath(self._path))
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=".rate-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, sort_keys=True,
+                          separators=(",", ":"))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self._path)
+            dir_fd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _is_wall(value):
+        return isinstance(value, (int, float)) \
+            and not isinstance(value, bool) and math.isfinite(value)
+
+    def _wall_now(self):
+        try:
+            wall = self._wall_clock()
+        except Exception:
+            return None
+        return float(wall) if self._is_wall(wall) else None
+
+    # -- RateCounter interface -----------------------------------------
+    def reserve(self, tool, caps, now):
+        """Reserve one slot against every calls cap; violated cap
+        dict or None. All-or-nothing, persisted before success."""
+        bad = {"kind": "calls", "max": 0, "per": None}
+        if not isinstance(tool, str) or not isinstance(caps, list):
+            return bad
+        calls = [c for c in caps if isinstance(c, dict)
+                 and c.get("kind") == "calls"]
+        if len(calls) != len([c for c in caps
+                              if isinstance(c, dict)]):
+            return bad
+        if not calls:
+            return None
+        if not self._is_wall(now):
+            return calls[0]
+        for cap in calls:
+            if cap.get("per") not in _RATE_WINDOWS \
+                    or not isinstance(cap.get("max"), int) \
+                    or isinstance(cap.get("max"), bool) \
+                    or cap["max"] < 0:
+                return cap
+        try:
+            with self._locked():
+                if self.last_now is not None and now < self.last_now:
+                    return calls[0]
+                try:
+                    hits, high = self._load()
+                except (ValueError, OSError):
+                    return calls[0]  # corrupt store: fail closed
+                wall = self._wall_now()
+                if wall is None or (high is not None and wall < high):
+                    return calls[0]  # wall rewind: never resurrect
+                self.last_now = now
+                windows = {}
+                for cap in calls:
+                    window = _RATE_WINDOWS[cap["per"]]
+                    kept = [t for t in hits.get((tool, cap["per"]), [])
+                            if t > wall - window]
+                    windows[cap["per"]] = kept
+                    if len(kept) >= cap["max"]:
+                        return cap
+                for per, kept in windows.items():
+                    kept.append(wall)
+                    hits[(tool, per)] = kept
+                # Prune hits older than the longest window so the
+                # store cannot grow without bound.
+                cutoff = wall - max(_RATE_WINDOWS.values())
+                hits = {k: [t for t in ts if t > cutoff]
+                        for k, ts in hits.items()}
+                try:
+                    self._persist(hits, wall)
+                except OSError:
+                    return calls[0]
+                self._hits, self._high_water = hits, wall
+                for per in windows:
+                    self._pending.append((tool, per, wall))
+                return None
+        except OSError:
+            return calls[0]
+
+    def refund(self, tool, now, caps=None):
+        """Return one reserved slot (approval refused after
+        reserve). Persisted; a failed write leaves the slot spent
+        (fail-closed), never duplicated."""
+        if caps:
+            keys = list({(tool, c["per"]) for c in caps
+                         if isinstance(c, dict)
+                         and c.get("kind") == "calls"
+                         and c.get("per") in _RATE_WINDOWS})
+        else:
+            keys = None
+        try:
+            with self._locked():
+                try:
+                    hits, high = self._load()
+                except (ValueError, OSError):
+                    return
+                if keys is None:
+                    keys = [k for k in hits if k[0] == tool]
+                changed = False
+                for key in keys:
+                    ts = hits.get(key)
+                    if not ts:
+                        continue
+                    # Prefer the exact reservation made here; after
+                    # a restart, refund the newest hit for the tool.
+                    stamp = None
+                    for i in range(len(self._pending) - 1, -1, -1):
+                        if self._pending[i][:2] == key:
+                            stamp = self._pending.pop(i)[2]
+                            break
+                    if stamp is not None:
+                        if stamp not in ts:
+                            continue  # already refunded/gone
+                        ts.remove(stamp)
+                    else:
+                        ts.pop()
+                    changed = True
+                if changed:
+                    try:
+                        self._persist(hits, high)
+                    except OSError:
+                        return
+                    self._hits = hits
+        except OSError:
+            return
+
+    def count(self, tool, per, now):
+        if per not in _RATE_WINDOWS:
+            raise ValueError(f"bad rate window {per!r}")
+        if not self._is_wall(now):
+            raise ValueError("now must be finite monotonic seconds")
+        with self._locked():
+            hits, high = self._load()
+            wall = self._wall_now()
+            if wall is None or (high is not None and wall < high):
+                raise ValueError("wall clock rewound — fail closed")
+            window = _RATE_WINDOWS[per]
+            return sum(1 for t in hits.get((tool, per), [])
+                       if t > wall - window)
