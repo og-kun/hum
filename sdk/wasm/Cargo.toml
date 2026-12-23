@@ -1,0 +1,32 @@
+# .hum canonical binary codec for WebAssembly (v3.1).
+# No dependencies: the codec is sdk/rust/hum_binary.rs included by
+# path, the JSON-notation bridge is in src/lib.rs, and the ABI is
+# raw C over linear memory (no wasm-bindgen). Building for wasm
+# needs the wasm32-unknown-unknown std component:
+#   rustup target add wasm32-unknown-unknown   # one-time, online
+#   ./build.sh                                  # offline after that
+# Native `cargo test` (or rustc --test src/lib.rs) exercises the
+# same code on the host target.
+[package]
+name = "hum-wasm"
+version = "3.7.0"
+edition = "2021"
+license = "MIT"
+description = "Hum canonical binary codec (format 1) for WebAssembly: raw C ABI, JSON-notation values, no dependencies"
+
+[lib]
+name = "hum_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[package.metadata.hum]
+target = "wasm32-unknown-unknown"
+abi_version = 1
+codec = "sdk/rust/hum_binary.rs"
+vectors = "conformance/vectors.json (binary section, 61)"

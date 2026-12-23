@@ -1,0 +1,8 @@
+# Target configuration for the .hum WASM codec (v3.1).
+# Deliberately an alias, not [build] target: native `cargo test`
+# in this directory must keep building for the host, while
+# `cargo hum-wasm` builds the wasm32 artifact. The one-time
+# prerequisite is the target's std component:
+#   rustup target add wasm32-unknown-unknown
+[alias]
+hum-wasm = "build --release --offline --target wasm32-unknown-unknown"

@@ -79,6 +79,18 @@ MAX_CIPHERTEXT_B64_CHARS = (MAX_SEALED_CIPHERTEXT_BYTES // 3 + 1) * 4
 SESSION_VERSION = 1
 SESSION_ALG = "x25519-session-hkdf-sha256-aes256ctr-hmacsha256"
 SESSION_CAPABILITIES = ("session-v1", "padding")
+# session-v2 (v2.5): same wire version and alg id, but key
+# derivation mixes the algorithm-negotiation transcript
+# (hum_algorithms.negotiation_context) into the HKDF salt:
+# salt = SHA256(session-v1 salt || negotiation_context).  A
+# transcript-bound hello/reply advertises "session-v2" and carries
+# "transcript_hash"; both are inside the identity signature when
+# signed.  Unnegotiated sessions are unchanged v1 derivation and
+# are explicitly labelled "session-v1-unnegotiated" -- a peer that
+# negotiated must never silently fall back to them (downgrade
+# refusal in _validate_peer_message).
+SESSION_V2_CAPABILITIES = ("session-v1", "session-v2", "padding")
+_NEGOTIATION_CONTEXT_PREFIX = b"hum-alg-negotiation-v1\0"
 PADDING_BUCKETS = (256, 1024, 4096)
 
 _FRAME_LEN = 4  # big-endian uint32 payload length prefix
@@ -154,9 +166,12 @@ def unpad_payload(padded: bytes) -> bytes:
 # -- capability negotiation -------------------------------------------
 
 def negotiate_session(local_caps, peer_caps) -> str:
-    """``'session-v1'`` when both sides advertise it, else the
-    ``'sealed-v1'`` one-shot fallback from v0.7. Accepts iterables of
-    capability strings, a single string, or None."""
+    """``'session-v2'`` when both sides advertise it (transcript-
+    bound derivation; the caller must supply the negotiation
+    transcript to the endpoint), else ``'session-v1'`` when both
+    advertise that, else the ``'sealed-v1'`` one-shot fallback from
+    v0.7. Accepts iterables of capability strings, a single string,
+    or None."""
     def as_set(caps):
         # Type-safe + bounded (v1.7): hostile capabilities values
         # (ints, dicts, huge lists) negotiate to the fallback,
@@ -171,10 +186,45 @@ def negotiate_session(local_caps, peer_caps) -> str:
             return set()
         return {c for c in caps if isinstance(c, str)
                 and len(c) <= MAX_CAPABILITY_CHARS}
-    if "session-v1" in as_set(local_caps) \
-            and "session-v1" in as_set(peer_caps):
+    local, peer = as_set(local_caps), as_set(peer_caps)
+    if "session-v2" in local and "session-v2" in peer:
+        return "session-v2"
+    if "session-v1" in local and "session-v1" in peer:
         return "session-v1"
     return "sealed-v1"
+
+
+def normalize_negotiation_context(negotiation) -> bytes:
+    """Normalize a negotiation binding to context bytes: accepts a
+    NegotiationResult (anything with ``transcript_hash``), a
+    64-char hex transcript hash, or ready-made
+    ``hum_algorithms.negotiation_context`` bytes.  Fail-closed on
+    anything else -- a malformed binding must never degrade to an
+    unnegotiated session."""
+    transcript_hash = getattr(negotiation, "transcript_hash", None)
+    if transcript_hash is not None:
+        negotiation = transcript_hash
+    if isinstance(negotiation, str):
+        try:
+            raw = bytes.fromhex(negotiation)
+        except ValueError:
+            raise IdentityError(
+                "transcript_hash must be hex",
+                code="transcript_mismatch") from None
+        if len(raw) != 32 or negotiation != raw.hex():
+            raise IdentityError(
+                "transcript_hash must be a lowercase SHA-256 hex "
+                "digest", code="transcript_mismatch")
+        return _NEGOTIATION_CONTEXT_PREFIX + raw
+    if isinstance(negotiation, (bytes, bytearray)):
+        raw = bytes(negotiation)
+        if len(raw) == len(_NEGOTIATION_CONTEXT_PREFIX) + 32 \
+                and raw.startswith(_NEGOTIATION_CONTEXT_PREFIX):
+            return raw
+    raise IdentityError(
+        "negotiation binding must be a NegotiationResult, a "
+        "transcript_hash hex digest, or negotiation_context bytes",
+        code="transcript_mismatch")
 
 
 # -- identity binding for hellos/replies (v0.10) -----------------------
@@ -248,7 +298,7 @@ class SessionEndpoint:
 
     def __init__(self, name: str, peer_name: str = None,
                  max_messages: int = 100, max_age: float = 3600,
-                 clock=time.time):
+                 clock=time.time, negotiation=None):
         if not isinstance(name, str) or not name \
                 or len(name) > MAX_NAME_CHARS:
             raise IdentityError("session endpoint needs a bounded name",
@@ -272,6 +322,14 @@ class SessionEndpoint:
                 or not 0 < max_age <= MAX_SESSION_AGE_SECONDS):
             raise IdentityError("max_age out of bounds",
                                 code="bad_session")
+        # Transcript binding (session-v2): when the caller has
+        # negotiated algorithms with this peer, it passes the
+        # result/hash/context here and derivation is bound to that
+        # transcript; None is the explicitly-labelled unnegotiated
+        # v1 derivation.  There is no third state.
+        self._negotiation_context = (
+            normalize_negotiation_context(negotiation)
+            if negotiation is not None else None)
         self.name = name
         self.peer_name = peer_name
         self.max_messages = max_messages
@@ -313,6 +371,27 @@ class SessionEndpoint:
         return self._closed
 
     @property
+    def transcript_bound(self) -> bool:
+        """True when this endpoint derives session-v2 keys bound to
+        a negotiation transcript."""
+        return self._negotiation_context is not None
+
+    @property
+    def key_derivation(self) -> str:
+        """Explicit derivation label: ``session-v2-transcript-bound``
+        or ``session-v1-unnegotiated`` (never ambiguous)."""
+        return ("session-v2-transcript-bound"
+                if self.transcript_bound
+                else "session-v1-unnegotiated")
+
+    @property
+    def transcript_hash(self):
+        if not self.transcript_bound:
+            return None
+        return self._negotiation_context[
+            len(_NEGOTIATION_CONTEXT_PREFIX):].hex()
+
+    @property
     def identity_authenticated(self) -> bool:
         """True when the Machine layer verified the peer's signed
         hello/reply against a pinned identity for this session."""
@@ -338,7 +417,7 @@ class SessionEndpoint:
         self._pending_private = bytearray(private_pem)
         self._pending_public = public_pem
         self._pending_epoch = epoch
-        return {
+        hello = {
             "type": "hum-session-hello",
             "v": SESSION_VERSION,
             "session_id": self.session_id,
@@ -346,8 +425,13 @@ class SessionEndpoint:
             "from": self.name,
             "to": self.peer_name,
             "ephemeral_public_key": public_pem,
-            "capabilities": list(SESSION_CAPABILITIES),
+            "capabilities": list(
+                SESSION_V2_CAPABILITIES if self.transcript_bound
+                else SESSION_CAPABILITIES),
         }
+        if self.transcript_bound:
+            hello["transcript_hash"] = self.transcript_hash
+        return hello
 
     def start(self) -> dict:
         """Begin a session as initiator; returns the hello to send to
@@ -412,13 +496,51 @@ class SessionEndpoint:
                        for c in caps)):
             raise IdentityError("handshake capabilities out of bounds",
                                 code="bad_session")
-        if negotiate_session(SESSION_CAPABILITIES,
-                             msg.get("capabilities")) != "session-v1":
+        mode = negotiate_session(
+            SESSION_V2_CAPABILITIES if self.transcript_bound
+            else SESSION_CAPABILITIES,
+            msg.get("capabilities"))
+        if mode == "sealed-v1":
             raise IdentityError(
                 "peer does not advertise session-v1",
                 code="bad_session",
                 hint="Fall back to sealed-v1 one-shot payloads "
                      "(negotiate_session).")
+        # Downgrade refusal, both directions: a negotiated endpoint
+        # requires the peer's hello/reply to carry session-v2 and
+        # exactly our transcript hash; an unnegotiated endpoint
+        # refuses a transcript-bound peer rather than deriving
+        # unbound keys against a peer deriving bound ones.  A
+        # relay swapping/stripping the transcript therefore fails
+        # establishment here, before any key derivation, and a
+        # tampered transcript that somehow passed would still
+        # derive different keys and fail the first MAC.
+        peer_hash = msg.get("transcript_hash")
+        if self.transcript_bound:
+            if mode != "session-v2" or peer_hash is None:
+                raise IdentityError(
+                    "negotiated session requires a transcript-bound "
+                    "(session-v2) peer hello/reply; refusing to "
+                    "downgrade to unnegotiated derivation",
+                    code="downgrade_stripped",
+                    hint="The peer did not negotiate, or a relay "
+                         "stripped the binding. Abort; do not retry "
+                         "unnegotiated.")
+            if peer_hash != self.transcript_hash:
+                raise IdentityError(
+                    "peer transcript_hash does not match the "
+                    "negotiation transcript we computed",
+                    code="transcript_mismatch",
+                    hint="Abort establishment; investigate the "
+                         "relay or the peer's offer.")
+        elif peer_hash is not None or mode == "session-v2":
+            raise IdentityError(
+                "peer requires transcript-bound (session-v2) "
+                "derivation but this endpoint did not negotiate; "
+                "refusing mismatched derivation",
+                code="transcript_mismatch",
+                hint="Negotiate algorithms first and pass the "
+                     "result to SessionEndpoint(negotiation=...).")
 
     def _derive_keys(self, my_private: bytearray, my_public: str,
                      peer_public: str, epoch: int,
@@ -443,6 +565,11 @@ class SessionEndpoint:
             + epoch.to_bytes(8, "big")
             + initiator_public.encode()
             + responder_public.encode()).digest()
+        if self._negotiation_context is not None:
+            # session-v2: bind keys to the negotiation transcript
+            # (SPEC-v1.5 section 4 / negotiation_context contract).
+            salt = hashlib.sha256(
+                salt + self._negotiation_context).digest()
         directions = {}
         for label in (b"initiator->responder", b"responder->initiator"):
             keys = _hkdf_sha256(

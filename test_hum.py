@@ -2,7 +2,7 @@ import os
 import unittest
 
 from hum import (Hum, ApprovalRequired, HumError, parse_manifest,
-                   render_manifest, from_javascript, from_shell,
+                   render_manifest, from_javascript, from_shell, from_swift,
                    analyze_rhythm, infer_effect, lattice_cell, cell_decode,
                    OutcomeLattice, hostile_intent, HumVM, assemble,
                    dominance, LayeredDefinitions, nd_address, nd_project,
@@ -48,6 +48,70 @@ class TestTranslation(unittest.TestCase):
         self.assertEqual(tools[0].effect, "read")
         self.assertEqual(tools[1].effect, "write")
         self.assertEqual(tools[1].register, ".san")
+
+
+    def test_swift_signal_sentinel_registers(self):
+        tools = from_swift(
+            "/// Fetch the latest signal reading.\n"
+            "func fetchSignal(channel: String, limit: Int = 10)"
+            " async throws -> [DeviceSighting] {"
+            " let r = URLRequest(url: u); return [] }\n"
+            "func saveSighting(_ sighting: DeviceSighting,"
+            " note: String? = nil) throws { }\n"
+            "private func broadcastAlert(message: String,"
+            " to peers: [String]) { }\n"
+            "func scanRecursive(depth: Int) -> Int {"
+            " if depth <= 0 { return 0 }"
+            " for i in 0..<depth { print(i) }"
+            " return scanRecursive(depth: depth - 1) }\n")
+        self.assertEqual([t.name for t in tools],
+                         ["fetchSignal", "saveSighting",
+                          "broadcastAlert", "scanRecursive"])
+        self.assertEqual([t.register for t in tools],
+                         [".kun", ".san", ".chan", ".hum"])
+        self.assertEqual([t.effect for t in tools],
+                         ["read", "write", "channel", "read"])
+        self.assertTrue(all(t.language == "swift" for t in tools))
+        fetch = tools[0]
+        self.assertEqual(fetch.returns, "array")
+        self.assertEqual([(p.name, p.type, p.required, p.default)
+                          for p in fetch.params],
+                         [("channel", "string", True, None),
+                          ("limit", "integer", False, 10)])
+        self.assertTrue(fetch.rhythm["async"])
+        self.assertTrue(fetch.rhythm["throws"])
+        self.assertGreaterEqual(fetch.rhythm["io_calls"], 1)
+        self.assertIn("fail_closed", fetch.layers)
+        save = tools[1]
+        self.assertEqual(save.params[0].type, "DeviceSighting")
+        self.assertFalse(save.params[1].required)  # optional + default
+        self.assertIn("approval", save.layers)
+        self.assertIn("channel_log", tools[2].layers)
+        self.assertEqual(tools[3].rhythm["recursive"], ["scanRecursive"])
+        self.assertEqual(tools[3].rhythm["loops"], 1)
+        self.assertIn("recursion_budget", tools[3].layers)
+
+    def test_swift_manifest_round_trip(self):
+        tools = from_swift(
+            "func fetchSignal(channel: String) -> [DeviceSighting]"
+            " { return [] }\n"
+            "func saveSighting(_ s: DeviceSighting) { }\n")
+        again = parse_manifest(render_manifest(tools))
+        self.assertEqual([t.name for t in again],
+                         [t.name for t in tools])
+        self.assertEqual([t.register for t in again],
+                         [t.register for t in tools])
+
+    def test_swift_types_and_bounds(self):
+        tools = from_swift(
+            "static func configure(ratio: Double, enabled: Bool = true,"
+            " tags: [String: Int] = [:],"
+            " handler: @escaping (String) -> Void) { }\n")
+        self.assertEqual([p.type for p in tools[0].params],
+                         ["number", "boolean", "object", "any"])
+        self.assertEqual(tools[0].params[1].default, True)
+        with self.assertRaises(HumError):
+            from_swift("x" * 2_000_000)
 
     def test_shell(self):
         t = from_shell("list_log", "git log --oneline -{n}")

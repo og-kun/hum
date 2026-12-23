@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/harness-signal.schema.json",
+  "title": ".hum harness swarm signal",
+  "description": "Structural schema for hum_harness.validate_signal. Exact field set: unknown fields are must-reject. Content-id agreement, decay, and signature validity are validator checks.",
+  "type": "object",
+  "required": [
+    "format",
+    "signal_id",
+    "channel",
+    "kind",
+    "strength_milli",
+    "decay_per_tick_milli",
+    "created_logical",
+    "expires_logical",
+    "payload",
+    "author",
+    "sig"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-harness-signal/1"
+    },
+    "signal_id": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "channel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "strength_milli": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000
+    },
+    "decay_per_tick_milli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "created_logical": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_logical": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "payload": {
+      "type": "object"
+    },
+    "author": {
+      "type": "object",
+      "required": [
+        "name",
+        "backend",
+        "fingerprint",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "sig": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    }
+  }
+}

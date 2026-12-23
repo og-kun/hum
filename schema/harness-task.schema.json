@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/harness-task.schema.json",
+  "title": ".hum harness task record",
+  "description": "Structural schema for hum_harness.validate_task. Exact field set: unknown fields are must-reject. Capability attenuation, budget accounting, and signature validity are validator checks.",
+  "type": "object",
+  "required": [
+    "format",
+    "task_id",
+    "title",
+    "tool",
+    "args",
+    "effect",
+    "register",
+    "assignee",
+    "delegator",
+    "parent_task",
+    "dependencies",
+    "budget",
+    "cost",
+    "created_logical",
+    "expires_logical",
+    "capability_chain",
+    "status",
+    "sig"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-harness-task/1"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{32,64}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "args": {
+      "type": "object"
+    },
+    "effect": {
+      "enum": [
+        "read",
+        "write",
+        "channel"
+      ]
+    },
+    "register": {
+      "enum": [
+        ".san",
+        ".kun",
+        ".chan",
+        ".hum"
+      ]
+    },
+    "assignee": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "delegator": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "parent_task": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{32,64}$"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "dependencies": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 32,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{32,64}$"
+      }
+    },
+    "budget": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000000
+    },
+    "cost": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000000
+    },
+    "created_logical": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_logical": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "capability_chain": {
+      "anyOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 17,
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "status": {
+      "enum": [
+        "pending",
+        "completed",
+        "failed",
+        "blocked",
+        "skipped"
+      ]
+    },
+    "sig": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "signer",
+            "signature"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "signer": {
+              "type": "object",
+              "required": [
+                "name",
+                "backend",
+                "fingerprint",
+                "public_key"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "backend": {
+                  "enum": [
+                    "ed25519-openssl",
+                    "hmac"
+                  ]
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "public_key": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 8192
+                    },
+                    {
+                      "const": null
+                    }
+                  ]
+                }
+              }
+            },
+            "signature": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          }
+        },
+        {
+          "const": null
+        }
+      ]
+    }
+  }
+}

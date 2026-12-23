@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/harness-vote.schema.json",
+  "title": ".hum harness quorum vote",
+  "description": "Structural schema for hum_harness.validate_vote. Exact field set: unknown fields are must-reject. Roster eligibility, equivocation, and signature validity are validator checks.",
+  "type": "object",
+  "required": [
+    "format",
+    "proposal_id",
+    "voter",
+    "choice",
+    "logical_tick",
+    "signer",
+    "sig"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-harness-vote/1"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "voter": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "choice": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "logical_tick": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "signer": {
+      "type": "object",
+      "required": [
+        "name",
+        "backend",
+        "fingerprint",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "backend": {
+          "enum": [
+            "ed25519-openssl",
+            "hmac"
+          ]
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "public_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "sig": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    }
+  }
+}

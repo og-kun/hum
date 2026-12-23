@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/backup.schema.json",
+  "title": ".hum signed state backup archive",
+  "description": "Structural schema for hum_deploy hum-backup/1 archives. Exact field set: unknown fields are must-reject. Private identity files are excluded by design and named in excluded. Hash-chain and signature validity are hum_deploy.verify_backup, not schema.",
+  "type": "object",
+  "required": [
+    "format",
+    "machine",
+    "created_tick",
+    "entries",
+    "excluded",
+    "head",
+    "signer",
+    "sig"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-backup/1"
+    },
+    "machine": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_tick": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "size",
+          "sha256",
+          "prev",
+          "hash",
+          "content_b64"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "state.json",
+              "manifest.hum",
+              "ledger.jsonl",
+              "encyclopedia.jsonl"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "prev": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "hash": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "content_b64": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "excluded": {
+      "const": [
+        "identity.json",
+        "encryption.json"
+      ]
+    },
+    "head": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "signer": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

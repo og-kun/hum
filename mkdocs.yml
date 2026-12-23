@@ -19,8 +19,8 @@ site_description: >-
   conversation. Manifests are data, only registered tools run,
   writes require owner approval, everything fails closed.
 site_author: Zachary Scott Nelson (O.G. Interwebs)
-repo_name: interwebs-san/hum
-repo_url: https://github.com/interwebs-san/hum
+repo_name: og-kun/hum
+repo_url: https://github.com/og-kun/hum
 edit_uri: blob/main/docs/
 
 docs_dir: docs
@@ -39,7 +39,22 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Specification:
-      - Specification v1.8 (frozen): SPEC-v1.8.md
+      - Specification v3.0 (frozen, consolidated): SPEC-v3.0.md
+      - Language expansion batch 3 v3.7: SPEC-v3.7-languages.md
+      - Language expansion batch 2 v3.6: SPEC-v3.6-languages.md
+      - Language expansion v3.5: SPEC-v3.5-languages.md
+      - Deployment + disaster recovery v3.4: SPEC-v3.4-deploy.md
+      - Recursive self-improvement v3.3: SPEC-v3.3-evolve.md
+      - Harness orchestration v3.2: SPEC-v3.2-harness.md
+      - Specification v1.8 (historical): SPEC-v1.8.md
+      - Efficiency + verification v2.9: SPEC-v2.9-efficiency-verification.md
+      - Compiled-binary completeness v2.8: SPEC-v2.8-compiled-binary.md
+      - INFRAS design layer v2.7: SPEC-v2.7-infras.md
+      - Poly-verbiage v2.6: SPEC-v2.6-poly-verbiage.md
+      - Observability + session v2.5: SPEC-v2.5-observability-session.md
+      - Sandbox + conformance v2.4: SPEC-v2.4-sandbox-conformance.md
+      - PQ + negotiation v2.3: SPEC-v2.3-pq-negotiation.md
+      - Bundle routing v2.2: SPEC-v2.2-routing.md
       - Hardening v1.7: SPEC-v1.7-hardening.md
       - Canonical binary v1.6: SPEC-v1.6-binary.md
       - Algorithm agility v1.5: SPEC-v1.5-algorithms.md
@@ -54,10 +69,36 @@ nav:
       - Minimal-core profile: PROFILE-CORE.md
       - Threat model: THREAT-MODEL.md
       - Operations runbook: RUNBOOK.md
+      - Deploy guide v3.4: DEPLOY.md
+      - Evolve guide v3.3: EVOLVE.md
+      - Harness guide v3.2: HARNESS.md
+      - Interop v3.1 (MCP, adapters, WASM): INTEROP.md
+      - Checklist audit v3.7: CHECKLIST-AUDIT-v3.7.md
+      - Checklist audit v3.6: CHECKLIST-AUDIT-v3.6.md
+      - Checklist audit v3.5: CHECKLIST-AUDIT-v3.5.md
+      - Checklist audit v3.4: CHECKLIST-AUDIT-v3.4.md
+      - Checklist audit v3.3: CHECKLIST-AUDIT-v3.3.md
+      - Checklist audit v3.2: CHECKLIST-AUDIT-v3.2.md
+      - Checklist audit v3.1: CHECKLIST-AUDIT-v3.1.md
+      - Checklist audit v3.0: CHECKLIST-AUDIT-v3.0.md
+      - Checklist audit v2.9: CHECKLIST-AUDIT-v2.9.md
+      - Checklist audit v2.8: CHECKLIST-AUDIT-v2.8.md
+      - Checklist audit v2.7: CHECKLIST-AUDIT-v2.7.md
+      - Checklist audit v2.6: CHECKLIST-AUDIT-v2.6.md
+      - Checklist audit v2.5: CHECKLIST-AUDIT-v2.5.md
+      - Checklist audit v2.4: CHECKLIST-AUDIT-v2.4.md
+      - Checklist audit v2.3: CHECKLIST-AUDIT-v2.3.md
+      - Checklist audit v2.2: CHECKLIST-AUDIT-v2.2.md
       - Checklist audit v2.0: CHECKLIST-AUDIT-v2.0.md
       - Federation: FEDERATION.md
       - End-to-end encryption: E2E.md
       - Identity and transport security: SECURITY-IDENTITY.md
+      - OS-level tool sandbox: SANDBOX.md
+      - Fuzzing: FUZZING.md
+      - Codegen IR and language targets: CODEGEN-IR.md
+      - Language tiers and verification levels: LANGUAGES.md
+      - The HTML surface: HTML.md
+      - INFRAS guide: INFRAS.md
       - GBNF grammars: GBNF.md
       - Why neural nets benefit from .hum: NEURAL-NETS.md
       - ".hum and Harness²": HARNESS2.md
@@ -67,6 +108,15 @@ nav:
       - TypeScript client: examples/typescript/README.md
       - Go client: examples/go/README.md
       - Rust client: examples/rust/README.md
+      - C client: examples/c/README.md
+      - C++ client: examples/cpp/README.md
+      - PHP client: examples/php/README.md
+      - Ruby client: examples/ruby/README.md
+      - Solidity spine adapter: examples/solidity/README.md
+      - Move spine adapter: examples/move/README.md
+      - Vyper spine adapter: examples/vyper/README.md
+      - Cairo spine adapter: examples/cairo/README.md
+      - HTML rendering: examples/html/README.md
   - Project:
       - Security policy: SECURITY.md
       - Contributing: CONTRIBUTING.md

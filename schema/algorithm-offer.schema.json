@@ -64,8 +64,10 @@
             "enum": [
               "ed25519",
               "ed25519+ml-dsa-65",
+              "ed25519+slh-dsa-sha2-128s",
               "hmac-sha-256-identity",
-              "ml-dsa-65"
+              "ml-dsa-65",
+              "slh-dsa-sha2-128s"
             ]
           }
         },

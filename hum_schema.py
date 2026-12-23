@@ -60,7 +60,18 @@ try:
     from hum_capability import (CAPABILITY_VERSION, CAVEAT_KINDS,
                                 EFFECTS)
     from hum_crypto import SEALED_ALG, SEALED_VERSION
+    from hum_deploy import BACKUP_FILES, BACKUP_FORMAT, EXCLUDED_SECRET_FILES
     from hum_errors import ERROR_CODES
+    from hum_evolve import (
+        COMPONENT_KINDS, EFFECTS as _EVOLVE_EFFECTS, OPERATIONS,
+        PROBE_FORMAT, PROPOSAL_FORMAT, REGISTERS as _EVOLVE_REGISTERS,
+        SELF_DESCRIPTION_FORMAT, VERSION_FORMAT)
+    from hum_harness import (
+        AGENT_FORMAT, EFFECTS as _HARNESS_EFFECTS,
+        MAX_BUDGET as _HARNESS_MAX_BUDGET,
+        MAX_STRENGTH_MILLI, REGISTERS as _HARNESS_REGISTERS,
+        RESULT_FORMAT, RESULT_STATUSES, SIGNAL_FORMAT,
+        TASK_FORMAT, TASK_STATUSES, VOTE_FORMAT)
     from hum_limits import (MAX_FINGERPRINT_CHARS, MAX_MANIFEST_TOOLS,
                             MAX_NAME_CHARS, MAX_NONCE_CHARS,
                             MAX_PARAMS_PER_TOOL, MAX_PUBLIC_KEY_CHARS,
@@ -74,7 +85,18 @@ except ImportError:  # pragma: no cover - package-relative fallback
     from .hum_capability import (CAPABILITY_VERSION, CAVEAT_KINDS,
                                  EFFECTS)
     from .hum_crypto import SEALED_ALG, SEALED_VERSION
+    from .hum_deploy import BACKUP_FILES, BACKUP_FORMAT, EXCLUDED_SECRET_FILES
     from .hum_errors import ERROR_CODES
+    from .hum_evolve import (
+        COMPONENT_KINDS, EFFECTS as _EVOLVE_EFFECTS, OPERATIONS,
+        PROBE_FORMAT, PROPOSAL_FORMAT, REGISTERS as _EVOLVE_REGISTERS,
+        SELF_DESCRIPTION_FORMAT, VERSION_FORMAT)
+    from .hum_harness import (
+        AGENT_FORMAT, EFFECTS as _HARNESS_EFFECTS,
+        MAX_BUDGET as _HARNESS_MAX_BUDGET,
+        MAX_STRENGTH_MILLI, REGISTERS as _HARNESS_REGISTERS,
+        RESULT_FORMAT, RESULT_STATUSES, SIGNAL_FORMAT,
+        TASK_FORMAT, TASK_STATUSES, VOTE_FORMAT)
     from .hum_limits import (MAX_FINGERPRINT_CHARS, MAX_MANIFEST_TOOLS,
                             MAX_NAME_CHARS, MAX_NONCE_CHARS,
                             MAX_PARAMS_PER_TOOL, MAX_PUBLIC_KEY_CHARS,
@@ -602,6 +624,543 @@ def _error_schema():
     }
 
 
+def _harness_identity_schema():
+    identity = _identity_record_schema()
+    identity["properties"]["backend"] = {
+        "enum": ["ed25519-openssl", "hmac"]}
+    return identity
+
+
+def _harness_agent_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/harness-agent.schema.json",
+        "title": ".hum harness agent record",
+        "description": "Structural schema for "
+                       "hum_harness.validate_agent_record. Exact "
+                       "field set: unknown fields are must-reject. "
+                       "Signature validity and fingerprint pinning "
+                       "are validator/registry checks.",
+        "type": "object",
+        "required": ["format", "name", "identity", "tools",
+                     "roles", "status", "registered_logical",
+                     "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": AGENT_FORMAT},
+            "name": _str(1, 128),
+            "identity": _harness_identity_schema(),
+            "tools": {"type": "array", "maxItems": 1024,
+                      "uniqueItems": True,
+                      "items": _str(1, 128)},
+            "roles": {"type": "array", "maxItems": 32,
+                      "uniqueItems": True,
+                      "items": _str(1, 128)},
+            "status": {"enum": ["active", "revoked"]},
+            "registered_logical": {"type": "integer",
+                                   "minimum": 0},
+            "sig": _str(1, 8192),
+        },
+    }
+
+
+def _harness_task_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/harness-task.schema.json",
+        "title": ".hum harness task record",
+        "description": "Structural schema for "
+                       "hum_harness.validate_task. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Capability attenuation, budget accounting, "
+                       "and signature validity are validator "
+                       "checks.",
+        "type": "object",
+        "required": ["format", "task_id", "title", "tool",
+                     "args", "effect", "register", "assignee",
+                     "delegator", "parent_task", "dependencies",
+                     "budget", "cost", "created_logical",
+                     "expires_logical", "capability_chain",
+                     "status", "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": TASK_FORMAT},
+            "task_id": _str(32, 64, "^[0-9a-f]{32,64}$"),
+            "title": _str(1, 256),
+            "tool": _str(1, 128),
+            "args": {"type": "object"},
+            "effect": {"enum": list(_HARNESS_EFFECTS)},
+            "register": {"enum": list(_HARNESS_REGISTERS)},
+            "assignee": _str(1, 128),
+            "delegator": {"anyOf": [_str(1, 128),
+                                    {"const": None}]},
+            "parent_task": {"anyOf": [
+                _str(32, 64, "^[0-9a-f]{32,64}$"),
+                {"const": None}]},
+            "dependencies": {
+                "type": "array", "maxItems": 256,
+                "uniqueItems": True,
+                "items": _str(32, 64, "^[0-9a-f]{32,64}$")},
+            "budget": {"type": "integer", "minimum": 0,
+                       "maximum": _HARNESS_MAX_BUDGET},
+            "cost": {"type": "integer", "minimum": 0,
+                     "maximum": _HARNESS_MAX_BUDGET},
+            "created_logical": {"type": "integer",
+                                "minimum": 0},
+            "expires_logical": {"type": "integer",
+                                "minimum": 0},
+            "capability_chain": {"anyOf": [
+                {"type": "array", "minItems": 1,
+                 "maxItems": 17, "items": {"type": "object"}},
+                {"const": None}]},
+            "status": {"enum": list(TASK_STATUSES)},
+            "sig": {"anyOf": [
+                {"type": "object",
+                 "required": ["signer", "signature"],
+                 "additionalProperties": False,
+                 "properties": {
+                     "signer": _harness_identity_schema(),
+                     "signature": _str(1, 8192)}},
+                {"const": None}]},
+        },
+    }
+
+
+def _harness_result_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/harness-result.schema.json",
+        "title": ".hum harness result attestation",
+        "description": "Structural schema for "
+                       "hum_harness.validate_result. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Output-hash agreement and signature "
+                       "validity are validator checks; an unsigned "
+                       "result is schema-valid but never verifies.",
+        "type": "object",
+        "required": ["format", "task_id", "agent", "status",
+                     "output", "error", "output_hash",
+                     "logical_tick", "capability_token_id",
+                     "signer", "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": RESULT_FORMAT},
+            "task_id": _str(32, 64, "^[0-9a-f]{32,64}$"),
+            "agent": _str(1, 128),
+            "status": {"enum": list(RESULT_STATUSES)},
+            "output": True,
+            "error": {"anyOf": [
+                {"type": "object",
+                 "required": ["error", "code"],
+                 "additionalProperties": True,
+                 "properties": {
+                     "error": {"type": "string"},
+                     "code": {"enum": list(ERROR_CODES)},
+                     "hint": {"type": "string"}}},
+                {"const": None}]},
+            "output_hash": _str(64, 64, _HEX64),
+            "logical_tick": {"type": "integer", "minimum": 0},
+            "capability_token_id": {"anyOf": [
+                _str(32, 64, "^[0-9a-f]{32,64}$"),
+                {"const": None}]},
+            "signer": {"anyOf": [_harness_identity_schema(),
+                                 {"const": None}]},
+            "sig": {"anyOf": [_str(1, 8192), {"const": None}]},
+        },
+    }
+
+
+def _harness_signal_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/harness-signal.schema.json",
+        "title": ".hum harness swarm signal",
+        "description": "Structural schema for "
+                       "hum_harness.validate_signal. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Content-id agreement, decay, and signature "
+                       "validity are validator checks.",
+        "type": "object",
+        "required": ["format", "signal_id", "channel", "kind",
+                     "strength_milli", "decay_per_tick_milli",
+                     "created_logical", "expires_logical",
+                     "payload", "author", "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": SIGNAL_FORMAT},
+            "signal_id": _str(64, 64, _HEX64),
+            "channel": _str(1, 128),
+            "kind": _str(1, 64),
+            "strength_milli": {"type": "integer", "minimum": 1,
+                               "maximum": MAX_STRENGTH_MILLI},
+            "decay_per_tick_milli": {
+                "type": "integer", "minimum": 0,
+                "maximum": MAX_STRENGTH_MILLI},
+            "created_logical": {"type": "integer",
+                                "minimum": 0},
+            "expires_logical": {"type": "integer",
+                                "minimum": 0},
+            "payload": {"type": "object"},
+            "author": _harness_identity_schema(),
+            "sig": _str(1, 8192),
+        },
+    }
+
+
+def _harness_vote_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/harness-vote.schema.json",
+        "title": ".hum harness quorum vote",
+        "description": "Structural schema for "
+                       "hum_harness.validate_vote. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Roster eligibility, equivocation, and "
+                       "signature validity are validator checks.",
+        "type": "object",
+        "required": ["format", "proposal_id", "voter",
+                     "choice", "logical_tick", "signer", "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": VOTE_FORMAT},
+            "proposal_id": _str(1, 256),
+            "voter": _str(1, 128),
+            "choice": _str(1, 128),
+            "logical_tick": {"type": "integer", "minimum": 0},
+            "signer": _harness_identity_schema(),
+            "sig": _str(1, 8192),
+        },
+    }
+
+
+def _evolve_proposal_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/evolve-proposal.schema.json",
+        "title": ".hum evolve proposal record",
+        "description": "Structural schema for "
+                       "hum_evolve.validate_proposal. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Attenuation, scope coverage, base-state "
+                       "agreement, and signature validity are "
+                       "validator checks. Proposals are data, "
+                       "never code.",
+        "type": "object",
+        "required": ["format", "proposal_id", "proposer",
+                     "component", "kind", "operation",
+                     "base_version", "base_hash", "content",
+                     "content_hash", "rationale",
+                     "created_logical", "expires_logical",
+                     "budget", "capability_chain", "task_id",
+                     "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": PROPOSAL_FORMAT},
+            "proposal_id": _str(32, 64, "^[0-9a-f]{32,64}$"),
+            "proposer": _harness_identity_schema(),
+            "component": _str(1, 128),
+            "kind": {"enum": list(COMPONENT_KINDS)},
+            "operation": {"enum": list(OPERATIONS)},
+            "base_version": {"type": "integer", "minimum": 0},
+            "base_hash": {"anyOf": [_str(64, 64, _HEX64),
+                                    {"const": None}]},
+            "content": {"anyOf": [_str(0, 262144),
+                                  {"const": None}]},
+            "content_hash": {"anyOf": [_str(64, 64, _HEX64),
+                                       {"const": None}]},
+            "rationale": _str(0, 512),
+            "created_logical": {"type": "integer", "minimum": 0},
+            "expires_logical": {"type": "integer", "minimum": 0},
+            "budget": {"type": "integer", "minimum": 2},
+            "capability_chain": {
+                "type": "array", "minItems": 1, "maxItems": 17,
+                "items": {"type": "object"}},
+            "task_id": {"anyOf": [
+                _str(32, 64, "^[0-9a-f]{32,64}$"),
+                {"const": None}]},
+            "sig": {"type": "object",
+                    "required": ["signer", "signature"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "signer": _harness_identity_schema(),
+                        "signature": _str(1, 8192)}},
+        },
+    }
+
+
+def _evolve_probe_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/evolve-probe.schema.json",
+        "title": ".hum evolve probe report",
+        "description": "Structural schema for a stored "
+                       "hum_evolve probe report. Exact field set: "
+                       "unknown fields are must-reject. Score "
+                       "agreement and candidate binding are "
+                       "validator checks; only a stored passing "
+                       "report lets apply request approval.",
+        "type": "object",
+        "required": ["format", "proposal_id", "suite_name",
+                     "suite_hash", "base_version",
+                     "candidate_hash", "baseline_score_milli",
+                     "candidate_score_milli", "threshold_milli",
+                     "min_gain_milli", "passed", "results",
+                     "logical_tick", "probe_hash"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": PROBE_FORMAT},
+            "proposal_id": _str(32, 64, "^[0-9a-f]{32,64}$"),
+            "suite_name": _str(1, 128),
+            "suite_hash": _str(64, 64, _HEX64),
+            "base_version": {"type": "integer", "minimum": 0},
+            "candidate_hash": _str(64, 64, _HEX64),
+            "baseline_score_milli": {"type": "integer",
+                                     "minimum": 0,
+                                     "maximum": 1000},
+            "candidate_score_milli": {"type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 1000},
+            "threshold_milli": {"type": "integer", "minimum": 0,
+                                "maximum": 1000},
+            "min_gain_milli": {"type": "integer", "minimum": 0,
+                               "maximum": 1000},
+            "passed": {"type": "boolean"},
+            "results": {
+                "type": "array", "minItems": 1, "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "required": ["task", "passed", "weight"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "task": _str(1, 128),
+                        "passed": {"type": "boolean"},
+                        "weight": {"type": "integer",
+                                   "minimum": 1,
+                                   "maximum": 1000}}}},
+            "logical_tick": {"type": "integer", "minimum": 0},
+            "probe_hash": _str(64, 64, _HEX64),
+        },
+    }
+
+
+def _evolve_version_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/evolve-version.schema.json",
+        "title": ".hum evolve version record",
+        "description": "Structural schema for one hash-chained "
+                       "hum_evolve version record. Exact field "
+                       "set: unknown fields are must-reject. "
+                       "Chain linkage and hash agreement are "
+                       "validator checks (history_tampered).",
+        "type": "object",
+        "required": ["format", "version", "parent_version",
+                     "prev_hash", "state_hash", "components",
+                     "change", "logical_tick", "hash"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": VERSION_FORMAT},
+            "version": {"type": "integer", "minimum": 0},
+            "parent_version": {"anyOf": [
+                {"type": "integer", "minimum": 0},
+                {"const": None}]},
+            "prev_hash": _str(64, 64, _HEX64),
+            "state_hash": _str(64, 64, _HEX64),
+            "components": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "required": ["kind", "content",
+                                 "content_hash"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "kind": {"enum": list(COMPONENT_KINDS)},
+                        "content": _str(0, 262144),
+                        "content_hash": _str(64, 64, _HEX64)}}},
+            "change": {
+                "type": "object",
+                "required": ["kind", "proposal_id", "component",
+                             "source_version", "rationale"],
+                "additionalProperties": False,
+                "properties": {
+                    "kind": {"enum": ["genesis", "apply",
+                                      "rollback"]},
+                    "proposal_id": {"anyOf": [
+                        _str(32, 64, "^[0-9a-f]{32,64}$"),
+                        {"const": None}]},
+                    "component": {"anyOf": [_str(1, 128),
+                                            {"const": None}]},
+                    "source_version": {"anyOf": [
+                        {"type": "integer", "minimum": 0},
+                        {"const": None}]},
+                    "rationale": _str(0, 512)}},
+            "logical_tick": {"type": "integer", "minimum": 0},
+            "hash": _str(64, 64, _HEX64),
+        },
+    }
+
+
+def _evolve_self_description_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/evolve-self-description.schema.json",
+        "title": ".hum self-description record",
+        "description": "Structural schema for "
+                       "hum_evolve.self_description: .hum "
+                       "describing .hum, generated from the "
+                       "registries. Exact field set: unknown "
+                       "fields are must-reject. Drift against "
+                       "the generating build is "
+                       "self_description_drift.",
+        "type": "object",
+        "required": ["format", "name", "version", "spec_version",
+                     "envelope_version", "registers",
+                     "register_glosses", "effects", "tools",
+                     "manifest", "manifest_hash", "modules",
+                     "component_kinds", "capabilities",
+                     "error_codes", "schemas", "spine",
+                     "description_hash"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": SELF_DESCRIPTION_FORMAT},
+            "name": {"const": "hum"},
+            "version": _str(1, 32),
+            "spec_version": _str(1, 32),
+            "envelope_version": _str(1, 32),
+            "registers": {"type": "array", "uniqueItems": True,
+                          "items": {"enum":
+                                    list(_EVOLVE_REGISTERS)}},
+            "register_glosses": {
+                "type": "object",
+                "additionalProperties": {"type": "string"}},
+            "effects": {"type": "array", "uniqueItems": True,
+                        "items": {"enum": list(_EVOLVE_EFFECTS)}},
+            "tools": {
+                "type": "array", "minItems": 1, "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "required": ["name", "register", "effect",
+                                 "returns", "doc", "params",
+                                 "callable_via"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "name": _str(1, 128),
+                        "register": {"enum":
+                                     list(_EVOLVE_REGISTERS)},
+                        "effect": {"enum":
+                                   list(_EVOLVE_EFFECTS)},
+                        "returns": _str(1, 128),
+                        "doc": _str(0, 4096),
+                        "params": {
+                            "type": "array", "maxItems": 64,
+                            "items": {
+                                "type": "object",
+                                "required": ["name", "type",
+                                             "required",
+                                             "default"],
+                                "additionalProperties": False,
+                                "properties": {
+                                    "name": _str(1, 128),
+                                    "type": _str(1, 128),
+                                    "required": {
+                                        "type": "boolean"},
+                                    "default": True}}},
+                        "callable_via": {"enum": ["hum", "api"]}}}},
+            "manifest": _str(1, 65536),
+            "manifest_hash": _str(64, 64, _HEX64),
+            "modules": {"type": "array", "uniqueItems": True,
+                        "items": _str(1, 128)},
+            "component_kinds": {
+                "type": "array", "uniqueItems": True,
+                "items": {"enum": list(COMPONENT_KINDS)}},
+            "capabilities": {
+                "type": "object",
+                "required": ["machine", "evolve",
+                             "protocol_versions"],
+                "additionalProperties": False,
+                "properties": {
+                    "machine": {"type": "array",
+                                "items": _str(1, 128)},
+                    "evolve": {"type": "array",
+                               "items": _str(1, 128)},
+                    "protocol_versions": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "array",
+                            "items": _str(1, 32)}}}},
+            "error_codes": {"type": "array", "uniqueItems": True,
+                            "items": {"enum": list(ERROR_CODES)}},
+            "schemas": {"type": "array", "uniqueItems": True,
+                        "items": _str(1, 128)},
+            "spine": {
+                "type": "object",
+                "required": ["manifests_are_data",
+                             "registered_tools_only",
+                             "owner_approval_for_writes",
+                             "approval_bypassed_by_evolution",
+                             "fail_closed", "audited",
+                             "defensive_only"],
+                "additionalProperties": False,
+                "properties": {
+                    "manifests_are_data": {"type": "boolean"},
+                    "registered_tools_only": {"type": "boolean"},
+                    "owner_approval_for_writes": {
+                        "type": "boolean"},
+                    "approval_bypassed_by_evolution": {
+                        "type": "boolean"},
+                    "fail_closed": {"type": "boolean"},
+                    "audited": {"type": "boolean"},
+                    "defensive_only": {"type": "boolean"}}},
+            "description_hash": _str(64, 64, _HEX64),
+        },
+    }
+
+def _backup_schema():
+    return {
+        "$schema": SCHEMA_DIALECT,
+        "$id": "hum/backup.schema.json",
+        "title": ".hum signed state backup archive",
+        "description": "Structural schema for hum_deploy "
+                       "hum-backup/1 archives. Exact field set: "
+                       "unknown fields are must-reject. Private "
+                       "identity files are excluded by design and "
+                       "named in excluded. Hash-chain and "
+                       "signature validity are hum_deploy."
+                       "verify_backup, not schema.",
+        "type": "object",
+        "required": ["format", "machine", "created_tick",
+                     "entries", "excluded", "head", "signer",
+                     "sig"],
+        "additionalProperties": False,
+        "properties": {
+            "format": {"const": BACKUP_FORMAT},
+            "machine": {"anyOf": [_str(1, 128),
+                                  {"type": "null"}]},
+            "created_tick": {"type": "integer", "minimum": 0},
+            "entries": {
+                "type": "array", "minItems": 1, "maxItems": 16,
+                "items": {
+                    "type": "object",
+                    "required": ["name", "size", "sha256", "prev",
+                                 "hash", "content_b64"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "name": {"enum": list(BACKUP_FILES)},
+                        "size": {"type": "integer",
+                                 "minimum": 0},
+                        "sha256": _str(64, 64, _HEX64),
+                        "prev": _str(1, 64),
+                        "hash": _str(64, 64, _HEX64),
+                        "content_b64": {"type": "string"}}}},
+            "excluded": {"const": list(EXCLUDED_SECRET_FILES)},
+            "head": _str(64, 64, _HEX64),
+            "signer": {"anyOf": [{"type": "object"},
+                                 {"type": "null"}]},
+            "sig": {"anyOf": [_str(1, 8192), {"type": "null"}]},
+        },
+    }
+
+
 def build_schemas() -> dict:
     """All shipped schemas, filename -> schema dict, generated from
     code constants. The checked-in ``schema/*.json`` files must
@@ -616,6 +1175,18 @@ def build_schemas() -> dict:
         "algorithm-offer.schema.json": _algorithm_offer_schema(),
         "rosetta-manifest.schema.json": _rosetta_manifest_schema(),
         "error.schema.json": _error_schema(),
+        "harness-agent.schema.json": _harness_agent_schema(),
+        "harness-task.schema.json": _harness_task_schema(),
+        "harness-result.schema.json": _harness_result_schema(),
+        "harness-signal.schema.json": _harness_signal_schema(),
+        "harness-vote.schema.json": _harness_vote_schema(),
+        "evolve-proposal.schema.json":
+            _evolve_proposal_schema(),
+        "evolve-probe.schema.json": _evolve_probe_schema(),
+        "evolve-version.schema.json": _evolve_version_schema(),
+        "evolve-self-description.schema.json":
+            _evolve_self_description_schema(),
+        "backup.schema.json": _backup_schema(),
     }
 
 

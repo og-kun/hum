@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/evolve-probe.schema.json",
+  "title": ".hum evolve probe report",
+  "description": "Structural schema for a stored hum_evolve probe report. Exact field set: unknown fields are must-reject. Score agreement and candidate binding are validator checks; only a stored passing report lets apply request approval.",
+  "type": "object",
+  "required": [
+    "format",
+    "proposal_id",
+    "suite_name",
+    "suite_hash",
+    "base_version",
+    "candidate_hash",
+    "baseline_score_milli",
+    "candidate_score_milli",
+    "threshold_milli",
+    "min_gain_milli",
+    "passed",
+    "results",
+    "logical_tick",
+    "probe_hash"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-evolve-probe/1"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{32,64}$"
+    },
+    "suite_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "suite_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "base_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "candidate_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "baseline_score_milli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "candidate_score_milli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "threshold_milli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "min_gain_milli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "results": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "passed",
+          "weight"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      }
+    },
+    "logical_tick": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "probe_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

@@ -1,0 +1,638 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/evolve-self-description.schema.json",
+  "title": ".hum self-description record",
+  "description": "Structural schema for hum_evolve.self_description: .hum describing .hum, generated from the registries. Exact field set: unknown fields are must-reject. Drift against the generating build is self_description_drift.",
+  "type": "object",
+  "required": [
+    "format",
+    "name",
+    "version",
+    "spec_version",
+    "envelope_version",
+    "registers",
+    "register_glosses",
+    "effects",
+    "tools",
+    "manifest",
+    "manifest_hash",
+    "modules",
+    "component_kinds",
+    "capabilities",
+    "error_codes",
+    "schemas",
+    "spine",
+    "description_hash"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-self-description/1"
+    },
+    "name": {
+      "const": "hum"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "spec_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "envelope_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "registers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          ".san",
+          ".kun",
+          ".chan",
+          ".hum"
+        ]
+      }
+    },
+    "register_glosses": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "effects": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "read",
+          "write",
+          "channel"
+        ]
+      }
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "register",
+          "effect",
+          "returns",
+          "doc",
+          "params",
+          "callable_via"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "register": {
+            "enum": [
+              ".san",
+              ".kun",
+              ".chan",
+              ".hum"
+            ]
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "channel"
+            ]
+          },
+          "returns": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "doc": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4096
+          },
+          "params": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "type",
+                "required",
+                "default"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "default": true
+              }
+            }
+          },
+          "callable_via": {
+            "enum": [
+              "hum",
+              "api"
+            ]
+          }
+        }
+      }
+    },
+    "manifest": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "manifest_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "modules": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "component_kinds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "manifest",
+          "policy",
+          "prompt",
+          "tool_registration"
+        ]
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "machine",
+        "evolve",
+        "protocol_versions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "machine": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "evolve": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "protocol_versions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      }
+    },
+    "error_codes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "agency_mismatch",
+          "agent_identity_mismatch",
+          "algorithm_not_negotiable",
+          "algorithm_purpose_mismatch",
+          "allowed",
+          "ambiguous_archive",
+          "approval_denied",
+          "approval_error",
+          "approval_required",
+          "archive_too_large",
+          "async_tool",
+          "audience_changed",
+          "audience_mismatch",
+          "audit_unavailable",
+          "backup_tampered",
+          "bad_agent",
+          "bad_amount",
+          "bad_archive",
+          "bad_args",
+          "bad_audience",
+          "bad_author",
+          "bad_backend",
+          "bad_backup",
+          "bad_base",
+          "bad_based_value",
+          "bad_binary",
+          "bad_binary_frame",
+          "bad_budget",
+          "bad_bundle",
+          "bad_bundle_version",
+          "bad_cache_ttl",
+          "bad_calls",
+          "bad_cell",
+          "bad_checkpoint",
+          "bad_circuit",
+          "bad_clock",
+          "bad_commitment_kind",
+          "bad_component",
+          "bad_confirmation_signature",
+          "bad_coords",
+          "bad_crypto",
+          "bad_definitions",
+          "bad_delegation",
+          "bad_deploy_artifact",
+          "bad_deposit",
+          "bad_endpoint",
+          "bad_entry",
+          "bad_entry_fields",
+          "bad_entry_kind",
+          "bad_entry_kind_fields",
+          "bad_envelope",
+          "bad_events",
+          "bad_exporter",
+          "bad_field",
+          "bad_fingerprint",
+          "bad_fragment",
+          "bad_history_limit",
+          "bad_hops",
+          "bad_hybrid_secret",
+          "bad_identifier",
+          "bad_identity",
+          "bad_identity_record",
+          "bad_infras_version",
+          "bad_issuer",
+          "bad_language",
+          "bad_layer",
+          "bad_logical_now",
+          "bad_manifest",
+          "bad_manifest_section",
+          "bad_max_bytes",
+          "bad_memo",
+          "bad_merge",
+          "bad_merkle_leaf",
+          "bad_meter",
+          "bad_name",
+          "bad_node",
+          "bad_nonce",
+          "bad_padding",
+          "bad_param",
+          "bad_param_type",
+          "bad_path",
+          "bad_payload",
+          "bad_peer",
+          "bad_pipeline",
+          "bad_policy",
+          "bad_probe",
+          "bad_proposal",
+          "bad_queue",
+          "bad_queue_size",
+          "bad_quorum",
+          "bad_rate",
+          "bad_recipient",
+          "bad_register",
+          "bad_reply",
+          "bad_request",
+          "bad_result",
+          "bad_revocation",
+          "bad_rosetta_version",
+          "bad_rotation",
+          "bad_route",
+          "bad_salt",
+          "bad_sandbox_policy",
+          "bad_schema",
+          "bad_scheme",
+          "bad_scope",
+          "bad_sealed",
+          "bad_secret",
+          "bad_segment",
+          "bad_segment_bundle",
+          "bad_self_description",
+          "bad_session",
+          "bad_session_hello",
+          "bad_session_sealed",
+          "bad_sig",
+          "bad_signal",
+          "bad_signature",
+          "bad_source",
+          "bad_state_dir",
+          "bad_strategy",
+          "bad_target",
+          "bad_task",
+          "bad_timeout",
+          "bad_token_version",
+          "bad_tool",
+          "bad_tool_doc",
+          "bad_tools",
+          "bad_tracker",
+          "bad_ts",
+          "bad_upgrade",
+          "bad_url",
+          "bad_version",
+          "bad_vm",
+          "bad_vote",
+          "bad_waggle",
+          "bad_window",
+          "below_policy_floor",
+          "binary_bad_tag",
+          "binary_bad_utf8",
+          "binary_float",
+          "binary_int_range",
+          "binary_noncanonical",
+          "binary_too_deep",
+          "binary_too_large",
+          "binary_trailing",
+          "binary_truncated",
+          "binary_type",
+          "broken_chain",
+          "budget_exhausted",
+          "bundle_error",
+          "bundle_expired",
+          "bundle_tampered",
+          "bundle_too_large",
+          "capability_denied",
+          "capability_error",
+          "capability_gate_error",
+          "capability_internal_error",
+          "capability_required",
+          "caveat_violation",
+          "chain_too_long",
+          "circuit_open",
+          "compile_failed",
+          "compiler_missing",
+          "corrupt_archive",
+          "crypto_unavailable",
+          "custody_ack_untrusted",
+          "custody_refused",
+          "decrypt_failed",
+          "deploy_error",
+          "depth_exhausted",
+          "dns_error",
+          "double_disbursement",
+          "downgrade_stripped",
+          "downgrade_unsafe",
+          "duplicate_agent",
+          "duplicate_arg",
+          "duplicate_disbursement_id",
+          "duplicate_entry",
+          "duplicate_param",
+          "duplicate_proposal",
+          "duplicate_task",
+          "duplicate_token",
+          "duplicate_tool",
+          "duplicate_vote",
+          "effect_denied",
+          "encryption_required",
+          "encryption_unavailable",
+          "encyclopedia_tampered",
+          "encyclopedia_unreadable",
+          "envelope_error",
+          "equivocation_detected",
+          "evolve_error",
+          "expired",
+          "export_failed",
+          "flow_mismatch",
+          "flow_overspend",
+          "fragment_missing",
+          "harness_empty",
+          "harness_error",
+          "harness_not_found",
+          "hash_mismatch",
+          "height_mismatch",
+          "height_not_after_parent",
+          "history_tampered",
+          "hop_limit",
+          "hop_signature_error",
+          "hum_error",
+          "identity_changed",
+          "identity_corrupt",
+          "identity_error",
+          "identity_required",
+          "identity_revoked",
+          "import_unverified",
+          "infras_error",
+          "integrity_refused",
+          "internal_error",
+          "io_error",
+          "ledger_full",
+          "ledger_tampered",
+          "ledger_unreadable",
+          "loop_detected",
+          "malformed_caveat",
+          "malformed_chain",
+          "malformed_confirmation",
+          "malformed_offer",
+          "malformed_revocation",
+          "malformed_share",
+          "malformed_token",
+          "manifest_drift",
+          "merge_required",
+          "meter_counter_reuse",
+          "migration_failed",
+          "missing_arg",
+          "missing_correction_target",
+          "missing_flow_parent",
+          "missing_logical_clock",
+          "missing_nonce",
+          "missing_parent",
+          "missing_secret",
+          "no_candidates",
+          "no_common_algorithm",
+          "not_in_tree",
+          "not_testnet",
+          "not_yet_valid",
+          "origin_signature_error",
+          "parse_error",
+          "pq_operation_failed",
+          "pq_unavailable",
+          "primer_mismatch",
+          "private_address",
+          "probe_failed",
+          "probe_required",
+          "program_mismatch",
+          "proof_invalid",
+          "proof_required",
+          "proposal_expired",
+          "proposal_stale",
+          "quarantined",
+          "quorum_not_reached",
+          "quota_exceeded",
+          "rate_limited",
+          "register_denied",
+          "remote_unreachable",
+          "replay_detected",
+          "restore_conflict",
+          "result_attestation_invalid",
+          "result_too_large",
+          "revocation_full",
+          "rosetta_error",
+          "round_trip_failed",
+          "routing_error",
+          "sandbox_failed",
+          "sandbox_output_too_large",
+          "sandbox_timeout",
+          "sandbox_unavailable",
+          "scope_denied",
+          "segment_conflict",
+          "segment_too_large",
+          "self_description_drift",
+          "session_closed",
+          "session_identity_error",
+          "session_not_established",
+          "session_rekey_required",
+          "session_replay",
+          "signature_error",
+          "signature_invalid",
+          "signature_unverifiable",
+          "ssrf_blocked",
+          "stale_envelope",
+          "state_corrupt",
+          "state_unreadable",
+          "store_corrupt",
+          "store_full",
+          "store_io",
+          "stream_too_large",
+          "subject_mismatch",
+          "target_unavailable",
+          "task_cycle",
+          "task_dependency_failed",
+          "task_expired",
+          "timeout",
+          "token_too_large",
+          "too_deep",
+          "too_large",
+          "too_many_args",
+          "too_many_connections",
+          "too_many_peers",
+          "too_many_routes",
+          "too_many_sessions",
+          "too_many_tools",
+          "tool_error",
+          "tracker_full",
+          "tracker_required",
+          "transcript_mismatch",
+          "transport_error",
+          "transport_unreachable",
+          "truncated_archive",
+          "type_error",
+          "unknown_agent",
+          "unknown_algorithm",
+          "unknown_arg",
+          "unknown_bundle",
+          "unknown_caveat",
+          "unknown_component",
+          "unknown_peer",
+          "unknown_proposal",
+          "unknown_task",
+          "unknown_tool",
+          "unknown_version",
+          "unrecoverable_archive",
+          "untrusted_root",
+          "url_credentials",
+          "uses_exhausted",
+          "validation_error",
+          "version_not_negotiable",
+          "widening_caveat",
+          "widening_depth",
+          "widening_effect",
+          "widening_expiry",
+          "widening_not_before",
+          "widening_register",
+          "widening_scope",
+          "widening_uses",
+          "wrong_recipient"
+        ]
+      }
+    },
+    "schemas": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "spine": {
+      "type": "object",
+      "required": [
+        "manifests_are_data",
+        "registered_tools_only",
+        "owner_approval_for_writes",
+        "approval_bypassed_by_evolution",
+        "fail_closed",
+        "audited",
+        "defensive_only"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "manifests_are_data": {
+          "type": "boolean"
+        },
+        "registered_tools_only": {
+          "type": "boolean"
+        },
+        "owner_approval_for_writes": {
+          "type": "boolean"
+        },
+        "approval_bypassed_by_evolution": {
+          "type": "boolean"
+        },
+        "fail_closed": {
+          "type": "boolean"
+        },
+        "audited": {
+          "type": "boolean"
+        },
+        "defensive_only": {
+          "type": "boolean"
+        }
+      }
+    },
+    "description_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

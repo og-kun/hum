@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hum/evolve-version.schema.json",
+  "title": ".hum evolve version record",
+  "description": "Structural schema for one hash-chained hum_evolve version record. Exact field set: unknown fields are must-reject. Chain linkage and hash agreement are validator checks (history_tampered).",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "parent_version",
+    "prev_hash",
+    "state_hash",
+    "components",
+    "change",
+    "logical_tick",
+    "hash"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "hum-evolve-version/1"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "parent_version": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "prev_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "state_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "content",
+          "content_hash"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "manifest",
+              "policy",
+              "prompt",
+              "tool_registration"
+            ]
+          },
+          "content": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 262144
+          },
+          "content_hash": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": [
+        "kind",
+        "proposal_id",
+        "component",
+        "source_version",
+        "rationale"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "genesis",
+            "apply",
+            "rollback"
+          ]
+        },
+        "proposal_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{32,64}$"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "component": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "source_version": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        }
+      }
+    },
+    "logical_tick": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
