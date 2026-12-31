@@ -22,8 +22,15 @@ decoder; decode ⇒ re-encode byte-identical; unknown critical refused.
 
 ## Rules
 - Signing domain separates v2 frames from v1/JSON (new domain string).
-- Schema-bound is the default envelope for tool calls/results in v2;
-  bare values remain legal only inside payloads.
+- Schema-bound is mandatory at the v2 execution boundary for tool
+  calls/results. `decode_for_execution(data, schema, expect_schema=...)`
+  requires the exact expected `(manifest_hash, tool, version)` and
+  a matching top-level schema-bound value before validating the payload.
+  Both schema and expectation must come from the same authenticated
+  manifest in the trusted harness, not from the peer. Missing identity,
+  bare values, or a registry-only expectation refuse `schema_mismatch`.
+  Generic `decode()` can still decode bare data; that is not execution
+  validation. Successful execution decoding is not owner approval.
 - Decimal replaces float for money/shadows; float stays for
   measurement only. Base-logos shadows map to decimal scale.
 - Extension ids are allocated in a public registry file in-repo;

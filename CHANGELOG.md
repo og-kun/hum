@@ -6,6 +6,17 @@ the package uses [Semantic Versioning](https://semver.org/). Envelope
 versions are tracked separately from package versions; see
 SPEC-v0.2.md section 15.
 
+## [Unreleased] — binary v2 draft
+
+### Fixed
+
+- Draft `decode_for_execution()` now requires a matching top-level
+  schema-bound value and an explicit exact manifest/tool/version
+  expectation. Bare call/result payloads and registry-only expectations
+  refuse `schema_mismatch`. The harness supplies the authenticated
+  schema and identity together; generic decoding and wire bytes are
+  unchanged. This is not a production authorization or deployment claim.
+
 ## [3.7.0] - 2026-12-21
 
 Language-expansion tier batch 3: CosmWasm joins Solidity,

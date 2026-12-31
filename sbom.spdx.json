@@ -63,11 +63,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "c2154acbeb338d08695265bf67886e3e0bfad91de0f3397819970ba2572e495a"
+          "checksumValue": "55e2eebb507eca0df3e1e7b32c537ea95c44e92f81f05a33d940ea9dd765f0b2"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "ae85c474dc8371d410e5ce8f68bc57b7a758230f"
+          "checksumValue": "174a2bad8ca09e9084afbd901bf3507756027599"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -1327,11 +1327,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "0b0dd9665de5c2c2f3566bed7c5f10c6b22426a6fdb1602b002b4dac382dd6e4"
+          "checksumValue": "ec8376d82d4960482e7ef5d4fc4386815a8f1b736fbd74aa941a1e8be05d6a2b"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "834d58fda1f8ebfff1074a168bc1217ef613714b"
+          "checksumValue": "a17159eb7660c16838dc41844b4f6d0b2f1a16e4"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -1487,11 +1487,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "5508b1aaee62257cc7507b3da927bc43fa1250b23a90aed1d0940279945ff3c4"
+          "checksumValue": "732c0bc32408c161ab6019765e893997d02308990828fa10f77f1d06dff0058c"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "3a143587feaa3f0f946d62095f2b3486f19e0e4b"
+          "checksumValue": "3827ba3257e49c90aac5fb0a25f39541ed07b2e9"
         }
       ],
       "copyrightText": "NOASSERTION",
@@ -1791,11 +1791,11 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "3e5dca56b4aa78500ac5b2bd2d92ee0f374ba31e86c0db4eebbf93da70bdf773"
+          "checksumValue": "9e073c8774d583e7c00210a9086cbb979a67e5baeb3e4dd603234ebe2318d4de"
         },
         {
           "algorithm": "SHA1",
-          "checksumValue": "e1aac005a40354040075c55d09b39ac2030f848b"
+          "checksumValue": "4ad8d6914f90e41162814f9b94bd6d1a173f7924"
         }
       ],
       "copyrightText": "NOASSERTION",

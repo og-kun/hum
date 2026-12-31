@@ -238,6 +238,53 @@ class BinarySemanticValidation(unittest.TestCase):
                 expect_schema=(self.H, "move_value", 1),
                 known_schemas=[(b"\x22" * 32, "delete_all", 1)])
 
+    def test_bare_execution_payloads_refuse(self):
+        for kind, payload in (("call", {"amount": 60}),
+                              ("result", True),
+                              ("result", B.ErrorValue("insufficient", None))):
+            for opts in ({}, {"expect_schema": None},
+                         {"expect_schema": (self.H, "move_value", 1)}):
+                with self.subTest(kind=kind, payload=payload, opts=opts):
+                    with self.assertRaises(B.Refuse) as cm:
+                        B.decode_for_execution(B.encode(payload), self.schema(),
+                                               kind=kind, **opts)
+                    self.assertEqual(cm.exception.code, "schema_mismatch")
+
+    def test_execution_requires_specific_identity(self):
+        data = self.bound({"amount": 60})
+        exact = (self.H, "move_value", 1)
+        for opts in ({}, {"expect_schema": None},
+                     {"known_schemas": [exact]},
+                     {"expect_schema": None, "known_schemas": [exact]},
+                     {"expect_schema": (b"\x22" * 32, "move_value", 1)},
+                     {"expect_schema": (self.H, "other_tool", 1)},
+                     {"expect_schema": (self.H, "move_value", 2)},
+                     {"expect_schema": (self.H, "move_value", True)},
+                     {"expect_schema": (self.H, "move_value", 1.0)},
+                     {"expect_schema": (self.H, "move_value")},
+                     {"expect_schema": (b"\x22" * 32, "other_tool", 2),
+                      "known_schemas": [exact]}):
+            with self.subTest(opts=opts):
+                with self.assertRaises(B.Refuse) as cm:
+                    B.decode_for_execution(data, self.schema(), **opts)
+                self.assertEqual(cm.exception.code, "schema_mismatch")
+        result = B.decode_for_execution(data, self.schema(),
+                                        expect_schema=exact,
+                                        known_schemas=[exact])
+        self.assertEqual(result.payload, {"amount": 60})
+
+    def test_execution_bound_success_result_and_raw_data_decoder(self):
+        exact = (self.H, "move_value", 1)
+        self.assertEqual(B.decode_for_execution(
+            self.bound(True), self.schema(), kind="result",
+            expect_schema=exact).payload, True)
+        # Non-execution codec and legacy wire data remain unchanged.
+        plain = {"amount": 60}
+        self.assertEqual(B.decode(B.encode(plain)), plain)
+        self.assertEqual(B.decode_v1(B.encode(plain)), plain)
+        self.assertEqual(B.decode(self.bound(plain), known_schemas=[exact]),
+                         B.SchemaBound(*exact, plain))
+
     def test_producer_signing_validates(self):
         bad = B.SchemaBound(self.H, "move_value", 1, {"amount": "x"})
         with self.assertRaises(B.Refuse):

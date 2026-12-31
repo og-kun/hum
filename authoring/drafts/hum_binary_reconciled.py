@@ -713,11 +713,21 @@ def schema_from_doc(doc, tool_name):
             "returns": tool.get("returns"),
             "errors": pol.get("errors")}
 
-def decode_for_execution(data, schema, kind="call", **kw):
-    """Execution-boundary decode: header identity AND semantic
-    payload validation. This is the only decode whose success
-    means 'args/result fit the authenticated schema'."""
-    v = decode(data, **kw)
-    payload = v.payload if type(v) is SchemaBound else v
-    validate_payload(schema, payload, kind)
+def decode_for_execution(data, schema, kind="call", *, expect_schema=None,
+                         **kw):
+    """Require a top-level SchemaBound matching the exact expected
+    (manifest_hash, tool, version), then validate its payload.
+
+    The trusted harness must obtain both expect_schema and schema
+    from the same authenticated manifest/tool/version, not from
+    peer data. A registry of known schemas is not an expectation
+    for this particular call. Omission or bare values refuse with
+    schema_mismatch; generic decode() remains available for data.
+    This validates identity and payload, not authorization to run.
+    """
+    expected = _check_schema_expect(expect_schema)
+    # decode's exact expectation already refuses an unbound top-level
+    # value, including when known_schemas contains other identities.
+    v = decode(data, expect_schema=expected, **kw)
+    validate_payload(schema, v.payload, kind)
     return v
