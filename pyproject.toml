@@ -48,6 +48,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+hum-vault = ["cryptography>=44"]
 dev = ["build", "mkdocs"]
 docs = ["mkdocs"]
 
@@ -94,6 +95,8 @@ py-modules = [
     "hum_sandbox",
     "hum_schema",
     "hum_session",
+    "hum_vault",
+    "hum_vault_pq",
 ]
 
 # Non-Python payloads shipped with the wheel. They are data files, not

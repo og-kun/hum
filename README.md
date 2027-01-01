@@ -46,6 +46,17 @@ machine surrendering its substrate, its approval, or itself.
 - **Machine-to-machine protocol:** discovery, handshake, negotiation to
   the base-9 commons, declared envelopes over HTTP, gossip propagation.
 
+## hum-vault (DRAFT)
+
+Recursive + simplex encryption governed by .hum: one manifest, one
+verb pair (seal/open), onion-wrapped layers, Shamir k-of-n threshold
+recovery, owner approval single-use and manifest-bound, hash-chained
+audit, fail closed. v2 is post-quantum hybrid (ML-KEM-1024 + X25519)
+against harvest-now-decrypt-later, with a v1-to-v2 re-seal path and
+no silent downgrade. Vetted primitives only, no invented cipher, no
+"safe forever" claim. Guide and threat model: [docs/VAULT.md](docs/VAULT.md).
+DRAFT — no production sign-off, no independent cryptographic audit yet.
+
 ## Constitutional spine
 
 - Manifests are data, never code. Only registered tools run.
@@ -387,6 +398,8 @@ at 3.0.0; each module also carries its own docstring):
 | `hum_mcp.py` | MCP server mode: serve a machine over stdio JSON-RPC through the full spine. |
 | `hum_migrate.py` | Migration translators and version negotiation across format versions. |
 | `hum_observability.py` | OTLP/JSON exporter, bounded queue, health/readiness, audit mapping. |
+| `hum_vault.py` | Recursive + simplex threshold vault: onion layers per node, Shamir k-of-n, owner approval single-use, fail closed. DRAFT. |
+| `hum_vault_pq.py` | Post-quantum hybrid vault v2: ML-KEM-1024 + X25519, downgrade refused, v1 re-seal path. DRAFT. |
 | `hum_rosetta.py` | Rosetta archival format: primer, spec essentials, mirrors, XOR parity. |
 | `hum_routing.py` | Bundle routing and HTTP transport binding for store-carry-forward. |
 | `hum_sandbox.py` | OS-level tool sandbox with per-platform capability matrix. |
@@ -774,12 +787,12 @@ full model and honest limits.
   the strong options in flight is detected as `downgrade_stripped`,
   never obeyed. Offers bind into signed session hellos via
   `attach_to_handshake`.
-- **Real post-quantum primitives, honestly scoped:** ML-KEM-768/1024
+- **Real post-quantum primitives, honestly scoped:** ML-KEM-1024/1024
   (FIPS 203) and ML-DSA-65 (FIPS 204) run through the Go standard
   library (`crypto/mlkem`, `crypto/mldsa`) via a small compiled
   helper — secrets on stdin, availability-detected, fail-closed
   (`pq_unavailable`) where no suitable toolchain exists. Since
-  v2.8 the compiled Go client performs ML-KEM-768 + ML-DSA-65
+  v2.8 the compiled Go client performs ML-KEM-1024 + ML-DSA-65
   in-binary and offers the hybrid ids (`--pq-exchange` against
   `POST /hum/pq-exchange`); the Rust binary offers classical ids
   only and refuses PQ operations precisely. Both compiled

@@ -93,6 +93,7 @@ nav:
       - Federation: FEDERATION.md
       - End-to-end encryption: E2E.md
       - Identity and transport security: SECURITY-IDENTITY.md
+      - Vault (hum-vault DRAFT): VAULT.md
       - OS-level tool sandbox: SANDBOX.md
       - Fuzzing: FUZZING.md
       - Codegen IR and language targets: CODEGEN-IR.md

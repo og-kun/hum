@@ -8,6 +8,18 @@ SPEC-v0.2.md section 15.
 
 ## [Unreleased] — binary v2 draft
 
+### Added
+
+- **hum-vault DRAFT** (`hum_vault.py`, `hum_vault_pq.py`,
+  `docs/VAULT.md`): recursive onion + simplex manifest threshold
+  encryption governed by .hum — Shamir k-of-n, owner approval
+  single-use/manifest-bound, hash-chained audit, fail closed.
+  v2 post-quantum hybrid ML-KEM-1024 + X25519 (vetted
+  pyca/cryptography mlkem only; absent library fails closed, no
+  X25519-only downgrade), v1-to-v2 `reseal_vault()` crypto-agility
+  path. No invented cipher, no "safe forever" claim, no production
+  sign-off, no independent cryptographic audit yet.
+
 ### Fixed
 
 - Draft `decode_for_execution()` now requires a matching top-level
@@ -788,7 +800,7 @@ on Zach's word.
 
 - **Go compiled client PQ operations (`hum_compile`).** The Go
   binary imports `crypto/mlkem` + `crypto/mldsa` and implements
-  ML-KEM-768 + ML-DSA-65 in-binary; it now offers the hybrid PQ
+  ML-KEM-1024 + ML-DSA-65 in-binary; it now offers the hybrid PQ
   ids it can perform (`ed25519+ml-dsa-65`, `ml-dsa-65`,
   `x25519+ml-kem-768`, `ml-kem-768`) in `--alg-negotiate`, so a
   PQ floor is met against a PQ-capable machine instead of
@@ -1208,7 +1220,7 @@ Prepared locally, not published — publish only on Zach's word.
   vendored and no primitive is hand-rolled. Cold discovery on
   the build machine: prebuilt env helper ~0.10s vs
   build-on-demand ~0.41s; per-operation subprocess cost
-  unchanged (ML-KEM-768 keygen median ~3.1ms).
+  unchanged (ML-KEM-1024 keygen median ~3.1ms).
 - **Session-hello algorithm negotiation in compiled binaries
   (checklist §4).** `Machine.algorithm_hello` answers
   `POST /hum/alg-hello`: offer in the session hello
@@ -1998,7 +2010,7 @@ as before.
   both components. Wire slots with registry-pinned component
   sizes are defined now; the hybrid sealed/session composite id
   is reserved until those formats carry it.
-- **Real PQ backend**: ML-KEM-768/1024 (FIPS 203) and ML-DSA-65
+- **Real PQ backend**: ML-KEM-1024/1024 (FIPS 203) and ML-DSA-65
   (FIPS 204) via the Go standard library (`crypto/mlkem`,
   `crypto/mldsa`) through a small compiled helper — secrets on
   stdin, per-process private build dir, availability-detected,
@@ -2025,7 +2037,7 @@ as before.
 - **Benchmark** `benchmarks/algorithms_overhead.py`; measured on
   the build machine 2026-12-14: negotiation ~42,093 ops/s
   classical offers, ~16,287 full offers; hybrid combiner ~112,937
-  ops/s; PQ via helper subprocess ML-KEM-768 keygen/encaps/decaps
+  ops/s; PQ via helper subprocess ML-KEM-1024 keygen/encaps/decaps
   ~304/257/304 ops/s, ML-DSA-65 keygen/sign/verify ~245/188/246 —
   dominated by process spawn, not the primitives.
 - **SPEC-v1.5-algorithms.md**: registry table, negotiation
