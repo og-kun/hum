@@ -29,6 +29,9 @@ SPEC-v0.2.md section 15.
   schema and identity together; generic decoding and wire bytes are
   unchanged. This is not a production authorization or deployment claim.
 
+- Restore MkDocs navigation symlinks and a dedicated C/C++ binary
+  conformance CI job that requires every supported binary vector to pass.
+
 ## [3.7.0] - 2026-12-21
 
 Language-expansion tier batch 3: CosmWasm joins Solidity,

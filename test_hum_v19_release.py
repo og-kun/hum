@@ -169,9 +169,12 @@ class SbomTest(unittest.TestCase):
         for name in ("Python", "Go", "Rust", "TypeScript",
                      "OpenSSL"):
             self.assertNotIn(name, packages)
+        # cryptography is the declared optional hum-vault extra
+        # (pyproject [project.optional-dependencies]), never a
+        # runtime dependency.
         self.assertEqual(
             set(packages), {"og-hum", "setuptools", "build",
-                            "mkdocs"})
+                            "mkdocs", "cryptography"})
         rels = {(r["spdxElementId"], r["relationshipType"])
                 for r in sbom["relationships"]}
         self.assertIn(("SPDXRef-Package-build-setuptools",
